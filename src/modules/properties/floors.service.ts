@@ -1,0 +1,178 @@
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { Floor, Prisma } from '@prisma/client';
+
+import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { R2StorageService } from '../../core/storage/r2-storage.service';
+import { dateOnlyToday } from '../../common/utils/date.util';
+import { activeLeaseFilter, overdueBillFilter } from '../../common/utils/lease-filters.util';
+import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
+import { CreateFloorDTO } from './dto/create-floor.dto';
+import { UpdateFloorDTO } from './dto/update-floor.dto';
+import { deriveUnitState, summarizeUnits, UnitOccupancyStatus, UnitSummary } from './unit-status.util';
+
+export interface FloorResponse {
+  id: string;
+  level: number;
+  name: string | null;
+  planImageUrl: string | null;
+  propertyId: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface FloorUnitItem {
+  id: string;
+  unitNo: string;
+  monthlyRent: Prisma.Decimal | null;
+  mapCoordinates: Prisma.JsonValue;
+  notes: string | null;
+  status: UnitOccupancyStatus;
+  hasOverdueBills: boolean;
+  activeLease: { id: string; tenantName: string } | null;
+}
+
+// Payload for the floor-plan screen: plan image + every unit's polygon and
+// derived display state, plus the legend counts.
+export interface FloorDetail extends FloorResponse {
+  units: FloorUnitItem[];
+  summary: UnitSummary;
+}
+
+@Injectable()
+export class FloorsService {
+  constructor(
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly storage: R2StorageService,
+  ) {}
+
+  async createFloor(
+    propertyId: string,
+    body: CreateFloorDTO,
+    planImage: Express.Multer.File | undefined,
+  ): Promise<FloorResponse> {
+    const property = await this.tenantPrisma.client.property.findFirst({
+      where: { id: propertyId, isArchived: false },
+      select: { id: true },
+    });
+    if (!property) throw new NotFoundException('Property not found');
+
+    const planImageKey = planImage ? await this.storage.uploadObject(planImage, 'floor-plans') : null;
+
+    try {
+      const floor = await this.tenantPrisma.client.floor.create({
+        data: {
+          organizationId: this.tenantPrisma.organizationId,
+          propertyId,
+          level: body.level,
+          name: body.name,
+          planImageKey,
+        },
+      });
+      return this.toFloorResponse(floor);
+    } catch (error) {
+      if (planImageKey) await this.storage.deleteObject(planImageKey);
+      throw mapPrismaWriteError(error, 'Floor level already exists for this property');
+    }
+  }
+
+  async getFloor(id: string): Promise<FloorDetail> {
+    const today = dateOnlyToday();
+    const floor = await this.tenantPrisma.client.floor.findFirst({
+      where: { id },
+      include: {
+        units: {
+          where: { isArchived: false },
+          orderBy: { unitNo: 'asc' },
+          include: {
+            leases: {
+              where: activeLeaseFilter(today),
+              take: 1,
+              select: {
+                id: true,
+                tenant: { select: { firstName: true, lastName: true } },
+                bills: { where: overdueBillFilter(today), take: 1, select: { id: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!floor) throw new NotFoundException('Floor not found');
+
+    const units = floor.units.map((unit): FloorUnitItem => {
+      const state = deriveUnitState(unit.leases);
+      const activeLease = unit.leases[0];
+      return {
+        id: unit.id,
+        unitNo: unit.unitNo,
+        monthlyRent: unit.monthlyRent,
+        mapCoordinates: unit.mapCoordinates,
+        notes: unit.notes,
+        ...state,
+        activeLease: activeLease
+          ? { id: activeLease.id, tenantName: `${activeLease.tenant.firstName} ${activeLease.tenant.lastName}` }
+          : null,
+      };
+    });
+
+    return {
+      ...this.toFloorResponse(floor),
+      units,
+      summary: summarizeUnits(units),
+    };
+  }
+
+  async updateFloor(id: string, body: UpdateFloorDTO, planImage: Express.Multer.File | undefined): Promise<FloorResponse> {
+    const existing = await this.tenantPrisma.client.floor.findFirst({ where: { id } });
+    if (!existing) throw new NotFoundException('Floor not found');
+
+    const planImageKey = planImage ? await this.storage.uploadObject(planImage, 'floor-plans') : undefined;
+    const removeExisting = !planImage && body.removePlanImage === true;
+
+    try {
+      const floor = await this.tenantPrisma.client.floor.update({
+        where: { id },
+        data: {
+          level: body.level,
+          name: body.name,
+          planImageKey: removeExisting ? null : planImageKey,
+        },
+      });
+      if ((planImageKey || removeExisting) && existing.planImageKey) {
+        await this.storage.deleteObject(existing.planImageKey);
+      }
+      return this.toFloorResponse(floor);
+    } catch (error) {
+      if (planImageKey) await this.storage.deleteObject(planImageKey);
+      throw mapPrismaWriteError(error, 'Floor level already exists for this property');
+    }
+  }
+
+  async deleteFloor(id: string): Promise<FloorResponse> {
+    const existing = await this.tenantPrisma.client.floor.findFirst({
+      where: { id },
+      include: { _count: { select: { units: true } } },
+    });
+    if (!existing) throw new NotFoundException('Floor not found');
+    if (existing._count.units > 0) {
+      throw new ConflictException('Cannot delete a floor that still has units');
+    }
+
+    const floor = await this.tenantPrisma.client.floor.delete({ where: { id } });
+    if (floor.planImageKey) await this.storage.deleteObject(floor.planImageKey);
+    return this.toFloorResponse(floor);
+  }
+
+  private toFloorResponse(floor: Floor): FloorResponse {
+    return {
+      id: floor.id,
+      level: floor.level,
+      name: floor.name,
+      planImageUrl: this.storage.publicUrl(floor.planImageKey),
+      propertyId: floor.propertyId,
+      createdAt: floor.createdAt,
+      updatedAt: floor.updatedAt,
+    };
+  }
+
+}

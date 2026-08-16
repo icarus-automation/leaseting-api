@@ -1,0 +1,96 @@
+import { ConflictException, NotFoundException } from '@nestjs/common';
+
+import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { R2StorageService } from '../../core/storage/r2-storage.service';
+import { TenantsService } from './tenants.service';
+
+describe('TenantsService', () => {
+  const client = {
+    tenant: { create: jest.fn(), findMany: jest.fn(), findFirst: jest.fn(), update: jest.fn(), count: jest.fn() },
+    lease: { findFirst: jest.fn() },
+  };
+  const storage = {
+    uploadObject: jest.fn(),
+    deleteObject: jest.fn(),
+    publicUrl: jest.fn((key: string | null) => (key ? `https://cdn.test/${key}` : null)),
+  };
+
+  const service = new TenantsService(
+    { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
+    storage as unknown as R2StorageService,
+  );
+
+  const baseTenant = {
+    id: 'tenant-1',
+    firstName: 'Mark Anthony',
+    lastName: 'Bello',
+    email: 'ma.bello@gmail.com',
+    contactNo: '09947639238',
+    photoKey: null,
+    notes: null,
+    isArchived: false,
+    organizationId: 'org-1',
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('stamps the caller organization on create', async () => {
+    client.tenant.create.mockResolvedValue(baseTenant);
+
+    await service.createTenant(
+      { firstName: 'Mark Anthony', lastName: 'Bello', contactNo: '09947639238' },
+      undefined,
+    );
+
+    expect(client.tenant.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ organizationId: 'org-1' }) as object }),
+    );
+  });
+
+  it('cleans up an uploaded photo when the create fails', async () => {
+    storage.uploadObject.mockResolvedValue('tenants/photo.png');
+    client.tenant.create.mockRejectedValue(new Error('boom'));
+
+    await expect(
+      service.createTenant(
+        { firstName: 'A', lastName: 'B', contactNo: '09170000000' },
+        { buffer: Buffer.from(''), originalname: 'p.png', mimetype: 'image/png' } as Express.Multer.File,
+      ),
+    ).rejects.toBeInstanceOf(Error);
+    expect(storage.deleteObject).toHaveBeenCalledWith('tenants/photo.png');
+  });
+
+  it('filters name search case-insensitively', async () => {
+    client.tenant.findMany.mockResolvedValue([]);
+    client.tenant.count.mockResolvedValue(0);
+
+    await service.getAllTenants({ page: 1, limit: 10, q: 'bello' });
+
+    expect(client.tenant.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: [
+            { firstName: { contains: 'bello', mode: 'insensitive' } },
+            { lastName: { contains: 'bello', mode: 'insensitive' } },
+          ],
+        }) as object,
+      }),
+    );
+  });
+
+  it('rejects archiving a tenant with an active lease', async () => {
+    client.tenant.findFirst.mockResolvedValue(baseTenant);
+    client.lease.findFirst.mockResolvedValue({ id: 'lease-1' });
+
+    await expect(service.archiveTenant('tenant-1')).rejects.toBeInstanceOf(ConflictException);
+    expect(client.tenant.update).not.toHaveBeenCalled();
+  });
+
+  it('throws NotFound for unknown tenants', async () => {
+    client.tenant.findFirst.mockResolvedValue(null);
+
+    await expect(service.getTenant('missing')).rejects.toBeInstanceOf(NotFoundException);
+  });
+});

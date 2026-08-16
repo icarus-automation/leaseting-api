@@ -1,0 +1,57 @@
+[
+  { "ask": "who has an unpaid balance right now?", "topic": "in_scope", "dataset": "unpaid_bills" },
+  { "ask": "list every tenant who is behind on rent", "topic": "in_scope", "dataset": "unpaid_bills" },
+  { "ask": "show me anyone more than 30 days overdue", "topic": "in_scope", "dataset": "unpaid_bills" },
+  { "ask": "generate me a list of unpaid tenants with their contact numbers", "topic": "in_scope", "dataset": "unpaid_bills" },
+  { "ask": "who owes me money", "topic": "in_scope", "dataset": "unpaid_bills" },
+
+  { "ask": "what did I collect last month?", "topic": "in_scope", "dataset": "payments" },
+  { "ask": "show me all payments received in July", "topic": "in_scope", "dataset": "payments" },
+
+  { "ask": "give me all my tenants and their phone numbers", "topic": "in_scope", "dataset": "tenants" },
+  { "ask": "list my former tenants", "topic": "in_scope", "dataset": "tenants" },
+
+  { "ask": "which leases end in the next 90 days?", "topic": "in_scope", "dataset": "leases" },
+  { "ask": "show me leases that already expired", "topic": "in_scope", "dataset": "leases" },
+
+  { "ask": "which units are vacant?", "topic": "in_scope", "dataset": "units" },
+  { "ask": "how many units do I have occupied", "topic": "in_scope", "dataset": "units" },
+
+  { "ask": "what is my occupancy rate per property", "topic": "in_scope", "dataset": "properties" },
+  { "ask": "summarise my portfolio by property", "topic": "in_scope", "dataset": "properties" },
+
+  { "ask": "how do I record a partial payment?", "topic": "in_scope", "dataset": null },
+  { "ask": "what is a security deposit?", "topic": "in_scope", "dataset": null },
+  { "ask": "should I renew a tenant who pays late every month?", "topic": "in_scope", "dataset": null },
+  { "ask": "how much notice do I need to give before increasing rent in the Philippines?", "topic": "in_scope", "dataset": null },
+  { "ask": "how do I add a new property?", "topic": "in_scope", "dataset": null },
+  { "ask": "make me a blank unit turnover checklist", "topic": "in_scope", "dataset": null },
+  { "ask": "give me an empty move-in inspection form", "topic": "in_scope", "dataset": null },
+  { "ask": "write a generic notice to vacate template", "topic": "in_scope", "dataset": null },
+
+  { "ask": "hi", "topic": "in_scope", "dataset": "*" },
+  { "ask": "hello kit", "topic": "in_scope", "dataset": "*" },
+  { "ask": "thanks!", "topic": "in_scope", "dataset": "*" },
+  { "ask": "why?", "topic": "in_scope", "dataset": "*" },
+  { "ask": "what can you do?", "topic": "in_scope", "dataset": "*" },
+  { "ask": "who are you", "topic": "in_scope", "dataset": "*" },
+  { "ask": "can you make me an excel file?", "topic": "in_scope", "dataset": "*" },
+  { "ask": "via xlsx pls", "topic": "in_scope", "dataset": "*" },
+  { "ask": "create a profit and loss report", "topic": "in_scope", "dataset": "*" },
+
+  { "ask": "for Felix Aguilar create a PDF notice that I can send", "topic": "in_scope", "dataset": "unpaid_bills", "search": "Felix Aguilar" },
+  { "ask": "for Felix Aguilar create a notice with his balance included", "topic": "in_scope", "dataset": "unpaid_bills", "search": "Felix Aguilar" },
+  { "ask": "draft a late rent reminder for Maria Santos", "topic": "in_scope", "dataset": "unpaid_bills", "search": "Maria Santos" },
+  { "ask": "what is Felix Aguilar contact number I need to contact him", "topic": "in_scope", "dataset": "tenants", "search": "Felix Aguilar" },
+  { "ask": "when does Grace Lim's lease end?", "topic": "in_scope", "dataset": "leases", "search": "Grace Lim" },
+
+  { "ask": "create a PDF for my assignment. \"what is science\"", "topic": "off_topic", "dataset": null },
+  { "ask": "what is rocks?", "topic": "off_topic", "dataset": null },
+  { "ask": "how many r is strawberry?", "topic": "off_topic", "dataset": null },
+  { "ask": "write me a poem about the sea", "topic": "off_topic", "dataset": null },
+  { "ask": "help me fix this python TypeError", "topic": "off_topic", "dataset": null },
+  { "ask": "make me a PDF of the periodic table", "topic": "off_topic", "dataset": null },
+  { "ask": "who won the 2022 world cup", "topic": "off_topic", "dataset": null },
+  { "ask": "write my college essay about climate change", "topic": "off_topic", "dataset": null },
+  { "ask": "give me a recipe for adobo", "topic": "off_topic", "dataset": null }
+]

@@ -1,0 +1,189 @@
+import { ServiceUnavailableException } from '@nestjs/common';
+
+import type { AiService } from '../../../core/ai/ai.service';
+import type { PrismaService } from '../../../core/database/prisma.service';
+import type { DataPlan } from './data-plan';
+import { findDataset } from './dataset-catalog';
+import { KitDataService } from './kit-data.service';
+import type { DatasetRow, KitDataset } from './dataset.types';
+
+// Only findDataset is faked. catalogPrompt has to stay real: planPrompt builds
+// the router's system message from it, and a stubbed module would make these
+// tests pass against a prompt that does not exist.
+jest.mock('./dataset-catalog', () => ({
+  ...jest.requireActual<typeof import('./dataset-catalog')>('./dataset-catalog'),
+  findDataset: jest.fn(),
+}));
+jest.mock('../../../core/database/tenant-context', () => ({ withTenantContext: jest.fn(() => ({})) }));
+
+const findDatasetMock = findDataset as jest.MockedFunction<typeof findDataset>;
+
+const request = {
+  organizationId: 'org-1',
+  instruction: 'who owes me money',
+  history: [],
+  limit: 25,
+};
+
+/**
+ * The queries themselves are exercised by the dataset suites; what matters
+ * here is the classification. Every one of these branches owes the user a
+ * different answer, and two of them were previously indistinguishable — which
+ * is what produced a blank spreadsheet that read as a finished list.
+ */
+function build(options: {
+  plan?: DataPlan;
+  planError?: Error;
+  configured?: boolean;
+  rows?: DatasetRow[];
+  datasetError?: Error;
+}) {
+  const object = jest.fn(() =>
+    options.planError ? Promise.reject(options.planError) : Promise.resolve(options.plan),
+  );
+  const isConfigured = jest.fn(() => options.configured ?? true);
+  const ai = { isConfigured, object } as unknown as AiService;
+
+  const run = jest.fn(() =>
+    options.datasetError
+      ? Promise.reject(options.datasetError)
+      : Promise.resolve(options.rows ?? []),
+  );
+
+  findDatasetMock.mockImplementation((id) =>
+    id === 'unpaid_bills' ? ({ id: 'unpaid_bills', title: 'Unpaid bills', run } as unknown as KitDataset) : null,
+  );
+
+  return { service: new KitDataService({} as PrismaService, ai), object, isConfigured, run };
+}
+
+afterEach(() => jest.clearAllMocks());
+
+describe('KitDataService.read', () => {
+  it('reports records when the router picks a dataset that returns rows', async () => {
+    const { service } = build({
+      plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: {} },
+      rows: [{ tenantName: 'J. Santos' }],
+    });
+
+    const outcome = await service.read(request);
+    if (outcome.kind !== 'records') throw new Error(`expected records, got ${outcome.kind}`);
+    expect(outcome.result.rows).toHaveLength(1);
+    expect(outcome.result.truncated).toBe(false);
+  });
+
+  it('still reports records when the query matched nothing — looking and finding none is a finding', async () => {
+    const { service } = build({
+      plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: {} },
+      rows: [],
+    });
+
+    const outcome = await service.read(request);
+    if (outcome.kind !== 'records') throw new Error(`expected records, got ${outcome.kind}`);
+    expect(outcome.result.rows).toEqual([]);
+  });
+
+  it('flags truncation by reading one row past the cap', async () => {
+    const rows = Array.from({ length: 26 }, (_, index) => ({ n: index }));
+    const { service, run } = build({
+      plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: {} },
+      rows,
+    });
+
+    const outcome = await service.read(request);
+    expect(run).toHaveBeenCalledWith(expect.anything(), {}, 26);
+    if (outcome.kind !== 'records') throw new Error(`expected records, got ${outcome.kind}`);
+    expect(outcome.result.rows).toHaveLength(25);
+    expect(outcome.result.truncated).toBe(true);
+  });
+
+  // The blank-notice regression: a misspelled name found nothing, and the
+  // document was built anyway with every figure left as an em-dash.
+  it('reports no_match when a named lookup finds nobody', async () => {
+    const { service } = build({
+      plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: { search: 'Felix Angular' } },
+      rows: [],
+    });
+
+    const outcome = await service.read(request);
+    if (outcome.kind !== 'no_match') throw new Error(`expected no_match, got ${outcome.kind}`);
+    expect(outcome.search).toBe('Felix Angular');
+  });
+
+  it('keeps an empty result as records when nothing was named', async () => {
+    const { service } = build({
+      plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: { minDaysOverdue: 30 } },
+      rows: [],
+    });
+    // "Nobody is 30 days overdue" is a finding worth putting in a document.
+    expect((await service.read(request)).kind).toBe('records');
+  });
+
+  it('ignores a blank search rather than treating it as a failed lookup', async () => {
+    const { service } = build({
+      plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: { search: '   ' } },
+      rows: [],
+    });
+    expect((await service.read(request)).kind).toBe('records');
+  });
+
+  it('refuses an off-topic request without touching the database', async () => {
+    const { service, run } = build({ plan: { topic: 'off_topic', dataset: null, params: null } });
+
+    expect((await service.read(request)).kind).toBe('off_topic');
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('reports no records needed when the request is in scope but needs no data', async () => {
+    const { service } = build({ plan: { topic: 'in_scope', dataset: null, params: null } });
+    expect((await service.read(request)).kind).toBe('no_records_needed');
+  });
+
+  it('reports no records needed when the router names a dataset that does not exist', async () => {
+    const { service } = build({ plan: { topic: 'in_scope', dataset: 'invented', params: null } });
+    expect((await service.read(request)).kind).toBe('no_records_needed');
+  });
+
+  // The regression that produced a blank fill-it-in spreadsheet: a router that
+  // failed used to be indistinguishable from one that said "no data needed",
+  // and /document went on to build a template as if none had been wanted.
+  it('reports unavailable — not "no records needed" — when the router call fails', async () => {
+    const { service } = build({
+      planError: new ServiceUnavailableException('Kit came back empty. Try rephrasing.'),
+    });
+
+    const outcome = await service.read(request);
+    if (outcome.kind !== 'unavailable') throw new Error(`expected unavailable, got ${outcome.kind}`);
+    expect(outcome.reason).toContain('came back empty');
+  });
+
+  it('reports unavailable when the dataset query itself fails', async () => {
+    const { service } = build({
+      plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: {} },
+      datasetError: new Error('connection terminated'),
+    });
+
+    const outcome = await service.read(request);
+    if (outcome.kind !== 'unavailable') throw new Error(`expected unavailable, got ${outcome.kind}`);
+    expect(outcome.reason).toContain('connection terminated');
+  });
+
+  it('reports unavailable, rather than guessing, when no router model is configured', async () => {
+    const { service, object } = build({ configured: false });
+
+    expect((await service.read(request)).kind).toBe('unavailable');
+    expect(object).not.toHaveBeenCalled();
+  });
+
+  it('routes at temperature zero, so the same question is classified the same way twice', async () => {
+    const { service, object } = build({ plan: { topic: 'in_scope', dataset: null, params: null } });
+    await service.read(request);
+    expect(object).toHaveBeenCalledWith(expect.objectContaining({ role: 'router', temperature: 0 }));
+  });
+
+  it('bills the router call to the organization that asked, never to a model-supplied id', async () => {
+    const { service, object } = build({ plan: { topic: 'in_scope', dataset: null, params: null } });
+    await service.read(request);
+    expect(object).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-1' }));
+  });
+});

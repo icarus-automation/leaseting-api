@@ -1,0 +1,84 @@
+import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BillStatus, Prisma } from '@prisma/client';
+
+import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { R2StorageService } from '../../core/storage/r2-storage.service';
+import { BillsService } from './bills.service';
+
+describe('BillsService', () => {
+  const client = {
+    lease: { findFirst: jest.fn() },
+    bill: { create: jest.fn(), findFirst: jest.fn(), update: jest.fn(), delete: jest.fn() },
+  };
+  const storage = { publicUrl: jest.fn((key: string) => `/media/${key}`) };
+
+  const service = new BillsService(
+    { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
+    storage as unknown as R2StorageService,
+  );
+
+  const amount = new Prisma.Decimal(100);
+  const paidBill = { id: 'bill-1', status: BillStatus.PAID, amount, payments: [] };
+  const partiallyPaidBill = {
+    id: 'bill-1',
+    status: BillStatus.UNPAID,
+    amount,
+    payments: [{ amount: new Prisma.Decimal(40) }],
+  };
+
+  beforeEach(() => jest.clearAllMocks());
+
+  describe('updateBill', () => {
+    it('rejects edits to paid bills', async () => {
+      client.bill.findFirst.mockResolvedValue(paidBill);
+
+      await expect(service.updateBill('bill-1', { amount: 100 })).rejects.toBeInstanceOf(ConflictException);
+    });
+  });
+
+  describe('deleteBill', () => {
+    it('rejects deleting paid bills', async () => {
+      client.bill.findFirst.mockResolvedValue(paidBill);
+
+      await expect(service.deleteBill('bill-1')).rejects.toBeInstanceOf(ConflictException);
+      expect(client.bill.delete).not.toHaveBeenCalled();
+    });
+
+    it('rejects deleting bills with recorded payments', async () => {
+      client.bill.findFirst.mockResolvedValue(partiallyPaidBill);
+
+      await expect(service.deleteBill('bill-1')).rejects.toBeInstanceOf(ConflictException);
+      expect(client.bill.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createBill', () => {
+    it('throws NotFound when the lease does not exist', async () => {
+      client.lease.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.createBill('missing', { type: 'RENT', amount: 100, dueDate: '2026-08-01' } as never),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('payment totals', () => {
+    it('exposes paidAmount and balance on list items', async () => {
+      client.bill.findFirst.mockResolvedValue({ ...partiallyPaidBill, lease: {} });
+
+      const detail = await service.getBill('bill-1');
+
+      expect(detail.paidAmount.toNumber()).toBe(40);
+      expect(detail.balance.toNumber()).toBe(60);
+    });
+
+    it('treats legacy paid bills without payments as settled', async () => {
+      client.bill.findFirst.mockResolvedValue({ ...paidBill, lease: {} });
+
+      const detail = await service.getBill('bill-1');
+
+      expect(detail.paidAmount.toNumber()).toBe(0);
+      expect(detail.balance.toNumber()).toBe(0);
+    });
+  });
+});

@@ -1,0 +1,66 @@
+-- Row Level Security for tenant-owned tables (see docs/rls-local-setup.md).
+--
+-- Source of truth for RLS. NOT wired into any prisma-generated migration.sql —
+-- Prisma has no @rls concept, so this lives in its own dedicated migration
+-- created via:
+--   bun x prisma migrate dev --create-only --name enable_rls_policies
+-- Paste this file's contents into that empty migration.sql, then:
+--   bun x prisma migrate dev
+--
+-- DROP POLICY IF EXISTS makes this file safe to re-run (e.g. copied into a
+-- later migration after adding a new tenant-owned table) without a
+-- "policy already exists" error.
+--
+-- FORCE makes the policy apply to the table owner too; superusers always
+-- bypass RLS, so the app must connect as a non-superuser role (app_user)
+-- for the policies to bite. current_setting(..., true) returns NULL when
+-- app.current_org_id is unset, which matches zero rows: queries outside
+-- TenantPrismaService see nothing instead of leaking across tenants.
+
+ALTER TABLE "properties" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "properties" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "properties";
+CREATE POLICY "tenant_isolation" ON "properties"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "floors" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "floors" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "floors";
+CREATE POLICY "tenant_isolation" ON "floors"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "units" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "units" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "units";
+CREATE POLICY "tenant_isolation" ON "units"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "tenants" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "tenants" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "tenants";
+CREATE POLICY "tenant_isolation" ON "tenants"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "leases" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "leases" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "leases";
+CREATE POLICY "tenant_isolation" ON "leases"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "bills" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "bills" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "bills";
+CREATE POLICY "tenant_isolation" ON "bills"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));

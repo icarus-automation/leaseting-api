@@ -1,0 +1,148 @@
+# NestJS PostgreSQL Backend Template
+
+> Internal use — Geoplan Philippines
+
+Small backend starter for admin dashboards and internal tools.
+
+Stack: NestJS, PostgreSQL, Prisma, Better Auth, Bun.
+
+## Quick Start
+
+Requirements: Bun and PostgreSQL.
+
+```bash
+git clone -b nestjs-postgres-passport https://github.com/Geoplan-Philippines/backend-boilerplate <project-name>
+cd <project-name>
+
+bun install
+cp .env.example .env
+```
+
+PowerShell:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Update `.env`:
+
+```env
+APP_URL=http://localhost:8000
+PORT=8000
+DATABASE_URL=postgresql://postgres:password@localhost:5432/my_database?schema=public
+BETTER_AUTH_SECRET=replace-with-at-least-32-characters
+CORS_ALLOWED_ORIGINS=http://localhost:4200
+```
+
+Run:
+
+```bash
+bunx prisma migrate dev
+bunx prisma db seed
+bun run start:dev
+```
+
+API:
+
+```text
+http://localhost:8000/api/v1
+```
+
+Health check:
+
+```bash
+curl http://localhost:8000/api/v1/health
+```
+
+## Default User
+
+Public sign-up is disabled (`emailAndPassword.disableSignUp`) -- the frontend
+only implements login. Accounts are created by `bunx prisma db seed` (bootstrap
+super admin) or via the `/internal/organizations` endpoints below (Postman only).
+
+| Field | Value |
+| --- | --- |
+| Email | `admin@geoplan.ph` |
+| Password | `admin123` |
+| Role | `admin` (platform super admin) |
+
+Change the seed email/password in `prisma/seed.ts` before using this in a real project.
+
+## Included
+
+- Auth: [Better Auth](https://www.better-auth.com/) email/password (public
+  sign-up disabled), via [`@thallesp/nestjs-better-auth`](https://github.com/ThallesP/nestjs-better-auth)
+  (global guard, `@AllowAnonymous()`/`@OptionalAuth()`, `@Session()` decorator,
+  `@Roles()` for the admin-plugin system role)
+- Multi-tenancy: Better Auth [organization plugin](https://www.better-auth.com/docs/plugins/organization)
+  + Postgres RLS scaffolding, see `docs/setup/rls-local-setup.md`
+- Onboarding: `/internal/organizations` -- operator-only, Postman-triggered
+  endpoints to provision a new organization + owner account, list organizations,
+  and add users to an existing organization (super-admin only)
+- Users: list and get user by ID
+- Database: Prisma + PostgreSQL
+- Config: Zod-validated environment variables
+- Security: Helmet, CORS allowlist, rate limiting
+- API basics: global validation, response wrapper, exception filter
+- Health: database health check
+
+## Main Endpoints
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/auth/sign-in/email` | Public | Login |
+| `GET` | `/api/v1/auth/get-session` | Session | Current session |
+| `GET` | `/api/v1/users/me` | Session | Current user |
+| `GET` | `/api/v1/users` | Session | List users |
+| `GET` | `/api/v1/users/:id` | Session | Get user |
+| `POST` | `/api/v1/internal/organizations` | Super admin | Create organization + owner account |
+| `GET` | `/api/v1/internal/organizations` | Super admin | List organizations |
+| `POST` | `/api/v1/internal/organizations/:organizationId/users` | Super admin | Add a user to an organization |
+| `GET` | `/api/v1/health` | Public | API/database health |
+
+`/api/v1/auth/sign-up/email` is disabled -- accounts are provisioned via seeding
+or the `/internal/organizations` endpoints above.
+
+Full Better Auth route list (organization plugin, sign-out, etc.) is mounted
+under `/api/v1/auth/*` per `src/core/auth/auth.ts`.
+
+## After Cloning
+
+1. Rename the project in `package.json`.
+2. Update `.env`.
+3. Change the seed user in `prisma/seed.ts`.
+4. Add business modules under `src/modules`.
+5. Update `prisma/schema.prisma`, then run `bunx prisma migrate dev`.
+6. Set up RLS for new tenant-owned tables — see `docs/setup/rls-local-setup.md`.
+
+## Useful Scripts
+
+```bash
+bun run start:dev
+bun run build
+bun run start:prod
+bun run test
+bun run test:e2e
+bun run lint
+```
+
+## Add Only When Needed
+
+Good additions for most real projects:
+
+- Role guard if roles need different access.
+- Request logging for production debugging.
+- Swagger/OpenAPI if another developer or frontend team consumes the API.
+- Docker Compose for one-command local PostgreSQL setup.
+- Password reset if users manage their own accounts.
+- Refresh tokens if the app needs stricter session control.
+
+Skip by default:
+
+- Social login
+- Payments
+- File uploads
+- Queues/jobs
+- Microservices
+- Complex permission systems
+

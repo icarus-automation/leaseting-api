@@ -1,0 +1,72 @@
+import { Module, ValidationPipe } from '@nestjs/common';
+import { ScheduleModule } from '@nestjs/schedule';
+import { ThrottlerGuard } from '@nestjs/throttler';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
+import { AuthModule } from '@thallesp/nestjs-better-auth';
+
+import { HttpExceptionFilter } from './common/filters/http-exception.filter';
+import { ResponseInterceptor } from './common/interceptors/response.interceptors';
+import { RateLimitModule } from './core/security/rate-limit.module';
+import { HealthModule } from './core/health/health.module';
+import { auth } from './core/auth/auth';
+
+import { PrismaModule } from './core/database/prisma.module';
+import { MediaModule } from './core/media/media.module';
+import { StorageModule } from './core/storage/storage.module';
+import { BillsModule } from './modules/bills/bills.module';
+import { InternalModule } from './modules/internal/internal.module';
+import { KitModule } from './modules/kit/kit.module';
+import { LeasesModule } from './modules/leases/leases.module';
+import { OnboardingsModule } from './modules/onboardings/onboardings.module';
+import { PropertiesModule } from './modules/properties/properties.module';
+import { PropertyTypesModule } from './modules/property-types/property-types.module';
+import { ReportsModule } from './modules/reports/reports.module';
+import { SoaModule } from './modules/soa/soa.module';
+import { TenantsModule } from './modules/tenants/tenants.module';
+import { UsersModule } from './modules/users/users.module';
+
+@Module({
+  imports: [
+    ScheduleModule.forRoot(),
+    RateLimitModule,
+    HealthModule,
+    PrismaModule,
+    MediaModule,
+    StorageModule,
+    AuthModule.forRoot({ auth }),
+    UsersModule,
+    InternalModule,
+    PropertiesModule,
+    PropertyTypesModule,
+    TenantsModule,
+    LeasesModule,
+    BillsModule,
+    SoaModule,
+    OnboardingsModule,
+    ReportsModule,
+    KitModule,
+  ],
+  providers: [
+    {
+      provide: APP_PIPE,
+      useValue: new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+      }),
+    },
+    {
+      provide: APP_FILTER,
+      useClass: HttpExceptionFilter,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: ThrottlerGuard,
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: ResponseInterceptor,
+    },
+  ],
+})
+export class AppModule {}

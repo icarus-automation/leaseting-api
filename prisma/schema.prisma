@@ -1,0 +1,777 @@
+// Notes for AI / Contributors:
+// For fucks sake dipshit,
+// Follow existing formatting, (alignment, spacing, ordering)
+//
+// User/Session/Account/Verification/Organization/Member/Invitation below are
+// Better Auth's own tables (core + organization plugin). Field names/shapes
+// are dictated by Better Auth - do not rename Prisma fields without also
+// updating auth.ts. Table names (@@map) and snake_case column maps are ours
+// and safe to change freely.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id            String  @id @default(uuid())
+  name          String
+  email         String  @unique
+  emailVerified Boolean @default(false) @map("email_verified")
+  image         String?
+
+  // admin plugin (system-level role, e.g. platform super admin)
+  role       String?   @default("user")
+  banned     Boolean?  @default(false)
+  banReason  String?   @map("ban_reason")
+  banExpires DateTime? @map("ban_expires")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  sessions           Session[]
+  accounts           Account[]
+  members            Member[]
+  invitations        Invitation[]
+  dismissedKitEvents KitEvent[]
+  kitConversations   KitConversation[]
+
+  @@map("users")
+}
+
+model Session {
+  id                   String   @id @default(uuid())
+  token                String   @unique
+  expiresAt            DateTime @map("expires_at")
+  ipAddress            String?  @map("ip_address")
+  userAgent            String?  @map("user_agent")
+  activeOrganizationId String?  @map("active_organization_id")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model Account {
+  id                    String    @id @default(uuid())
+  accountId             String    @map("account_id")
+  providerId            String    @map("provider_id")
+  accessToken           String?   @map("access_token")
+  refreshToken          String?   @map("refresh_token")
+  idToken               String?   @map("id_token")
+  accessTokenExpiresAt  DateTime? @map("access_token_expires_at")
+  refreshTokenExpiresAt DateTime? @map("refresh_token_expires_at")
+  scope                 String?
+  password              String?
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Verification {
+  id         String   @id @default(uuid())
+  identifier String
+  value      String
+  expiresAt  DateTime @map("expires_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([identifier])
+  @@map("verifications")
+}
+
+model Organization {
+  id       String  @id @default(uuid())
+  name     String
+  slug     String  @unique
+  logo     String?
+  metadata String?
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  members          Member[]
+  invitations      Invitation[]
+  propertyTypes    PropertyType[]
+  properties       Property[]
+  floors           Floor[]
+  units            Unit[]
+  tenants          Tenant[]
+  tenantDocuments  TenantDocument[]
+  leases           Lease[]
+  bills            Bill[]
+  payments         Payment[]
+  soaStatements    SoaStatement[]
+  smsLogs          SmsLog[]
+  onboardings      TenantOnboarding[]
+  kitEvents        KitEvent[]
+  kitConversations KitConversation[]
+  kitMessages      KitMessage[]
+  kitDocuments     KitDocument[]
+  kitAiCalls       KitAiCall[]
+
+  @@map("organizations")
+}
+
+model Member {
+  id   String @id @default(uuid())
+  role String @default("member")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String       @map("user_id")
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([userId])
+  @@map("members")
+}
+
+model Invitation {
+  id        String   @id @default(uuid())
+  email     String
+  role      String?
+  status    String   @default("pending")
+  expiresAt DateTime @map("expires_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  inviterId      String       @map("inviter_id")
+  user           User         @relation(fields: [inviterId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([email])
+  @@map("invitations")
+}
+
+// Core domain (tenant-owned tables). Every model below carries organization_id
+// and is protected by a Postgres RLS tenant_isolation policy - query them only
+// through TenantPrismaService. Unit occupancy/payment state is never stored:
+// it is derived from active leases and overdue bills at read time.
+
+enum BillType {
+  RENT
+  ELECTRICITY
+  WATER
+  INTERNET
+  ASSOCIATION_DUES
+  OTHER
+}
+
+enum BillStatus {
+  UNPAID
+  PAID
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  GCASH
+  CHECK
+  OTHER
+}
+
+enum SoaSmsStatus {
+  NOT_SENT
+  SENT
+  FAILED
+}
+
+enum SmsLogStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+// Who pushed the send. SCHEDULED is the nightly reminder ladder; MANUAL is a
+// human chasing from a report. Kept apart so "has anyone actually contacted
+// this tenant?" stays answerable, and so operator sends don't quietly skew the
+// per-stage effectiveness stats the ladder is measured on.
+enum SmsLogOrigin {
+  SCHEDULED
+  MANUAL
+}
+
+enum OnboardingStatus {
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum KitEventType {
+  RENT_OVERDUE
+  LEASE_EXPIRING
+  UNIT_VACANT
+}
+
+enum KitSeverity {
+  INFO
+  WARNING
+  URGENT
+}
+
+// DISMISSED = a human waved it off; RESOLVED = the underlying condition
+// cleared on its own. Kept apart so "was this ever seen before it lapsed?"
+// stays answerable. Rows are never hard-deleted.
+enum KitEventStatus {
+  ACTIVE
+  DISMISSED
+  RESOLVED
+}
+
+enum KitChatRole {
+  USER
+  ASSISTANT
+}
+
+// What a /document turn produced. PDF for anything that reads as a document
+// (notices, letters, memos); XLSX when the point is a grid someone will sort,
+// filter or total.
+enum KitDocumentFormat {
+  PDF
+  XLSX
+}
+
+// PENDING is written before the model is called, so a turn that dies mid-flight
+// is still visible in the transcript rather than vanishing.
+enum KitDocumentStatus {
+  PENDING
+  READY
+  FAILED
+}
+
+// Org-managed lookup (e.g. "Boarding House", "Apartment"); each organization
+// curates its own list. Archived types stay attached to existing properties
+// but are hidden from pickers - rows are never hard-deleted (Restrict FK).
+model PropertyType {
+  id         String  @id @default(uuid())
+  name       String
+  isArchived Boolean @default(false) @map("is_archived")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  properties Property[]
+
+  @@unique([organizationId, name])
+  @@index([organizationId])
+  @@map("property_types")
+}
+
+model Property {
+  id          String  @id @default(uuid())
+  name        String
+  addressLine String  @map("address_line")
+  city        String
+  imageKey    String? @map("image_key")
+  isArchived  Boolean @default(false) @map("is_archived")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  propertyTypeId String       @map("property_type_id")
+  propertyType   PropertyType @relation(fields: [propertyTypeId], references: [id], onDelete: Restrict)
+
+  floors Floor[]
+  units  Unit[]
+
+  @@unique([organizationId, name])
+  @@index([organizationId])
+  @@index([propertyTypeId])
+  @@map("properties")
+}
+
+model Floor {
+  id           String  @id @default(uuid())
+  level        Int
+  name         String?
+  planImageKey String? @map("plan_image_key")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  propertyId     String       @map("property_id")
+  property       Property     @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  units Unit[]
+
+  @@unique([propertyId, level])
+  @@index([organizationId])
+  @@index([propertyId])
+  @@map("floors")
+}
+
+model Unit {
+  id             String   @id @default(uuid())
+  unitNo         String   @map("unit_no")
+  // Asking rent; the contracted rent lives on Lease as a signing-time snapshot.
+  monthlyRent    Decimal? @map("monthly_rent") @db.Decimal(12, 2)
+  // Floor-plan overlay polygon: { points: [[x, y], ...] }, normalized 0-1.
+  mapCoordinates Json?    @map("map_coordinates")
+  notes          String?
+  isArchived     Boolean  @default(false) @map("is_archived")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  propertyId     String       @map("property_id")
+  property       Property     @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  floorId        String       @map("floor_id")
+  floor          Floor        @relation(fields: [floorId], references: [id], onDelete: Cascade)
+
+  leases      Lease[]
+  onboardings TenantOnboarding[]
+
+  @@unique([propertyId, unitNo])
+  @@index([organizationId])
+  @@index([floorId])
+  @@map("units")
+}
+
+model Tenant {
+  id         String  @id @default(uuid())
+  firstName  String  @map("first_name")
+  lastName   String  @map("last_name")
+  email      String?
+  contactNo  String  @map("contact_no")
+  photoKey   String? @map("photo_key")
+  notes      String?
+  isArchived Boolean @default(false) @map("is_archived")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  leases      Lease[]
+  documents   TenantDocument[]
+  onboardings TenantOnboarding[]
+
+  @@index([organizationId])
+  @@map("tenants")
+}
+
+// Uploaded files attached to a tenant (lease contracts, IDs — pdf or image).
+// Hard-deleted with the tenant row; the R2 object is removed best-effort.
+model TenantDocument {
+  id        String  @id @default(uuid())
+  fileKey   String  @map("file_key")
+  fileName  String  @map("file_name")
+  mimeType  String  @map("mime_type")
+  sizeBytes Int     @map("size_bytes")
+  label     String?
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  tenantId       String       @map("tenant_id")
+  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([tenantId])
+  @@map("tenant_documents")
+}
+
+model Lease {
+  id           String    @id @default(uuid())
+  startDate    DateTime  @map("start_date") @db.Date
+  endDate      DateTime  @map("end_date") @db.Date
+  monthlyRent  Decimal   @map("monthly_rent") @db.Decimal(12, 2)
+  // Day of month (1-31) rent falls due, e.g. "every 5th of the month".
+  dueDay       Int       @map("due_day")
+  // Early termination marker; active = null and today within start/end dates.
+  terminatedAt DateTime? @map("terminated_at")
+  notes        String?
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // Restrict: lease history is financial record - units/tenants archive, never cascade away.
+  unitId         String       @map("unit_id")
+  unit           Unit         @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  tenantId       String       @map("tenant_id")
+  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  bills         Bill[]
+  soaStatements SoaStatement[]
+  onboardings   TenantOnboarding[]
+
+  @@index([organizationId])
+  @@index([unitId])
+  @@index([tenantId])
+  @@map("leases")
+}
+
+model Bill {
+  id            String     @id @default(uuid())
+  type          BillType
+  amount        Decimal    @db.Decimal(12, 2)
+  dueDate       DateTime   @map("due_date") @db.Date
+  status        BillStatus @default(UNPAID)
+  paidAt        DateTime?  @map("paid_at")
+  notes         String?
+  // Meter-reading breakdown for utility bills (electricity/water):
+  // { periodFrom, periodTo, previousReading, presentReading, multiplier,
+  //   adminFeeRate, vatRate, whtRate, totalBillAmount?, totalConsumption? }
+  // — numeric values stored as strings for precision.
+  // When present, `amount` is server-computed from it (net due).
+  utilityDetail Json?      @map("utility_detail")
+  // First day of the month this bill charges for. Set by automated rent
+  // generation and utility billing runs; NULL for manually entered bills.
+  // Postgres treats NULLs as distinct, so the unique below only bites for
+  // generated bills — idempotency without a partial index.
+  billingPeriod DateTime?  @map("billing_period") @db.Date
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  leaseId        String       @map("lease_id")
+  lease          Lease        @relation(fields: [leaseId], references: [id], onDelete: Cascade)
+
+  payments Payment[]
+  smsLogs  SmsLog[]
+
+  @@unique([leaseId, type, billingPeriod])
+  @@index([organizationId])
+  @@index([leaseId, status])
+  @@map("bills")
+}
+
+// Money received against a bill. Partial payments are allowed; the bill flips
+// to PAID once recorded payments cover its amount (recomputed on every payment
+// create/delete). Deleting a wrongly-entered bill requires removing payments
+// first, so receipts never vanish silently with a cascade.
+model Payment {
+  id          String        @id @default(uuid())
+  amount      Decimal       @db.Decimal(12, 2)
+  paidOn      DateTime      @map("paid_on") @db.Date
+  method      PaymentMethod
+  referenceNo String?       @map("reference_no")
+  notes       String?
+  // Proof of payment (receipt/deposit slip photo or pdf) in R2.
+  receiptKey  String?       @map("receipt_key")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  billId         String       @map("bill_id")
+  bill           Bill         @relation(fields: [billId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([billId])
+  @@map("payments")
+}
+
+// On-demand Statement of Account: a frozen snapshot of selected unpaid bills
+// rendered to a styled .xlsx in R2. Lines are copied at generation time so the
+// file stays auditable even after bills change or get paid.
+model SoaStatement {
+  id            String       @id @default(uuid())
+  soaNo         String       @map("soa_no")
+  statementDate DateTime     @map("statement_date") @db.Date
+  totalDue      Decimal      @map("total_due") @db.Decimal(12, 2)
+  lines         Json
+  fileKey       String       @map("file_key")
+  smsStatus     SoaSmsStatus @default(NOT_SENT) @map("sms_status")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // Restrict: statements are financial records, same as the leases they bill.
+  leaseId        String       @map("lease_id")
+  lease          Lease        @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+
+  smsLogs SmsLog[]
+
+  @@unique([organizationId, soaNo])
+  @@index([organizationId])
+  @@index([leaseId])
+  @@map("soa_statements")
+}
+
+// Per-organization, per-year sequence behind "SOA-2026-0001" numbers. The row
+// lock taken by the upsert-increment serializes concurrent generations.
+model SoaCounter {
+  organizationId String @map("organization_id")
+  year           Int
+  value          Int    @default(0)
+
+  @@id([organizationId, year])
+  @@map("soa_counters")
+}
+
+// Resumable move-in workflow. Steps are workflow state - a Json blob shaped by
+// per-step DTOs - not queryable domain data. The lease (and its opening bills
+// and payments) is only created by the completion transaction, so unit
+// occupancy never flips before the tenant actually moves in.
+model TenantOnboarding {
+  id             String           @id @default(uuid())
+  status         OnboardingStatus @default(IN_PROGRESS)
+  currentStepKey String           @default("tenant") @map("current_step_key")
+  // { [stepKey]: { completedAt, data } } - see onboarding step DTOs.
+  stepsState     Json             @default("{}") @map("steps_state")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // SetNull: the wizard survives a deleted tenant/unit draft pick - the row
+  // simply loses the reference and the step must be redone.
+  tenantId       String?      @map("tenant_id")
+  tenant         Tenant?      @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+  unitId         String?      @map("unit_id")
+  unit           Unit?        @relation(fields: [unitId], references: [id], onDelete: SetNull)
+  leaseId        String?      @map("lease_id")
+  lease          Lease?       @relation(fields: [leaseId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, status])
+  @@map("tenant_onboardings")
+}
+
+// Outbound SMS audit trail (Semaphore). Body is the summary actually sent.
+model SmsLog {
+  id                String       @id @default(uuid())
+  recipient         String
+  body              String
+  status            SmsLogStatus @default(PENDING)
+  providerMessageId String?      @map("provider_message_id")
+  error             String?
+  // Payment-reminder trail: which ladder stage this SMS was (PRE_DUE, DUE,
+  // OVERDUE_n). The dedupe check queries (billId, reminderStage, SENT) — a
+  // manual send records the stage it stood in for, so it suppresses the
+  // scheduler's duplicate the next morning instead of double-texting.
+  reminderStage     String?      @map("reminder_stage")
+  origin            SmsLogOrigin @default(SCHEDULED)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String        @map("organization_id")
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  soaId          String?       @map("soa_id")
+  soa            SoaStatement? @relation(fields: [soaId], references: [id], onDelete: SetNull)
+  // SetNull: the audit trail outlives deleted bills, matching the soaId pattern.
+  billId         String?       @map("bill_id")
+  bill           Bill?         @relation(fields: [billId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([billId, reminderStage])
+  @@map("sms_logs")
+}
+
+// What Kit (the dashboard mascot) has noticed. Written only by the nightly
+// KitRulesService sweep - never by user action - and read one row at a time:
+// the dashboard shows the highest-ranked ACTIVE row, not a feed.
+//
+// `message` is templated at detection time so every figure a manager acts on
+// is deterministic; `flavor` is an optional LLM commentary line that stays
+// NULL whenever DeepSeek is unset, times out, or errors. The card renders
+// fully without it - the AI is never load-bearing.
+model KitEvent {
+  id          String         @id @default(uuid())
+  type        KitEventType
+  severity    KitSeverity
+  status      KitEventStatus @default(ACTIVE)
+  // Loose (type, id) pair rather than three nullable FKs - the rules point at
+  // three different models and the card only needs a deep link.
+  entityType  String         @map("entity_type")
+  entityId    String         @map("entity_id")
+  // Stable identity for one *stage* of one issue, e.g.
+  // "LEASE_EXPIRING:<leaseId>:30d". The unique below makes the nightly sweep
+  // idempotent (and safe if it ever runs on two replicas at once), while the
+  // stage suffix lets an escalation 60d -> 30d open a new, louder row instead
+  // of being swallowed as a duplicate.
+  dedupeKey   String         @map("dedupe_key")
+  message     String
+  flavor      String?
+  // Precomputed priority: severity band + within-band urgency. Stored so the
+  // index below can order without a sort.
+  rank        Int
+  dismissedAt DateTime?      @map("dismissed_at")
+  resolvedAt  DateTime?      @map("resolved_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // SetNull: the trail outlives a deleted user, matching the SmsLog pattern.
+  dismissedById  String?      @map("dismissed_by_id")
+  dismissedBy    User?        @relation(fields: [dismissedById], references: [id], onDelete: SetNull)
+
+  @@unique([organizationId, dedupeKey])
+  @@index([organizationId, status, rank])
+  @@map("kit_events")
+}
+
+// A saved conversation with Kit. Private to the user who held it, not shared
+// across the organization: people ask an assistant things they would not put
+// in a team channel, and a shared transcript would quietly punish that.
+// organization_id is still carried so the RLS tenant policy applies.
+model KitConversation {
+  // First words of the opening question, so the history list is scannable
+  // without an extra summarising round-trip.
+  title String
+
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now()) @map("created_at")
+  // Bumped on every reply so "most recent" ordering is a plain index scan.
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String       @map("user_id")
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  messages KitMessage[]
+
+  @@index([organizationId, userId, updatedAt])
+  @@map("kit_conversations")
+}
+
+model KitMessage {
+  id      String      @id @default(uuid())
+  role    KitChatRole
+  content String
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String          @map("organization_id")
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  conversationId String          @map("conversation_id")
+  conversation   KitConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  document KitDocument?
+
+  @@index([conversationId, createdAt])
+  @@map("kit_messages")
+}
+
+// A file Kit built from a /document turn.
+//
+// The bytes are NOT here and NOT in object storage — they live in the API
+// process only, for as long as expiresAt (see KitDocumentStore). This row is
+// the transcript's memory of what was made, so reopening the conversation
+// later still explains itself instead of showing an assistant turn that
+// references a file nobody can account for.
+model KitDocument {
+  id     String            @id @default(uuid())
+  status KitDocumentStatus @default(PENDING)
+
+  // NULL until the request names a format or the model settles on one — a
+  // provisional guess here would show the wrong icon on the pending card.
+  format KitDocumentFormat?
+
+  // Seeded from the request so a failed turn still has something to call
+  // itself; replaced by the model's own title once it answers.
+  title String
+
+  // NULL until bytes exist. Extension included.
+  fileName String? @map("file_name")
+
+  // Set only on FAILED. Shown verbatim on the card, so it must stay
+  // user-readable — never a stack trace or an upstream status code.
+  error String?
+
+  // When the in-memory bytes lapse. Past this the card offers a re-run
+  // instead of a dead download link.
+  expiresAt DateTime @map("expires_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  // One document per assistant turn — the card renders inside that bubble.
+  messageId String     @unique @map("message_id")
+  message   KitMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@map("kit_documents")
+}
+
+// One row per model call Kit makes, successful or not.
+//
+// Written for the question that has no other answer: "Kit gave me the wrong
+// list — why?". Without a record of which model ran, what it was asked to
+// decide and what it decided, that is unanswerable after the fact, and the
+// routing decision is exactly the step most likely to be at fault.
+//
+// It doubles as the bill. Cost is derived at write time from a hand-kept price
+// sheet rather than read back from the provider, so it is an estimate — close
+// enough to spot a model change that tripled spend, not an invoice.
+model KitAiCall {
+  id String @id @default(uuid())
+
+  // router | chat | document | flavor — which job, not which feature.
+  role String
+
+  provider String
+  model    String
+
+  // ok | invalid | timeout | error. Kept as a string rather than an enum
+  // because a new failure mode should not need a migration to be recorded.
+  outcome String
+
+  inputTokens  Int @default(0) @map("input_tokens")
+  outputTokens Int @default(0) @map("output_tokens")
+  // The portion of inputTokens the provider billed at its cache rate.
+  cachedTokens Int @default(0) @map("cached_tokens")
+
+  // NULL when the model has no entry in the price sheet. Deliberately not 0 —
+  // "unpriced" and "free" would otherwise be indistinguishable when summed.
+  costUsd Decimal? @map("cost_usd") @db.Decimal(12, 6)
+
+  latencyMs Int @map("latency_ms")
+  // More than one means the first reply was unusable and was asked again.
+  attempts Int @default(1)
+
+  // What the call decided, or why it failed. Never the prompt or the reply —
+  // this table is diagnostics, and a transcript belongs in kit_messages where
+  // the user can see and delete it.
+  detail String?
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, role, createdAt])
+  @@map("kit_ai_calls")
+}
