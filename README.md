@@ -54,6 +54,12 @@ Health check:
 curl http://localhost:8000/api/v1/health
 ```
 
+## Deployment
+
+Production runs on the VPS from `ghcr.io/icarus-automation/leaseting-api`, built
+by `.github/workflows/build-image.yml` on every push to `main`. Stack and steps:
+`docker-compose.yml`, `.env.production.example`, `docs/setup/deployment.md`.
+
 ## Default User
 
 Public sign-up is disabled (`emailAndPassword.disableSignUp`) -- the frontend

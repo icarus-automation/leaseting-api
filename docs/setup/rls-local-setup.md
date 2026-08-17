@@ -10,14 +10,29 @@ Multi-tenant isolation is enforced at the Postgres level, keyed off an
   `activeOrganizationId`. Inject this (not `PrismaService`) in any service
   that touches tenant-owned data.
 
-RLS is now enabled on the database. Tenant-owned tables — `properties`,
-`floors`, `units`, `tenants`, `leases`, `bills` — each have `ENABLE ROW LEVEL
-SECURITY`, `FORCE ROW LEVEL SECURITY`, and a `tenant_isolation` policy,
-applied via `prisma/migrations/20260704020344_enable_rls_policies/`.
+RLS is now enabled on the database. All 18 tenant-owned tables have `ENABLE ROW
+LEVEL SECURITY`, `FORCE ROW LEVEL SECURITY`, and a `tenant_isolation` policy.
+`prisma/migrations/20260816231500_apply_rls_policies/` re-applies
+`prisma/rls/tenant-policies.sql` in full, so that migration — not the older
+per-table ones — is the one that matches the source-of-truth file.
 Do not enable RLS on Better Auth's own tables (`users`, `sessions`,
 `organizations`, `members`, etc.) — its queries don't go through
 `TenantPrismaService` and don't set `app.current_org_id`, so RLS there would
 just break login/org management.
+
+## Production enforces this; local does not
+
+Deployed, the app connects as `leaseting` — a `NOSUPERUSER NOBYPASSRLS` role
+that *owns* the database, created on every boot by `scripts/ensure-owner-role.ts`
+(see `docs/setup/deployment.md`). Owning the schema is what lets that same
+single connection string run `prisma migrate deploy`; `FORCE ROW LEVEL SECURITY`
+is what keeps the policies applying to it anyway.
+
+So the policies bite in production and are inert locally. A query against a
+tenant-owned table through plain `PrismaService` returns rows on your machine
+and zero rows on the server. That asymmetry is the one thing to keep in mind
+while writing services — go through `TenantPrismaService`, `withTenantContext`
+or `runInTenantTransaction`, and verify locally with `SET ROLE` (below).
 
 ## Why a superuser connection isn't enough
 
@@ -183,6 +198,12 @@ After this, use "Resetting your local DB" above for every subsequent reset.
 
 Seeding: `prisma.config.ts` runs `bun prisma/seed.ts` automatically after
 `migrate dev`/`migrate reset` when there are pending migrations. To reseed
-manually: `bun x prisma db seed`. Creates a super admin (`admin@geoplan.ph` /
-`admin123`) and a demo org (`owner@1scs.ph` / `owner123`) — change these
-before deploying anywhere real.
+manually: `bun run db:seed`. It creates the super admin
+(`admin@icarusautomation.com` / `admin123`) and the Icarus.Automation org with
+its owner (`acegabriel0809@gmail.com` / `pogingace`); both passwords come from
+`SEED_PASSWORD` when that is set, which is how production seeds itself.
+
+Portfolio fixtures are separate: `bun run db:seed:demo` for the full local
+demo (two properties, 15 months of history), `bun run db:seed:prod` for what a
+production database opens with (Brickstone, five tenancies, two months). Both
+share `prisma/seed-support.ts`.

@@ -1,22 +1,23 @@
 import 'dotenv/config';
 
-import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { BillStatus, BillType, PaymentMethod, Prisma, SmsLogStatus } from '@prisma/client';
+import { BillStatus, BillType, PaymentMethod, Prisma } from '@prisma/client';
 import { addDays, addMonths, addYears, subDays, subMonths } from 'date-fns';
 
 import { prisma } from '../src/core/database/prisma.client';
 import { rentDueDate } from '../src/modules/bills/billing-period.util';
-import { ReminderBill, buildReminderBody } from '../src/modules/bills/payment-reminders.service';
-import { UtilityDetailDTO } from '../src/modules/bills/dto/utility-detail.dto';
 import {
-  computeUtilityBreakdown,
-  toUtilityDetailJson,
-} from '../src/modules/bills/utility-detail.util';
-import { DEFAULT_PROPERTY_TYPE_NAMES } from '../src/modules/property-types/property-type.defaults';
+  SeedContext,
+  billMonths,
+  billUtility,
+  dateOnly,
+  electricity,
+  ensurePropertyType,
+  periodOf,
+  seedReminderLadder,
+  uploadFloorPlan,
+  useOrganizationContext,
+  water,
+} from './seed-support';
 
 /**
  * Demo content for the organization created by prisma/seed.ts.
@@ -40,18 +41,6 @@ const MONTHLY_RENT = 4500;
 /** The court is a step up the market — distinct figures keep the two readable apart. */
 const COURT_RENT = 8500;
 const DEPOSIT_MONTHS = 2;
-
-type Tx = Prisma.TransactionClient;
-
-/** UTC midnight, matching how Prisma returns @db.Date columns. */
-function dateOnly(date: Date): Date {
-  return new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
-}
-
-/** First of the month containing `date`, as a billing period key. */
-function periodOf(date: Date): Date {
-  return new Date(Date.UTC(date.getFullYear(), date.getMonth(), 1));
-}
 
 /**
  * Unit outlines traced off prisma/assets/sample-floor.png — four bedrooms per
@@ -79,250 +68,6 @@ const UNIT_OUTLINES: Record<string, Prisma.InputJsonValue> = {
   '107': rectangle(0.6, 0.508, 0.189, 0.326),
   '108': rectangle(0.792, 0.508, 0.191, 0.326),
 };
-
-/**
- * Puts the sample floor plan in R2 so the plan overlay and unit mapping have
- * something to draw on. Non-fatal: without R2 reachable the seed still
- * produces a complete portfolio, the floor just has no plan image.
- */
-async function uploadFloorPlan(): Promise<string | null> {
-  const { R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET } = process.env;
-  if (!R2_ACCOUNT_ID || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET) {
-    console.warn('R2 is not configured — seeding the floor without a plan image.');
-    return null;
-  }
-
-  try {
-    const body = await readFile(join(__dirname, 'assets', 'sample-floor.png'));
-    const key = `floor-plans/${randomUUID()}.png`;
-    const s3 = new S3Client({
-      region: 'auto',
-      endpoint: `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-      credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY },
-    });
-    await s3.send(
-      new PutObjectCommand({ Bucket: R2_BUCKET, Key: key, Body: body, ContentType: 'image/png' }),
-    );
-    return key;
-  } catch (error) {
-    console.warn(
-      `Floor plan upload failed — seeding without it: ${error instanceof Error ? error.message : error}`,
-    );
-    return null;
-  }
-}
-
-interface SeedContext {
-  tx: Tx;
-  organizationId: string;
-}
-
-interface RentBillOptions {
-  /** Left unpaid when omitted — that is what makes a bill overdue or due-soon. */
-  paidOn?: Date;
-  method?: PaymentMethod;
-  referenceNo?: string;
-  /** Part payment: records this much and leaves the bill open. */
-  partialAmount?: number;
-}
-
-/**
- * One month of rent, optionally settled. Carries billingPeriod so the nightly
- * RentBillingService recognises the month as already billed and leaves it
- * alone — without that every gap month gets backfilled as unpaid on the next
- * boot, which quietly turns a "due soon" tenant into an overdue one.
- *
- * Periods outside the lease term are skipped rather than billed, mirroring the
- * same guard in RentBillingService: a lease starting on the 22nd owes nothing
- * for a due date on the 10th.
- */
-async function billRent(
-  ctx: SeedContext,
-  lease: { id: string; dueDay: number; startDate: Date; endDate: Date },
-  period: Date,
-  options: RentBillOptions = {},
-): Promise<void> {
-  const dueDate = rentDueDate(period, lease.dueDay);
-  if (dueDate < lease.startDate || dueDate > lease.endDate) return;
-
-  const settled = options.paidOn != null && options.partialAmount == null;
-  // Rent appears a week ahead of its due date, matching the generation lead —
-  // but never after the payment that settled it, which would read as a receipt
-  // predating its own bill.
-  const generatedAt = subDays(dueDate, 7);
-  const createdAt =
-    options.paidOn && options.paidOn < generatedAt ? options.paidOn : generatedAt;
-
-  const bill = await ctx.tx.bill.create({
-    data: {
-      organizationId: ctx.organizationId,
-      leaseId: lease.id,
-      type: BillType.RENT,
-      amount: MONTHLY_RENT,
-      dueDate,
-      billingPeriod: period,
-      status: settled ? BillStatus.PAID : BillStatus.UNPAID,
-      paidAt: settled ? options.paidOn : null,
-      createdAt,
-    },
-  });
-
-  const paidAmount = options.partialAmount ?? (options.paidOn ? MONTHLY_RENT : 0);
-  if (paidAmount > 0 && options.paidOn) {
-    await ctx.tx.payment.create({
-      data: {
-        organizationId: ctx.organizationId,
-        billId: bill.id,
-        amount: paidAmount,
-        paidOn: dateOnly(options.paidOn),
-        method: options.method ?? PaymentMethod.CASH,
-        referenceNo: options.referenceNo,
-        createdAt: options.paidOn,
-      },
-    });
-  }
-}
-
-/**
- * 'auto' settles the month if its due date has passed and leaves it open if it
- * hasn't, so the same fixture reads correctly whatever day it is run on.
- * Anything else is a state the demo deliberately wants.
- */
-type RentState = 'auto' | 'unpaid' | { partial: number };
-
-async function billMonths(
-  ctx: SeedContext,
-  lease: { id: string; dueDay: number; startDate: Date; endDate: Date },
-  periods: Date[],
-  today: Date,
-  states: RentState[],
-  payment: { method?: PaymentMethod; referenceNo?: string } = {},
-): Promise<void> {
-  for (const [index, period] of periods.entries()) {
-    const state = states[index] ?? 'auto';
-    const dueDate = rentDueDate(period, lease.dueDay);
-
-    if (state === 'unpaid') {
-      await billRent(ctx, lease, period);
-    } else if (typeof state === 'object') {
-      await billRent(ctx, lease, period, {
-        partialAmount: state.partial,
-        paidOn: subDays(today, 3),
-        ...payment,
-      });
-    } else if (dueDate < today) {
-      await billRent(ctx, lease, period, { paidOn: dueDate, ...payment });
-    } else {
-      await billRent(ctx, lease, period);
-    }
-  }
-}
-
-/**
- * A sub-metered utility bill, priced through the same breakdown the app uses
- * so the figures reconcile against the UI instead of merely looking plausible.
- */
-async function billUtility(
-  ctx: SeedContext,
-  lease: { id: string; dueDay: number },
-  type: BillType,
-  period: Date,
-  detail: UtilityDetailDTO,
-  paidOn?: Date,
-): Promise<void> {
-  const breakdown = computeUtilityBreakdown(detail);
-  const dueDate = rentDueDate(period, lease.dueDay);
-
-  const bill = await ctx.tx.bill.create({
-    data: {
-      organizationId: ctx.organizationId,
-      leaseId: lease.id,
-      type,
-      amount: breakdown.netDue,
-      dueDate,
-      billingPeriod: period,
-      utilityDetail: toUtilityDetailJson(detail),
-      status: paidOn ? BillStatus.PAID : BillStatus.UNPAID,
-      paidAt: paidOn ?? null,
-      createdAt: subDays(dueDate, 4),
-    },
-  });
-
-  if (paidOn) {
-    await ctx.tx.payment.create({
-      data: {
-        organizationId: ctx.organizationId,
-        billId: bill.id,
-        amount: breakdown.netDue,
-        paidOn: dateOnly(paidOn),
-        method: PaymentMethod.CASH,
-        createdAt: paidOn,
-      },
-    });
-  }
-}
-
-function electricity(
-  periodFrom: Date,
-  periodTo: Date,
-  previousReading: number,
-  presentReading: number,
-): UtilityDetailDTO {
-  // Provider-total ÷ total-consumption rate, the way a Meralco bill is split
-  // across sub-meters. Exercises the derived-rate path of the utility run.
-  return Object.assign(new UtilityDetailDTO(), {
-    periodFrom: dateOnly(periodFrom).toISOString().slice(0, 10),
-    periodTo: dateOnly(periodTo).toISOString().slice(0, 10),
-    previousReading,
-    presentReading,
-    multiplier: 14.9194,
-    adminFeeRate: 0.05,
-    vatRate: 0,
-    whtRate: 0,
-    totalBillAmount: 18500,
-    totalConsumption: 1240,
-  });
-}
-
-function water(
-  periodFrom: Date,
-  periodTo: Date,
-  previousReading: number,
-  presentReading: number,
-): UtilityDetailDTO {
-  // Flat ₱/cu.m — the direct-rate path, and no admin fee.
-  return Object.assign(new UtilityDetailDTO(), {
-    periodFrom: dateOnly(periodFrom).toISOString().slice(0, 10),
-    periodTo: dateOnly(periodTo).toISOString().slice(0, 10),
-    previousReading,
-    presentReading,
-    multiplier: 35,
-    adminFeeRate: 0,
-    vatRate: 0,
-    whtRate: 0,
-  });
-}
-
-/** Creates the org's default property types once, and returns the one asked for. */
-async function ensurePropertyType(
-  tx: Tx,
-  organizationId: string,
-  name: string,
-  createdAt: Date,
-): Promise<string> {
-  await tx.propertyType.createMany({
-    data: DEFAULT_PROPERTY_TYPE_NAMES.map((typeName) => ({
-      organizationId,
-      name: typeName,
-      createdAt,
-    })),
-    skipDuplicates: true,
-  });
-
-  const type = await tx.propertyType.findFirst({ where: { organizationId, name } });
-  if (!type) throw new Error(`Property type "${name}" is not among the defaults`);
-  return type.id;
-}
 
 /** How one month of rent at the court ended up. */
 type CourtRent =
@@ -477,7 +222,7 @@ const COURT_CAST: CourtTenantSpec[] = [
     dueDay: 5,
     notes: 'Settles the day the statement arrives. Never chased once.',
     monthsOfTenancy: 14,
-    months: Array.from({ length: 14 }, () => 'on-time' as CourtRent),
+    months: Array.from({ length: 14 }, () => 'on-time'),
     billNextMonth: true,
     method: PaymentMethod.BANK_TRANSFER,
   },
@@ -533,6 +278,7 @@ async function seedBoardingHouse(
 
   await prisma.$transaction(async (tx) => {
     const ctx: SeedContext = { tx, organizationId: organization.id };
+    await useOrganizationContext(ctx);
 
     const boardingHouseTypeId = await ensurePropertyType(tx, organization.id, 'Boarding House', opened);
 
@@ -618,7 +364,7 @@ async function seedBoardingHouse(
       endDate: dateOnly(addYears(opened, 1)),
       dueDay: 5,
     });
-    await billMonths(ctx, juanLease, periods, today, ['auto', 'auto', 'auto']);
+    await billMonths(ctx, juanLease, MONTHLY_RENT, periods, today, ['auto', 'auto', 'auto']);
     await billUtility(
       ctx,
       juanLease,
@@ -656,7 +402,7 @@ async function seedBoardingHouse(
     });
     // The middle month is the one she never settled — deliberately left open
     // so there is exactly one genuinely overdue tenant to find.
-    await billMonths(ctx, mariaLease, periods, today, ['auto', 'unpaid', 'auto'], {
+    await billMonths(ctx, mariaLease, MONTHLY_RENT, periods, today, ['auto', 'unpaid', 'auto'], {
       method: PaymentMethod.GCASH,
       referenceNo: 'GC-8842013',
     });
@@ -686,7 +432,7 @@ async function seedBoardingHouse(
       endDate: dateOnly(addYears(joseStart, 1)),
       dueDay: 10,
     });
-    await billMonths(ctx, joseLease, periods, today, ['auto', 'auto', 'auto'], {
+    await billMonths(ctx, joseLease, MONTHLY_RENT, periods, today, ['auto', 'auto', 'auto'], {
       method: PaymentMethod.BANK_TRANSFER,
       referenceNo: 'BPI-449021',
     });
@@ -710,7 +456,7 @@ async function seedBoardingHouse(
       dueDay: 5,
       notes: 'Three-month contract. Renewal not yet discussed.',
     });
-    await billMonths(ctx, anaLease, periods, today, ['auto', 'auto', 'auto'], {
+    await billMonths(ctx, anaLease, MONTHLY_RENT, periods, today, ['auto', 'auto', 'auto'], {
       method: PaymentMethod.GCASH,
       referenceNo: 'GC-9120744',
     });
@@ -734,7 +480,7 @@ async function seedBoardingHouse(
       endDate: dateOnly(addYears(markStart, 1)),
       dueDay: 15,
     });
-    await billMonths(ctx, markLease, periods, today, ['auto', 'auto', { partial: 2000 }], {
+    await billMonths(ctx, markLease, MONTHLY_RENT, periods, today, ['auto', 'auto', { partial: 2000 }], {
       method: PaymentMethod.GCASH,
       referenceNo: 'GC-9330188',
     });
@@ -768,7 +514,7 @@ async function seedBoardingHouse(
     });
     // Only the month she actually lived through — nothing is owed after a
     // termination, and RentBillingService skips terminated leases too.
-    await billMonths(ctx, lizaLease, [firstPeriod], today, ['auto']);
+    await billMonths(ctx, lizaLease, MONTHLY_RENT, [firstPeriod], today, ['auto']);
 
     // ── 107 · never let ────────────────────────────────────────────────────
     // Empty since the doors opened two months ago — the older, more expensive
@@ -805,61 +551,6 @@ async function seedBoardingHouse(
       : '  No floor plan image (R2 unavailable) — outlines are mapped but will not render.',
   );
 }
-
-/**
- * Replays the reminder ladder over one bill exactly as PaymentRemindersService
- * would have: PRE_DUE three days out, DUE on the day, then weekly nudges — each
- * stage once, stopping the moment the bill is settled or the calendar catches
- * up with today. Bodies come from the production builder, so what the demo
- * shows is what the gateway would really have sent.
- */
-async function seedReminderLadder(
-  ctx: SeedContext,
-  organizationName: string,
-  bill: { id: string; type: BillType; amount: number; dueDate: Date },
-  tenant: { firstName: string; contactNo: string },
-  unitNo: string,
-  paidSoFar: number,
-  until: Date,
-  failStage?: string,
-): Promise<void> {
-  const stages: { stage: string; at: Date }[] = [
-    { stage: 'PRE_DUE', at: subDays(bill.dueDate, 3) },
-    { stage: 'DUE', at: bill.dueDate },
-    ...Array.from({ length: 12 }, (_, index) => ({
-      stage: `OVERDUE_${index + 1}`,
-      at: addDays(bill.dueDate, 7 * (index + 1)),
-    })),
-  ];
-
-  const reminderBill: ReminderBill = {
-    id: bill.id,
-    type: bill.type,
-    amount: new Prisma.Decimal(bill.amount),
-    dueDate: bill.dueDate,
-    payments: paidSoFar > 0 ? [{ amount: new Prisma.Decimal(paidSoFar) }] : [],
-    lease: { tenant, unit: { unitNo } },
-  };
-
-  for (const { stage, at } of stages) {
-    if (at > until) break;
-    const failed = stage === failStage;
-    await ctx.tx.smsLog.create({
-      data: {
-        organizationId: ctx.organizationId,
-        billId: bill.id,
-        reminderStage: stage,
-        recipient: `63${tenant.contactNo.slice(1)}`,
-        body: buildReminderBody(reminderBill, organizationName, at),
-        status: failed ? SmsLogStatus.FAILED : SmsLogStatus.SENT,
-        providerMessageId: failed ? null : `demo-${bill.id.slice(0, 8)}-${stage}`,
-        error: failed ? 'Semaphore HTTP 400' : null,
-        createdAt: at,
-      },
-    });
-  }
-}
-
 /**
  * The second demo property: a small apartment court with a year of billing
  * history behind it, built so the receivables reports land on real arrears
@@ -873,6 +564,7 @@ async function seedCourt(organizationId: string, today: Date): Promise<void> {
   await prisma.$transaction(
     async (tx) => {
       const ctx: SeedContext = { tx, organizationId };
+      await useOrganizationContext(ctx);
       const organization = await tx.organization.findUniqueOrThrow({
         where: { id: organizationId },
         select: { name: true },

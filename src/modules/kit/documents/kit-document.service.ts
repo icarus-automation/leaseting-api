@@ -11,7 +11,7 @@ import { KitChatRole, KitDocumentFormat, KitDocumentStatus, Prisma } from '@pris
 import { AiService } from '../../../core/ai/ai.service';
 import { ChatMessage } from '../../../core/ai/ai.types';
 import { PrismaService } from '../../../core/database/prisma.service';
-import { runInTenantTransaction } from '../../../core/database/tenant-context';
+import { runInTenantTransaction, withTenantContext } from '../../../core/database/tenant-context';
 import { KitDataService } from '../data/kit-data.service';
 import { XLSX_ROW_LIMIT } from '../data/row-limits.const';
 import type { DatasetResult } from '../data/dataset.types';
@@ -318,7 +318,10 @@ export class KitDocumentService {
    * Kit's chat treats a conversation as private within the organization.
    */
   private async findOwned(id: string, organizationId: string, userId: string) {
-    return this.prisma.kitDocument.findFirst({
+    // kit_documents is FORCE-RLS: read it through the tenant client or the
+    // policy matches zero rows and every download 404s in production, where
+    // the app connects as a non-superuser role.
+    return withTenantContext(this.prisma, organizationId).kitDocument.findFirst({
       where: { id, organizationId, message: { conversation: { userId } } },
       select: {
         ...DOCUMENT_SELECT,

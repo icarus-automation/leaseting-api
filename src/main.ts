@@ -1,5 +1,6 @@
 import { NestFactory } from '@nestjs/core';
 import { VersioningType } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 
 import helmet from 'helmet';
 
@@ -40,7 +41,14 @@ function silenceKnownPgDeprecation(): void {
 async function bootstrap() {
   silenceKnownPgDeprecation();
 
-  const app = await NestFactory.create(AppModule, { bodyParser: false });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: false });
+
+  // In production a single reverse proxy (Caddy) sits in front, so the client
+  // IP is the first entry of X-Forwarded-For. Without this every request looks
+  // like it came from the proxy's container IP and the whole internet shares
+  // one rate-limit bucket. One hop only — trusting the header outright would
+  // let a caller spoof their way into a fresh bucket per request.
+  app.set('trust proxy', 1);
 
   app.setGlobalPrefix('api');
   app.enableVersioning({
