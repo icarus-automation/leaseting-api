@@ -1,9 +1,10 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { BillStatus, Prisma, SmsLogStatus, SoaSmsStatus, SoaStatement } from '@prisma/client';
+import { BillStatus, BillType, Prisma, SmsLogStatus, SoaSmsStatus, SoaStatement } from '@prisma/client';
 import { Readable } from 'node:stream';
 
 import { BILL_TYPE_LABELS } from '../../common/constants/bill-type-labels.const';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
+import { toRentCharges } from '../../common/utils/lease-rent-charges.util';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -36,6 +37,8 @@ export interface SoaResponse {
   smsStatus: SoaSmsStatus;
   leaseId: string;
   createdAt: Date;
+  /** Frozen statement lines, including any rent breakdown captured at generation. */
+  lines: SoaLine[];
   lease: {
     id: string;
     tenant: { id: string; firstName: string; lastName: string };
@@ -56,10 +59,11 @@ const soaLeaseSelect = {
 type SoaWithLease = Prisma.SoaStatementGetPayload<{ include: typeof soaLeaseSelect }>;
 
 function toSoaResponse(statement: SoaWithLease): SoaResponse {
-  // Rest-omit: drop the heavy Json snapshot and internal keys from the wire shape.
+  // Rest-omit internal storage and tenant keys; expose the frozen line snapshot
+  // so both newly generated and historical statements can be rendered on screen.
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { lines: _lines, fileKey: _fileKey, organizationId: _org, ...rest } = statement;
-  return rest;
+  const { fileKey: _fileKey, organizationId: _org, lines, ...rest } = statement;
+  return { ...rest, lines: lines as unknown as SoaLine[] };
 }
 
 @Injectable()
@@ -94,6 +98,8 @@ export class SoaService {
       throw new BadRequestException('Every selected bill must be an unpaid bill of this lease');
     }
 
+    const rentCharges = toRentCharges(lease.rentCharges);
+
     // Balances (not raw amounts): partially paid bills bill only what's left.
     const lines: SoaLine[] = bills.map((bill) => {
       const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
@@ -126,12 +132,23 @@ export class SoaService {
           netDue: balance.toFixed(2),
         };
       }
+      // The nested amounts describe the full monthly charge, while netDue is
+      // the remaining balance after payments. Keeping and explicitly labelling
+      // both is more useful than hiding the lease snapshot on partial payment.
+      const breakdown =
+        bill.type === BillType.RENT && rentCharges && rentCharges.length > 1
+          ? rentCharges.map((charge) => ({
+              label: charge.description ? `${charge.name} · ${charge.description}` : charge.name,
+              amount: new Prisma.Decimal(charge.amount).toFixed(2),
+            }))
+          : undefined;
       return {
         kind: 'flat',
         label,
         description: bill.notes?.trim() || `${label} due ${dueDate}`,
         dueDate,
         netDue: balance.toFixed(2),
+        ...(breakdown ? { breakdown } : {}),
       };
     });
 

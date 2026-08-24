@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BillType } from '@prisma/client';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -56,6 +57,51 @@ describe('LeasesService', () => {
 
       await expect(service.createLease(createBody)).rejects.toBeInstanceOf(ConflictException);
       expect(client.lease.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getLease', () => {
+    const detail = {
+      id: 'lease-1',
+      startDate: new Date('2026-01-01'),
+      endDate: new Date('2026-12-31'),
+      monthlyRent: 8000,
+      dueDay: 5,
+      terminatedAt: null,
+      notes: null,
+      unitId: 'unit-1',
+      tenantId: 'tenant-1',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      tenant: { id: 'tenant-1', firstName: 'Mina', lastName: 'Santos' },
+      unit: { id: 'unit-1', unitNo: 'B2', property: { id: 'property-1', name: 'Sunset Residences' } },
+      bills: [],
+    };
+
+    it('returns a validated rent charge snapshot', async () => {
+      client.lease.findFirst.mockResolvedValue({
+        ...detail,
+        rentCharges: [
+          { name: 'Monthly Rent', billType: BillType.RENT, amount: 6500 },
+          { name: 'Parking', billType: BillType.OTHER, description: 'Slot B2', amount: 1500 },
+        ],
+      });
+
+      const lease = await service.getLease('lease-1');
+
+      expect(lease.rentCharges).toEqual([
+        { name: 'Monthly Rent', billType: BillType.RENT, amount: 6500 },
+        { name: 'Parking', billType: BillType.OTHER, description: 'Slot B2', amount: 1500 },
+      ]);
+    });
+
+    it('degrades a malformed rent charge snapshot to null', async () => {
+      client.lease.findFirst.mockResolvedValue({
+        ...detail,
+        rentCharges: [{ name: 'Monthly Rent', billType: BillType.RENT, amount: '6500' }],
+      });
+
+      await expect(service.getLease('lease-1')).resolves.toMatchObject({ rentCharges: null });
     });
   });
 

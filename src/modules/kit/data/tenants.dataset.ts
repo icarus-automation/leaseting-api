@@ -6,12 +6,28 @@ import { fetchOutstandingBills } from '../../reports/receivables.query';
 import { fullName } from '../../reports/report-format.util';
 import { toNumber } from './dataset-format.util';
 import { nameWhere, searchSchema } from './dataset-search.util';
-import { archivedFilter, defineDataset, idSchema, scopeSchema } from './dataset.types';
+import {
+  SCOPE_PHRASE,
+  archivedFilter,
+  defineDataset,
+  flagSchema,
+  idSchema,
+  scopeSchema,
+} from './dataset.types';
 
 const params = z.object({
   scope: scopeSchema,
   propertyId: idSchema,
   search: searchSchema,
+  /**
+   * Narrows the directory to tenants who currently owe something.
+   *
+   * Exists because "a list of unpaid tenants" is a real request that routes
+   * here whenever the user also wants contact or lease details, and without it
+   * the answer was a directory of everyone under a title promising arrears —
+   * rows reading ₱0.00 in a document headed "Unpaid Tenants".
+   */
+  hasBalance: flagSchema,
 });
 
 /** Enough recent leases to find the live one without loading a whole history. */
@@ -28,7 +44,9 @@ export const tenantsDataset = defineDataset({
     'The people renting: contact details, the unit and lease they are on, their rent, and ' +
     'their current outstanding balance. Use for tenant directories, contact sheets, move-out ' +
     'lists, "all my tenants", archived or former tenants.',
-  paramsDoc: 'scope (active | archived | all), propertyId, search (part of a name)',
+  paramsDoc:
+    'scope (active | archived | all), propertyId, search (part of a name), ' +
+    'hasBalance (true to keep only tenants who currently owe something)',
   params,
   columns: [
     { id: 'tenantName', header: 'Tenant', kind: 'text' },
@@ -45,14 +63,29 @@ export const tenantsDataset = defineDataset({
   ],
   defaultColumns: ['tenantName', 'contactNo', 'unitNo', 'leaseEnd', 'monthlyRent', 'balance'],
 
+  describe: (filters) =>
+    [
+      filters.hasBalance ? 'tenants carrying a balance' : 'all tenants',
+      SCOPE_PHRASE[filters.scope],
+      filters.search ? `name matching "${filters.search}"` : null,
+      filters.propertyId ? 'one property' : null,
+    ].filter((phrase) => phrase !== null),
+
   async fetch(client, filters, limit) {
     const today = dateOnlyToday();
+
+    // Balances first when they are a filter, so the row cap applies to the
+    // tenants that survive it. Narrowing after `take` would silently return a
+    // short list — the first N tenants alphabetically, minus whoever among them
+    // happened to be square.
+    const balances = await balancesByTenant(client, today, filters.propertyId);
 
     const tenants = await client.tenant.findMany({
       where: {
         ...archivedFilter(filters.scope),
         ...(filters.propertyId ? { leases: { some: { unit: { propertyId: filters.propertyId } } } } : {}),
         ...nameWhere(filters.search),
+        ...(filters.hasBalance ? { id: { in: [...balances.keys()] } } : {}),
       },
       orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
       take: limit,
@@ -77,8 +110,6 @@ export const tenantsDataset = defineDataset({
         },
       },
     });
-
-    const balances = await balancesByTenant(client, today, filters.propertyId);
 
     return tenants.map((tenant) => {
       // The live lease when there is one, otherwise the most recent — a former

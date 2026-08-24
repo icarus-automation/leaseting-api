@@ -107,6 +107,7 @@ model Organization {
   members          Member[]
   invitations      Invitation[]
   propertyTypes    PropertyType[]
+  chargeItems      ChargeItem[]
   properties       Property[]
   floors           Floor[]
   units            Unit[]
@@ -258,7 +259,7 @@ enum KitDocumentStatus {
   FAILED
 }
 
-// Org-managed lookup (e.g. "Boarding House", "Apartment"); each organization
+// Org-managed lookup (e.g. "Boardinghouse", "Apartment"); each organization
 // curates its own list. Archived types stay attached to existing properties
 // but are hidden from pickers - rows are never hard-deleted (Restrict FK).
 model PropertyType {
@@ -277,6 +278,31 @@ model PropertyType {
   @@unique([organizationId, name])
   @@index([organizationId])
   @@map("property_types")
+}
+
+// Org-managed catalogue of things a lease can be charged for ("Monthly Rent",
+// "Parking", "Security Deposit"). Used by the onboarding wizard's rent-charge
+// and deposit steps and curated from Settings. Charge lines snapshot the name
+// and billType onto the lease/bill, so renaming an item never rewrites history
+// and archiving one only hides it from the pickers.
+model ChargeItem {
+  id            String   @id @default(uuid())
+  name          String
+  // Which Bill bucket a line built from this item posts into, so bills and
+  // reports stay meaningful no matter what the org calls the charge.
+  billType      BillType @default(OTHER) @map("bill_type")
+  defaultAmount Decimal? @map("default_amount") @db.Decimal(12, 2)
+  isArchived    Boolean  @default(false) @map("is_archived")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, name])
+  @@index([organizationId])
+  @@map("charge_items")
 }
 
 model Property {
@@ -408,6 +434,11 @@ model Lease {
   monthlyRent  Decimal   @map("monthly_rent") @db.Decimal(12, 2)
   // Day of month (1-31) rent falls due, e.g. "every 5th of the month".
   dueDay       Int       @map("due_day")
+  // Itemised breakdown of monthlyRent, snapshotted from the org's ChargeItem
+  // catalogue at onboarding: [{ chargeItemId, name, billType, description,
+  // amount }] where the amounts sum to monthlyRent. Display/SOA only —
+  // monthlyRent stays the single source of truth for rent generation.
+  rentCharges  Json?     @map("rent_charges")
   // Early termination marker; active = null and today within start/end dates.
   terminatedAt DateTime? @map("terminated_at")
   notes        String?
@@ -542,7 +573,7 @@ model SoaCounter {
 model TenantOnboarding {
   id             String           @id @default(uuid())
   status         OnboardingStatus @default(IN_PROGRESS)
-  currentStepKey String           @default("tenant") @map("current_step_key")
+  currentStepKey String           @default("overview") @map("current_step_key")
   // { [stepKey]: { completedAt, data } } - see onboarding step DTOs.
   stepsState     Json             @default("{}") @map("steps_state")
 
@@ -701,6 +732,16 @@ model KitDocument {
   // itself; replaced by the model's own title once it answers.
   title String
 
+  // What the user actually asked for, trigger stripped. Kept so "Refine" can
+  // build on the original request instead of making the user retype it: a
+  // refinement is only ever "that, but also X", and X alone routes to nothing.
+  //
+  // Defaulted so the column can be added to a live table without a reset. Rows
+  // written before it existed carry "" and fall back to their title, which is
+  // the same sentence truncated - and every one of them expired within half an
+  // hour of being created anyway.
+  instruction String @default("")
+
   // NULL until bytes exist. Extension included.
   fileName String? @map("file_name")
 
@@ -738,7 +779,7 @@ model KitDocument {
 model KitAiCall {
   id String @id @default(uuid())
 
-  // router | chat | document | flavor — which job, not which feature.
+  // router | chat | document | flavor | filter — which job, not which feature.
   role String
 
   provider String

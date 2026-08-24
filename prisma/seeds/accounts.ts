@@ -1,13 +1,13 @@
-import { createCredentialUser } from '../src/core/auth/provisioning';
-import { prisma } from '../src/core/database/prisma.client';
+import { createCredentialUser } from '../../src/core/auth/provisioning';
+import { prisma } from '../../src/core/database/prisma.client';
 
 /**
  * The two accounts every environment starts with: a platform super admin and
  * the Icarus.Automation organization with its owner.
  *
  * Identity tables only — no RLS involved — and idempotent, so it is safe to
- * re-run after a redeploy. Shared by prisma/seed.ts (local) and
- * prisma/seed-prod.ts (production).
+ * re-run after a redeploy. Shared by prisma/seeds/index.ts (local) and
+ * prisma/seeds/prod.ts (production).
  */
 const SUPER_ADMIN_NAME = 'Super Admin';
 const SUPER_ADMIN_EMAIL = 'admin@icarusautomation.com';

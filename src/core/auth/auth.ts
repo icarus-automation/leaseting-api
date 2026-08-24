@@ -10,7 +10,7 @@ const isProduction = env.NODE_ENV === 'production';
 // admin plugin        -> system-level role on user.role ('admin' = platform super admin, gates
 //                         the @Roles(['admin']) internal onboarding endpoints).
 // organization plugin  -> membership/roles on `members` (owner/admin/member).
-// sign-up disabled     -> accounts are created only via prisma/seed.ts or the internal onboarding
+// sign-up disabled     -> accounts are created only via prisma/seeds/index.ts or the internal onboarding
 //                         endpoints (src/modules/internal), never through the public API.
 export const auth = betterAuth({
   baseURL: env.APP_URL,

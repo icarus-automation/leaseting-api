@@ -86,8 +86,12 @@ const blockSchema = z.discriminatedUnion('type', [
 ]);
 
 export const documentSpecSchema = z.object({
-  /** The model's own pick. Overridden when the request named a format. */
-  format: z.enum(['PDF', 'XLSX']),
+  /**
+   * No `format` field, deliberately. The medium is settled before this call by
+   * resolveFormat() and handed to the model in its prompt, so the spec cannot
+   * disagree with the file it ends up in — and the same request stops coming
+   * back as a spreadsheet one day and a PDF the next.
+   */
   title: z.string().min(1).max(160),
   subtitle: z.string().max(200).optional(),
   /** Slug only — the renderer owns the extension. */

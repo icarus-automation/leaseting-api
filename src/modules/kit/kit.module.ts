@@ -7,6 +7,7 @@ import { KitDocumentService } from './documents/kit-document.service';
 import { KitChatService } from './kit-chat.service';
 import { KitRulesService } from './kit-rules.service';
 import { KitUsageService } from './kit-usage.service';
+import { KitQueryService } from './query/kit-query.service';
 import { KitController } from './kit.controller';
 import { KitService } from './kit.service';
 
@@ -21,6 +22,7 @@ import { KitService } from './kit.service';
     KitDocumentService,
     KitDocumentStore,
     KitDataService,
+    KitQueryService,
   ],
 })
 export class KitModule {}

@@ -1,0 +1,133 @@
+import { BillType, Prisma, SoaSmsStatus } from '@prisma/client';
+
+import { PrismaService } from '../../core/database/prisma.service';
+import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { SmsService } from '../../core/sms/sms.service';
+import { R2StorageService } from '../../core/storage/r2-storage.service';
+import { SoaService } from './soa.service';
+import type { SoaLine } from './soa-workbook.util';
+
+describe('SoaService.generateSoa', () => {
+  const client = {
+    lease: { findFirst: jest.fn() },
+    bill: { findMany: jest.fn() },
+    organization: { findUnique: jest.fn() },
+    soaStatement: { create: jest.fn(), findMany: jest.fn(), count: jest.fn() },
+    smsLog: { create: jest.fn() },
+  };
+  const transactionClient = {
+    $executeRaw: jest.fn(),
+    soaCounter: { upsert: jest.fn() },
+  };
+  const prisma = {
+    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(transactionClient)),
+  };
+  const storage = {
+    uploadObject: jest.fn(),
+    deleteObject: jest.fn(),
+  };
+  const sms = {
+    isConfigured: false,
+    sendSms: jest.fn(),
+  };
+
+  const service = new SoaService(
+    prisma as unknown as PrismaService,
+    { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
+    storage as unknown as R2StorageService,
+    sms as unknown as SmsService,
+  );
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    client.organization.findUnique.mockResolvedValue({ name: 'Lease Linq' });
+    transactionClient.soaCounter.upsert.mockResolvedValue({ value: 1 });
+    storage.uploadObject.mockResolvedValue('soa/SOA-2026-0001.xlsx');
+    client.soaStatement.create.mockImplementation(({ data }: { data: Record<string, unknown> }) => ({
+      id: 'statement-1',
+      ...data,
+      smsStatus: SoaSmsStatus.NOT_SENT,
+      createdAt: new Date('2026-08-22T00:00:00Z'),
+      organizationId: 'org-1',
+      lease: {
+        id: 'lease-1',
+        tenant: { id: 'tenant-1', firstName: 'Mina', lastName: 'Santos' },
+        unit: {
+          id: 'unit-1',
+          unitNo: 'B2',
+          property: { id: 'property-1', name: 'Sunset Residences' },
+        },
+      },
+    }));
+  });
+
+  it('snapshots a multi-line monthly charge on a rent line even when the bill is partially paid', async () => {
+    client.lease.findFirst.mockResolvedValue(
+      leaseRow([
+        { name: 'Monthly Rent', billType: BillType.RENT, amount: 6500 },
+        { name: 'Parking', billType: BillType.OTHER, description: 'Slot B2', amount: 1500 },
+      ]),
+    );
+    client.bill.findMany.mockResolvedValue([rentBill([new Prisma.Decimal(1000)])]);
+
+    const statement = await service.generateSoa(
+      'lease-1',
+      { billIds: ['bill-1'], sendSms: false },
+      'Ada Lovelace',
+    );
+
+    const [line] = storedLines();
+    expect(line).toEqual({
+      kind: 'flat',
+      label: 'Rent',
+      description: 'Rent due 2026-08-31',
+      dueDate: '2026-08-31',
+      netDue: '7000.00',
+      breakdown: [
+        { label: 'Monthly Rent', amount: '6500.00' },
+        { label: 'Parking · Slot B2', amount: '1500.00' },
+      ],
+    });
+    expect(statement.lines).toEqual([line]);
+  });
+
+  it('leaves breakdown absent when the lease has no rent charge snapshot', async () => {
+    client.lease.findFirst.mockResolvedValue(leaseRow(null));
+    client.bill.findMany.mockResolvedValue([rentBill([])]);
+
+    await service.generateSoa('lease-1', { billIds: ['bill-1'], sendSms: false }, 'Ada Lovelace');
+
+    expect(storedLines()[0]).not.toHaveProperty('breakdown');
+  });
+
+  function storedLines(): SoaLine[] {
+    const [call] = client.soaStatement.create.mock.calls as [[{ data: { lines: SoaLine[] } }]];
+    return call[0].data.lines;
+  }
+});
+
+function leaseRow(rentCharges: Prisma.JsonValue | null) {
+  return {
+    id: 'lease-1',
+    rentCharges,
+    tenant: {
+      id: 'tenant-1',
+      firstName: 'Mina',
+      lastName: 'Santos',
+      contactNo: '09171234567',
+    },
+    unit: { unitNo: 'B2', property: { name: 'Sunset Residences' } },
+  };
+}
+
+function rentBill(payments: Prisma.Decimal[]) {
+  return {
+    id: 'bill-1',
+    type: BillType.RENT,
+    amount: new Prisma.Decimal(8000),
+    dueDate: new Date('2026-08-31'),
+    notes: null,
+    utilityDetail: null,
+    payments: payments.map((amount) => ({ amount })),
+  };
+}

@@ -1,23 +1,19 @@
-import { randomUUID } from 'node:crypto';
-import { access, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { BillStatus, BillType, PaymentMethod, Prisma, SmsLogStatus } from '@prisma/client';
 import { addDays, subDays } from 'date-fns';
 
-import { rentDueDate } from '../src/modules/bills/billing-period.util';
-import { ReminderBill, buildReminderBody } from '../src/modules/bills/payment-reminders.service';
-import { UtilityDetailDTO } from '../src/modules/bills/dto/utility-detail.dto';
+import { rentDueDate } from '../../src/modules/bills/billing-period.util';
+import { ReminderBill, buildReminderBody } from '../../src/modules/bills/payment-reminders.service';
+import { UtilityDetailDTO } from '../../src/modules/bills/dto/utility-detail.dto';
 import {
   computeUtilityBreakdown,
   toUtilityDetailJson,
-} from '../src/modules/bills/utility-detail.util';
-import { DEFAULT_PROPERTY_TYPE_NAMES } from '../src/modules/property-types/property-type.defaults';
+} from '../../src/modules/bills/utility-detail.util';
+import { DEFAULT_CHARGE_ITEMS } from '../../src/modules/charge-items/charge-item.defaults';
+import { DEFAULT_PROPERTY_TYPE_NAMES } from '../../src/modules/property-types/property-type.defaults';
 
 /**
- * Fixture machinery shared by the demo seed (prisma/seed-demo-data.ts) and the
- * production one (prisma/seed-prod-data.ts).
+ * Fixture machinery shared by the demo seed (prisma/seeds/demo.ts) and the
+ * production one (prisma/seeds/prod-data.ts).
  *
  * Bills, payments and reminder texts are built through the same utilities the
  * app itself uses — `rentDueDate`, `computeUtilityBreakdown`,
@@ -55,67 +51,51 @@ export async function useOrganizationContext(ctx: SeedContext): Promise<void> {
 }
 
 /**
- * Locates a seed asset from either place this file runs from.
- *
- * Run from source, `__dirname` is prisma/ and the assets sit beside it. Run
- * compiled — which is how production seeds — `__dirname` is dist/prisma/, and
- * the assets were never compiled into dist; they are copied to prisma/ next to
- * the working directory. Resolving only the first path is why the container
- * silently seeded floors with no plan image.
+ * Ratio every floor plan is framed to at upload — mirrors FLOOR_PLAN_ASPECT in
+ * the app (src/app/modules/properties/floor-plan.constants.ts).
  */
-async function resolveAsset(fileName: string): Promise<string | null> {
-  const candidates = [
-    join(__dirname, 'assets', fileName),
-    join(process.cwd(), 'prisma', 'assets', fileName),
-  ];
+export const PLAN_ASPECT = 16 / 9;
 
-  for (const candidate of candidates) {
-    try {
-      await access(candidate);
-      return candidate;
-    } catch {
-      // Next candidate.
-    }
-  }
-  return null;
+/** prisma/assets/sample-floor.png — the drawing both seeds' outlines were traced on. */
+const TRACED_PLAN_ASPECT = 1800 / 1502;
+
+const TRACED_SCALE_X = TRACED_PLAN_ASPECT / PLAN_ASPECT;
+const TRACED_OFFSET_X = (1 - TRACED_SCALE_X) / 2;
+
+/**
+ * Maps an x traced against sample-floor.png into the 16:9 space plans are
+ * framed to now.
+ *
+ * The traced drawing is far taller than 16:9 (1.198 against 1.778). Fitted
+ * whole into the wider frame it sits at full height in a centred band of the
+ * width, so y is untouched and x is scaled into that band. Outline points are
+ * normalized against the framed image, so leaving x alone would smear every
+ * room across the full width of the new plan.
+ *
+ * Neither seed writes a plan image — the real one is uploaded through the app —
+ * so this holds only if that upload is the same drawing fitted (padded left and
+ * right) to 16:9. A tighter crop, or a different drawing, means re-mapping the
+ * units in the app, which is the authority on its own geometry anyway.
+ */
+export function planX(x: number): number {
+  return TRACED_OFFSET_X + x * TRACED_SCALE_X;
 }
 
 /**
- * Puts a floor plan in R2 so the plan overlay and unit mapping have something
- * to draw on. Non-fatal: without R2 reachable the seed still produces a
- * complete portfolio, the floor just has no plan image.
+ * The itemised breakdown a lease written through the onboarding wizard carries.
+ * Seeded leases get a single "Monthly Rent" line so `rentCharges` is never the
+ * odd one out — the unit panel and statements read the same shape everywhere.
  */
-export async function uploadFloorPlan(assetFileName = 'sample-floor.png'): Promise<string | null> {
-  const { R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET } = process.env;
-  if (!R2_ACCOUNT_ID || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET) {
-    console.warn('R2 is not configured — seeding the floor without a plan image.');
-    return null;
-  }
+export function singleRentCharge(monthlyRent: number): { name: string; billType: BillType; amount: number }[] {
+  return [{ name: 'Monthly Rent', billType: BillType.RENT, amount: monthlyRent }];
+}
 
-  const assetPath = await resolveAsset(assetFileName);
-  if (!assetPath) {
-    console.warn(`Floor plan asset "${assetFileName}" not found — seeding the floor without it.`);
-    return null;
-  }
-
-  try {
-    const body = await readFile(assetPath);
-    const key = `floor-plans/${randomUUID()}.png`;
-    const s3 = new S3Client({
-      region: 'auto',
-      endpoint: `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-      credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY },
-    });
-    await s3.send(
-      new PutObjectCommand({ Bucket: R2_BUCKET, Key: key, Body: body, ContentType: 'image/png' }),
-    );
-    return key;
-  } catch (error) {
-    console.warn(
-      `Floor plan upload failed — seeding without it: ${error instanceof Error ? error.message : error}`,
-    );
-    return null;
-  }
+/** Creates the org's starter charge catalogue once. Safe to call repeatedly. */
+export async function ensureChargeItems(tx: Tx, organizationId: string, createdAt: Date): Promise<void> {
+  await tx.chargeItem.createMany({
+    data: DEFAULT_CHARGE_ITEMS.map((item) => ({ organizationId, ...item, createdAt })),
+    skipDuplicates: true,
+  });
 }
 
 /** Creates the org's default property types once, and returns the one asked for. */
@@ -220,7 +200,40 @@ export async function billRent(
  * hasn't, so the same fixture reads correctly whatever day it is run on.
  * Anything else is a state the fixture deliberately wants.
  */
-export type RentState = 'auto' | 'unpaid' | { partial: number };
+/**
+ * What happened to one month's rent.
+ *
+ * `auto` settles it on the due date once that date has passed; `unpaid` leaves
+ * it open; `{ partial }` records part of it. `{ lateBy }` settles it that many
+ * days after the due date — negative for an early payer — which is what lets
+ * the seed lay down a payment *pattern* rather than a single state, and so
+ * makes the delinquency bands demonstrable on a fresh install.
+ */
+export type RentState = 'auto' | 'unpaid' | { partial: number } | { lateBy: number };
+
+/**
+ * The payment patterns the production seed lays down, one per demo tenant.
+ *
+ * Exported so they are asserted rather than assumed:
+ * src/modules/leases/risk/seeded-bands.spec.ts runs the real banding functions
+ * over these and fails if any of the three stops landing in its own band. A
+ * threshold nudged in risk-band.util.ts would otherwise quietly collapse the
+ * demo into three identical badges, and the first anyone would know is halfway
+ * through showing it to someone.
+ */
+export const DEMO_RENT_PATTERNS = {
+  /** 101 Juan — always a day or three early. Reads as Stable. */
+  stable: [-3, -2, -3, -1, -2, -3, -2],
+  /**
+   * 105 Mark — every month paid, each one later than the last.
+   *
+   * Invisible to an arrears report by construction: nothing here is ever
+   * overdue at the point it settles. The badge is earned by the slope alone.
+   */
+  drift: [0, 2, 5, 9, 14, 19, 24],
+  /** 102 Maria — slipping, then two months missed outright. */
+  highRisk: [1, 2, 5, 8, 13, 19],
+} as const;
 
 export async function billMonths(
   ctx: SeedContext,
@@ -237,6 +250,16 @@ export async function billMonths(
 
     if (state === 'unpaid') {
       await billRent(ctx, lease, period, amount);
+    } else if (typeof state === 'object' && 'lateBy' in state) {
+      const paidOn = addDays(dueDate, state.lateBy);
+      // A payment dated in the future is not a payment. The month whose rent
+      // has been raised but not yet reached its due date falls through to
+      // `unpaid`, which is the true state of every ledger mid-month.
+      if (paidOn <= today) {
+        await billRent(ctx, lease, period, amount, { paidOn: dateOnly(paidOn), ...payment });
+      } else {
+        await billRent(ctx, lease, period, amount);
+      }
     } else if (typeof state === 'object') {
       await billRent(ctx, lease, period, amount, {
         partialAmount: state.partial,

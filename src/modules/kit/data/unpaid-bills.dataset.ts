@@ -3,9 +3,9 @@ import { z } from 'zod';
 import { daysBetweenUtc } from '../../../common/utils/date.util';
 import { fetchOutstandingBills } from '../../reports/receivables.query';
 import { billTypeLabel } from '../../reports/report-format.util';
-import { toNumber } from './dataset-format.util';
+import { formatValue, toNumber } from './dataset-format.util';
 import { matchesName, searchSchema } from './dataset-search.util';
-import { dateSchema, defineDataset, idSchema, resolveAsOf } from './dataset.types';
+import { dateSchema, defineDataset, flagSchema, idSchema, resolveAsOf } from './dataset.types';
 
 const params = z.object({
   asOf: dateSchema,
@@ -14,6 +14,15 @@ const params = z.object({
   search: searchSchema,
   /** "who is more than a month late" — 30, not a separate dataset. */
   minDaysOverdue: z.coerce.number().int().min(0).optional().catch(undefined),
+  /**
+   * Drop bills that are not yet due.
+   *
+   * The dataset is "money owed", which includes rent raised ahead of its due
+   * date — correct for a statement, wrong for a chase list, and the reason a
+   * collection PDF once carried a row reading "-20 days overdue". Set it when
+   * the request is about lateness rather than about balances.
+   */
+  overdueOnly: flagSchema,
 });
 
 /**
@@ -32,7 +41,8 @@ export const unpaidBillsDataset = defineDataset({
     'into a demand letter or notice addressed to one named tenant.',
   paramsDoc:
     'asOf (yyyy-mm-dd, defaults to today), propertyId, tenantId, ' +
-    'search (tenant name, e.g. "Maria Santos"), minDaysOverdue (integer)',
+    'search (tenant name, e.g. "Maria Santos"), minDaysOverdue (integer), ' +
+    'overdueOnly (true to drop bills not yet due)',
   params,
   columns: [
     { id: 'tenantName', header: 'Tenant', kind: 'text' },
@@ -48,6 +58,19 @@ export const unpaidBillsDataset = defineDataset({
     { id: 'notes', header: 'Notes', kind: 'text' },
   ],
   defaultColumns: ['tenantName', 'contactNo', 'unitNo', 'dueDate', 'daysOverdue', 'balance'],
+
+  describe: (filters) =>
+    [
+      'bills with a balance outstanding',
+      `as of ${formatValue(resolveAsOf(filters.asOf), 'date')}`,
+      filters.search ? `tenant matching "${filters.search}"` : null,
+      filters.overdueOnly ? 'past their due date only' : null,
+      filters.minDaysOverdue !== undefined
+        ? `at least ${filters.minDaysOverdue} days overdue`
+        : null,
+      filters.propertyId ? 'one property' : null,
+      filters.tenantId ? 'one tenant' : null,
+    ].filter((phrase) => phrase !== null),
 
   async fetch(client, filters, limit) {
     const asOf = resolveAsOf(filters.asOf);
@@ -74,6 +97,7 @@ export const unpaidBillsDataset = defineDataset({
       .filter(
         (row) =>
           row.daysOverdue >= (filters.minDaysOverdue ?? Number.NEGATIVE_INFINITY) &&
+          (!filters.overdueOnly || row.daysOverdue > 0) &&
           matchesName(row.tenantName, filters.search),
       )
       // Oldest debt first: the list exists to be worked from the top down.

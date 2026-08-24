@@ -20,9 +20,9 @@
     "db:setup-app-role": "bun scripts/setup-app-role.ts",
     "db:ensure-owner-role": "bun scripts/ensure-owner-role.ts",
     "db:migrate:deploy": "prisma migrate deploy",
-    "db:seed": "bun prisma/seed.ts",
-    "db:seed:demo": "bun prisma/seed-demo-data.ts",
-    "db:seed:prod": "bun prisma/seed-prod.ts"
+    "db:seed": "bun prisma/seeds/index.ts",
+    "db:seed:demo": "bun prisma/seeds/demo.ts",
+    "db:seed:prod": "bun prisma/seeds/prod.ts"
   },
   "dependencies": {
     "@ai-sdk/deepseek": "^3.0.28",

@@ -34,6 +34,8 @@ export interface SoaFlatLine {
   description: string;
   dueDate: string;
   netDue: string;
+  /** Full monthly charge behind a rent bill; absent on historical snapshots. */
+  breakdown?: { label: string; amount: string }[];
 }
 
 export type SoaLine = SoaUtilityLine | SoaFlatLine;
@@ -52,6 +54,7 @@ export interface SoaWorkbookInput {
 
 const SECTION_TINTS = ['FDE9D9', 'EBF1DE', 'DCE6F1'] as const;
 const MONEY_FORMAT = '#,##0.00';
+const MUTED_TEXT_COLOR = 'FF667085';
 const LAST_COLUMN = 10; // A..J
 
 /** Styled .xlsx mimicking the client's hand-made SOA. Returns the file bytes. */
@@ -207,7 +210,38 @@ function addFlatSection(sheet: Worksheet, startRow: number, line: SoaFlatLine, i
   amountCell.font = { size: 9, bold: true };
   amountCell.alignment = { horizontal: 'right' };
   borderRow(sheet, dataRow);
-  return dataRow + 1;
+  return line.breakdown?.length
+    ? addFlatBreakdown(sheet, dataRow + 1, line.breakdown)
+    : dataRow + 1;
+}
+
+function addFlatBreakdown(
+  sheet: Worksheet,
+  startRow: number,
+  breakdown: NonNullable<SoaFlatLine['breakdown']>,
+): number {
+  sheet.mergeCells(startRow, 1, startRow, LAST_COLUMN);
+  const heading = sheet.getCell(startRow, 1);
+  heading.value = 'Full monthly charge (before payments)';
+  heading.font = { size: 8.5, italic: true, color: { argb: MUTED_TEXT_COLOR } };
+  heading.alignment = { indent: 1 };
+
+  breakdown.forEach((item, index) => {
+    const rowNo = startRow + index + 1;
+    sheet.mergeCells(rowNo, 1, rowNo, LAST_COLUMN - 1);
+    const label = sheet.getCell(rowNo, 1);
+    label.value = item.label;
+    label.font = { size: 8.5, color: { argb: MUTED_TEXT_COLOR } };
+    label.alignment = { indent: 2 };
+
+    const amount = sheet.getCell(rowNo, LAST_COLUMN);
+    amount.value = Number(item.amount);
+    amount.numFmt = MONEY_FORMAT;
+    amount.font = { size: 8.5, color: { argb: MUTED_TEXT_COLOR } };
+    amount.alignment = { horizontal: 'right' };
+  });
+
+  return startRow + breakdown.length + 1;
 }
 
 function addTotalRow(sheet: Worksheet, rowNo: number, totalDue: string): void {

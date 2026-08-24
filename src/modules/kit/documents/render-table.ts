@@ -30,6 +30,16 @@ export interface RenderTable {
   rows: RenderCell[][];
   /** Bolds a trailing totals row in both renderers. */
   emphasizeLastRow: boolean;
+  /**
+   * What this table covers, printed under it.
+   *
+   * Written here from the query's own record of what it filtered, never by the
+   * model. A document once claimed "only tenants with a balance greater than
+   * zero are included" over six rows, two of them at ₱0.00 — the model had
+   * described a filter that did not exist. A sentence the query writes about
+   * itself cannot be wrong in that way.
+   */
+  scope?: string;
 }
 
 /**
@@ -68,6 +78,21 @@ export function fromTableBlock(block: TableBlock): RenderTable {
   };
 }
 
+/** How the projection differs between a page and a workbook. */
+export interface DatasetTableOptions {
+  caption?: string;
+  /**
+   * Top the chosen columns up with every remaining one.
+   *
+   * Set for spreadsheets, and it is the difference between a workbook someone
+   * works from and one they come back to ask for again: the model picks the
+   * columns the request named, and the rest follow rather than being lost.
+   * Never set for a page, where each extra column takes width from the ones
+   * that were actually asked for.
+   */
+  allColumns?: boolean;
+}
+
 /**
  * A table built from records. Every column's type is already known, so nothing
  * is guessed: dates stay dates and money stays money all the way into the file.
@@ -75,9 +100,9 @@ export function fromTableBlock(block: TableBlock): RenderTable {
 export function fromDataset(
   result: DatasetResult,
   columnIds: readonly string[],
-  caption?: string,
+  options: DatasetTableOptions = {},
 ): RenderTable {
-  const columns = resolveColumns(result, columnIds);
+  const columns = resolveColumns(result, columnIds, options.allColumns ?? false);
 
   const rows = result.rows.map((row) =>
     columns.map((column) => toCell(row[column.id] ?? null, column)),
@@ -87,11 +112,29 @@ export function fromDataset(
   if (totals) rows.push(totals);
 
   return {
-    caption,
+    caption: options.caption,
     columns: columns.map((column) => column.header),
     rows,
     emphasizeLastRow: totals !== null,
+    scope: scopeLine(result),
   };
+}
+
+/**
+ * The provenance line: how much is here, and what it covers.
+ *
+ * The count leads because it is the question a reader asks first and the one a
+ * truncated list most needs answered — "22 rows, and that is all of them" is
+ * a different document from "the first 500 of more".
+ */
+export function scopeLine(result: DatasetResult): string {
+  const count = result.rows.length;
+  const noun = count === 1 ? 'row' : 'rows';
+  const shown = result.truncated
+    ? `First ${count.toLocaleString('en-US')} ${noun}; more matched`
+    : `${count.toLocaleString('en-US')} ${noun}, all of them`;
+
+  return [shown, ...result.applied].join(' · ');
 }
 
 function toCell(value: Parameters<typeof formatValue>[0], column: DatasetColumn): RenderCell {
@@ -108,14 +151,30 @@ function toCell(value: Parameters<typeof formatValue>[0], column: DatasetColumn)
  * The model picks columns by id; anything it invents is dropped rather than
  * rendered as an empty column, and picking none falls back to the dataset's
  * own default set.
+ *
+ * `allColumns` then appends everything it left out, in the dataset's own
+ * order. The model's picks still lead, so the columns the request named are
+ * the ones the reader sees first — the rest are there for the reader who
+ * scrolls, instead of being a second request.
  */
-function resolveColumns(result: DatasetResult, columnIds: readonly string[]): DatasetColumn[] {
+function resolveColumns(
+  result: DatasetResult,
+  columnIds: readonly string[],
+  allColumns: boolean,
+): DatasetColumn[] {
   const byId = new Map(result.dataset.columns.map((column) => [column.id, column]));
   const requested = columnIds.map((id) => byId.get(id)).filter((column) => column !== undefined);
-  if (requested.length > 0) return requested;
-  return result.dataset.defaultColumns
-    .map((id) => byId.get(id))
-    .filter((column) => column !== undefined);
+  const chosen =
+    requested.length > 0
+      ? requested
+      : result.dataset.defaultColumns
+          .map((id) => byId.get(id))
+          .filter((column) => column !== undefined);
+
+  if (!allColumns) return chosen;
+
+  const seen = new Set(chosen.map((column) => column.id));
+  return [...chosen, ...result.dataset.columns.filter((column) => !seen.has(column.id))];
 }
 
 /**

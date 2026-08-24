@@ -173,10 +173,38 @@ export class KitDocumentService {
         organizationId: input.organizationId,
         messageId: input.messageId,
         title: provisionalTitle(input.instruction),
+        instruction: input.instruction,
         expiresAt: new Date(Date.now() + DOCUMENT_TTL_MS),
       },
       select: DOCUMENT_SELECT,
     });
+  }
+
+  /**
+   * The request behind a document, and the conversation it belongs to.
+   *
+   * Read for "Refine", which is only ever "that, but also X" — X on its own
+   * routes to nothing, and asking the user to retype the original is the
+   * revision cost this feature exists to remove. Ownership is checked the same
+   * way a download is: organization by RLS, then the transcript's own user.
+   */
+  async findSource(
+    id: string,
+    organizationId: string,
+    userId: string,
+  ): Promise<{ instruction: string; conversationId: string }> {
+    const document = await withTenantContext(this.prisma, organizationId).kitDocument.findFirst({
+      where: { id, organizationId, message: { conversation: { userId } } },
+      select: { instruction: true, title: true, message: { select: { conversationId: true } } },
+    });
+    if (!document) throw new NotFoundException('Document not found');
+    return {
+      // Rows written before the column existed carry "", and their title is
+      // the same request truncated — a worse starting point than the original,
+      // but far better than refining against nothing.
+      instruction: document.instruction || document.title,
+      conversationId: document.message.conversationId,
+    };
   }
 
   /**
@@ -213,25 +241,28 @@ export class KitDocumentService {
 
     const retrieved = outcome.kind === 'records' ? outcome.result : null;
 
+    // Settled before the document is written, not after. The model is then
+    // told which medium it is writing for, so the content suits the container
+    // it lands in — and the same request stops coming back as a spreadsheet
+    // one time and a PDF the next.
+    const format = resolveFormat(input.explicitFormat, outcome.shape, retrieved?.rows.length ?? 0);
+    // Capped first too, so the row count the prompt quotes is the count that
+    // actually reaches the file.
+    const capped = retrieved ? capRows(retrieved, rowLimitFor(format)) : null;
+
     const spec = normalizeSpec(
       await this.ai.object({
         role: 'document',
         organizationId: input.organizationId,
-        system: buildPrompt(input.explicitFormat, retrieved),
+        system: buildPrompt(format, capped),
         messages: [...input.history, { role: 'user', content: input.instruction }],
         schema: documentSpecSchema,
         maxOutputTokens: DOCUMENT_MAX_TOKENS,
         timeoutMs: DOCUMENT_TIMEOUT_MS,
-        describe: (value) => `${value.format} "${value.title}" (${value.blocks.length} blocks)`,
+        describe: (value) => `${format} "${value.title}" (${value.blocks.length} blocks)`,
       }),
     );
 
-    const format = resolveFormat(
-      input.explicitFormat,
-      KitDocumentFormat[spec.format],
-      retrieved?.rows.length ?? 0,
-    );
-    const capped = retrieved ? capRows(retrieved, rowLimitFor(format)) : null;
     const resolved = resolveDocument(spec, capped, format);
 
     const organizationName = await this.organizationName(input.organizationId);
@@ -404,18 +435,19 @@ export class KitDocumentService {
  * The fourth state — a lookup that could not be completed — never gets here.
  * It is refused upstream, because it is the one case where a blank form would
  * be a lie rather than a finding.
+ *
+ * The format is always stated, whether or not the user named one: it is
+ * already decided by the time this runs, and a model writing for a container
+ * it has not been told about is how a spreadsheet ends up holding a letter.
  */
-function buildPrompt(
-  explicitFormat: KitDocumentFormat | null,
-  retrieved: DatasetResult | null,
-): string {
-  const base = DOCUMENT_SYSTEM_PROMPT + (explicitFormat ? formatDirective(explicitFormat) : '');
+function buildPrompt(format: KitDocumentFormat, retrieved: DatasetResult | null): string {
+  const base = DOCUMENT_SYSTEM_PROMPT + formatDirective(format);
   if (!retrieved) return base;
   return (
     base +
     (retrieved.rows.length > 0
       ? datasetDirective(retrieved)
-      : emptyDatasetDirective(retrieved.dataset.title))
+      : emptyDatasetDirective(retrieved))
   );
 }
 

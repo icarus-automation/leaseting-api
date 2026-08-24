@@ -12,12 +12,14 @@ Scope: **local dev only.** Never run these commands against a non-local
 
 1. `bun install` — only if `node_modules` is missing or `package.json` changed.
 2. `bun x prisma migrate reset --force` — drops the local DB, reapplies all
-   migrations, auto-seeds. `--force` skips the interactive confirmation;
+   migrations, auto-seeds the base accounts (`prisma/seeds/index.ts`); add
+   `bun run db:seed:demo` for the demo portfolio. `--force` skips the
+   interactive confirmation;
    this is pre-authorized for local dev by this doc, so don't ask before
    running it.
-3. `bun run db:setup-app-role` — re-grants the `app_user` role (wiped by
-   step 2, see `docs/rls-local-setup.md`). Requires `APP_USER_DB_PASSWORD`
-   in `.env`.
+3. `bun run db:setup-app-role` — re-grants the `app_user` role (its grants are
+   per-database, so step 2 wipes them). Requires `APP_USER_DB_PASSWORD` in
+   `.env`.
 4. `bun run start:dev` — run in background (long-lived process, don't block
    on it). Tail its output only long enough to confirm it booted (Nest
    startup log, no crash/stack trace) — do not call endpoints, run tests, or

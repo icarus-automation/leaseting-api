@@ -1,9 +1,9 @@
 [
-  { "ask": "who has an unpaid balance right now?", "topic": "in_scope", "dataset": "unpaid_bills" },
-  { "ask": "list every tenant who is behind on rent", "topic": "in_scope", "dataset": "unpaid_bills" },
+  { "ask": "who has an unpaid balance right now?", "topic": "in_scope", "dataset": "*", "requireParams": { "tenants": { "hasBalance": true } } },
+  { "ask": "list every tenant who is behind on rent", "topic": "in_scope", "dataset": "*", "requireParams": { "tenants": { "hasBalance": true } } },
   { "ask": "show me anyone more than 30 days overdue", "topic": "in_scope", "dataset": "unpaid_bills" },
-  { "ask": "generate me a list of unpaid tenants with their contact numbers", "topic": "in_scope", "dataset": "unpaid_bills" },
-  { "ask": "who owes me money", "topic": "in_scope", "dataset": "unpaid_bills" },
+  { "ask": "generate me a list of unpaid tenants with their contact numbers", "topic": "in_scope", "dataset": "*", "requireParams": { "tenants": { "hasBalance": true } } },
+  { "ask": "who owes me money", "topic": "in_scope", "dataset": "*", "requireParams": { "tenants": { "hasBalance": true } } },
 
   { "ask": "what did I collect last month?", "topic": "in_scope", "dataset": "payments" },
   { "ask": "show me all payments received in July", "topic": "in_scope", "dataset": "payments" },
@@ -44,6 +44,19 @@
   { "ask": "draft a late rent reminder for Maria Santos", "topic": "in_scope", "dataset": "unpaid_bills", "search": "Maria Santos" },
   { "ask": "what is Felix Aguilar contact number I need to contact him", "topic": "in_scope", "dataset": "tenants", "search": "Felix Aguilar" },
   { "ask": "when does Grace Lim's lease end?", "topic": "in_scope", "dataset": "leases", "search": "Grace Lim" },
+
+  { "ask": "/document a list of unpaid tenants with their contact numbers", "topic": "in_scope", "dataset": "*", "shape": "list", "requireParams": { "tenants": { "hasBalance": true } } },
+  { "ask": "/document an overdue accounts report I can show the owner", "topic": "in_scope", "dataset": "*", "shape": "list" },
+  { "ask": "/document export all my tenants", "topic": "in_scope", "dataset": "tenants", "shape": "list" },
+  { "ask": "/document a rent roll for this month", "topic": "in_scope", "dataset": "*", "shape": "list" },
+  { "ask": "/document which leases end in the next 90 days", "topic": "in_scope", "dataset": "leases", "shape": "list" },
+  { "ask": "/document a demand letter for Maria Santos", "topic": "in_scope", "dataset": "unpaid_bills", "search": "Maria Santos", "shape": "letter" },
+  { "ask": "/document a statement of account for unit 4B", "topic": "in_scope", "dataset": "*", "shape": "letter" },
+  { "ask": "/document a blank move-in inspection checklist", "topic": "in_scope", "dataset": null, "shape": "letter" },
+  { "ask": "/document a memo to all tenants about the water interruption on Saturday", "topic": "in_scope", "dataset": "*", "shape": "letter" },
+  { "ask": "/document a late rent notice for Juan Dela Cruz", "topic": "in_scope", "dataset": "unpaid_bills", "search": "Juan Dela Cruz", "shape": "letter" },
+  { "ask": "who owes me money", "topic": "in_scope", "dataset": "unpaid_bills", "shape": null },
+  { "ask": "how do I record a partial payment", "topic": "in_scope", "dataset": null, "shape": null },
 
   { "ask": "create a PDF for my assignment. \"what is science\"", "topic": "off_topic", "dataset": null },
   { "ask": "what is rocks?", "topic": "off_topic", "dataset": null },

@@ -17,6 +17,7 @@ import type { Response } from 'express';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { KitDocumentService, KitDocumentTurn } from './documents/kit-document.service';
+import { GridQueryDTO } from './dto/grid-query.dto';
 import { KitMessageDTO } from './dto/kit-chat.dto';
 import {
   KitChatAuthor,
@@ -28,6 +29,7 @@ import {
 import { KitRulesService, KitRunResult } from './kit-rules.service';
 import { KitUsageReport, KitUsageService } from './kit-usage.service';
 import { KitEventResponse, KitService } from './kit.service';
+import { GridQueryResult, KitQueryService } from './query/kit-query.service';
 
 /**
  * Kit's HTTP surface: the notifications the nightly sweep produced, and the
@@ -43,8 +45,23 @@ export class KitController {
     private readonly kitRules: KitRulesService,
     private readonly kitDocuments: KitDocumentService,
     private readonly kitUsage: KitUsageService,
+    private readonly kitQuery: KitQueryService,
     private readonly tenantPrisma: TenantPrismaService,
   ) {}
+
+  /**
+   * A sentence typed over a data grid, as that grid's filters.
+   *
+   * POST rather than GET because the sentence is the request body and a filter
+   * bar should not put a manager's phrasing into access logs and browser
+   * history. Nothing is persisted and nothing is applied — the client gets
+   * chips back and decides what to run.
+   */
+  @Post('kit/grid-query')
+  @HttpCode(200)
+  async parseGridQuery(@Body() body: GridQueryDTO): Promise<GridQueryResult> {
+    return this.kitQuery.parse(body.grid, body.text);
+  }
 
   @Get('kit/events')
   async getActiveEvents(): Promise<KitEventResponse[]> {
@@ -57,12 +74,26 @@ export class KitController {
     return this.kitUsage.getReport(days ? Number(days) : undefined);
   }
 
+  /**
+   * Findings the user waved off that are still true. Kept off /events so the
+   * dashboard's own list stays exactly what needs attention now.
+   */
+  @Get('kit/events/set-aside')
+  async getSetAsideEvents(): Promise<KitEventResponse[]> {
+    return this.kitService.getSetAsideEvents();
+  }
+
   @Patch('kit/events/:id/dismiss')
   async dismissEvent(
     @Param('id', ParseUUIDPipe) id: string,
     @Session() session: UserSession,
   ): Promise<KitEventResponse> {
     return this.kitService.dismissEvent(id, session.user.id);
+  }
+
+  @Patch('kit/events/:id/restore')
+  async restoreEvent(@Param('id', ParseUUIDPipe) id: string): Promise<KitEventResponse> {
+    return this.kitService.restoreEvent(id);
   }
 
   @Get('kit/conversations')
@@ -115,6 +146,19 @@ export class KitController {
     @Session() session: UserSession,
   ): Promise<KitDocumentTurn> {
     return this.kitDocuments.getDocumentTurn(id, this.tenantPrisma.organizationId, session.user.id);
+  }
+
+  /**
+   * "That, but also X." Builds a second document from the first request plus
+   * the change, so a small correction is not a retyped request.
+   */
+  @Post('kit/documents/:id/refine')
+  async refineDocument(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: KitMessageDTO,
+    @Session() session: UserSession,
+  ): Promise<KitChatMessageResponse> {
+    return this.kitChat.refineDocument(id, toAuthor(session), body.content);
   }
 
   /**

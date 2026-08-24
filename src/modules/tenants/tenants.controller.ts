@@ -15,14 +15,18 @@ import { FileInterceptor } from '@nestjs/platform-express';
 
 import { buildImageUploadPipe } from '../../common/pipes/image-upload.pipe';
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
+import { LeaseRiskService, TenantRiskProfile } from '../leases/risk/lease-risk.service';
 import { CreateTenantDTO } from './dto/create-tenant.dto';
 import { FilterTenantsDTO } from './dto/filter-tenants.dto';
 import { UpdateTenantDTO } from './dto/update-tenant.dto';
-import { TenantDetail, TenantResponse, TenantsService } from './tenants.service';
+import { TenantDetail, TenantListItem, TenantResponse, TenantsService } from './tenants.service';
 
 @Controller('tenants')
 export class TenantsController {
-  constructor(private readonly tenantsService: TenantsService) {}
+  constructor(
+    private readonly tenantsService: TenantsService,
+    private readonly leaseRisk: LeaseRiskService,
+  ) {}
 
   // multipart/form-data; optional `photo` file (tenant portrait).
   @Post()
@@ -35,8 +39,20 @@ export class TenantsController {
   }
 
   @Get()
-  async getAllTenants(@Query() query: FilterTenantsDTO): Promise<PaginatedResponse<TenantResponse>> {
+  async getAllTenants(@Query() query: FilterTenantsDTO): Promise<PaginatedResponse<TenantListItem>> {
     return this.tenantsService.getAllTenants(query);
+  }
+
+  /**
+   * How this tenant is paying, and whether the lease looks like it will renew.
+   *
+   * A separate call from the profile on purpose: the bands need a year of
+   * bills and their payments, which is a heavier read than the profile itself,
+   * and the page is useful before the badge arrives.
+   */
+  @Get(':id/risk')
+  async getTenantRisk(@Param('id', ParseUUIDPipe) id: string): Promise<TenantRiskProfile> {
+    return this.leaseRisk.getTenantRisk(id);
   }
 
   @Get(':id')

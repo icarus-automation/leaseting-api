@@ -2,7 +2,7 @@ import { PaymentMethod } from '@prisma/client';
 import { z } from 'zod';
 
 import { billTypeLabel, fullName, paymentMethodLabel } from '../../reports/report-format.util';
-import { toNumber } from './dataset-format.util';
+import { formatValue, toNumber } from './dataset-format.util';
 import { addDays, dateSchema, defineDataset, idSchema, resolveAsOf, resolveDate } from './dataset.types';
 
 /** A quarter back — long enough to cover "recent", short enough to stay fast. */
@@ -40,6 +40,18 @@ export const paymentsDataset = defineDataset({
     { id: 'notes', header: 'Notes', kind: 'text' },
   ],
   defaultColumns: ['paidOn', 'tenantName', 'unitNo', 'billType', 'amount', 'method'],
+
+  describe: (filters) => {
+    const to = resolveAsOf(filters.to);
+    const from = resolveDate(filters.from, addDays(to, -DEFAULT_WINDOW_DAYS));
+    return [
+      'payments received',
+      `${formatValue(from, 'date')} to ${formatValue(to, 'date')}`,
+      filters.method ? `${paymentMethodLabel(filters.method)} only` : null,
+      filters.propertyId ? 'one property' : null,
+      filters.tenantId ? 'one tenant' : null,
+    ].filter((phrase) => phrase !== null);
+  },
 
   async fetch(client, filters, limit) {
     const to = resolveAsOf(filters.to);

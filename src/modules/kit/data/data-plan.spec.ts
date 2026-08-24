@@ -31,6 +31,24 @@ describe('dataPlanSchema', () => {
     expect(dataPlanSchema.parse({ dataset: 'tenants' }).topic).toBe('in_scope');
   });
 
+  it('reads the document shape that decides the file format', () => {
+    const plan = dataPlanSchema.parse({ topic: 'in_scope', shape: 'list', dataset: 'tenants' });
+    expect(plan.shape).toBe('list');
+  });
+
+  it('leaves shape unset on a turn that asked for no file', () => {
+    // Nullish rather than strictly null: the router omits the key entirely on
+    // the turns that want no file, which is most of them. Either way it means
+    // "no opinion", and resolveFormat treats both the same.
+    expect(dataPlanSchema.parse({ topic: 'in_scope', dataset: null }).shape ?? null).toBeNull();
+  });
+
+  it('degrades an unusable shape to null rather than guessing a format', () => {
+    // Null falls through to PDF in resolveFormat, which is the safe medium:
+    // prose in a spreadsheet is a mess, a small grid on a page is fine.
+    expect(dataPlanSchema.parse({ topic: 'in_scope', shape: 'excel' }).shape).toBeNull();
+  });
+
   it('degrades an unusable dataset to no dataset instead of failing the turn', () => {
     expect(dataPlanSchema.parse({ topic: 'in_scope', dataset: 42 }).dataset).toBeNull();
   });
@@ -50,6 +68,12 @@ describe('describePlan', () => {
   it('records a turn that needed no records', () => {
     expect(describePlan({ topic: 'in_scope', dataset: null, params: null })).toBe(
       'in_scope, no dataset',
+    );
+  });
+
+  it('records the shape, so a surprising format can be traced to its routing', () => {
+    expect(describePlan({ topic: 'in_scope', shape: 'list', dataset: null, params: null })).toBe(
+      'in_scope, list, no dataset',
     );
   });
 
@@ -76,6 +100,20 @@ describe('planPrompt', () => {
 
   it('closes the loophole that let an off-topic request through as a file', () => {
     expect(prompt).toContain('an off-topic document is still off topic');
+  });
+
+  it('asks for the document shape, which is what fixes the file format', () => {
+    expect(prompt).toContain('"shape": "list" | "letter" | null');
+    expect(prompt).toContain('"a demand letter for Maria Santos" -> letter');
+    expect(prompt).toContain('"export all my tenants" -> list');
+  });
+
+  it('does not let the wording of a request stand in for what the file is', () => {
+    expect(prompt).toContain('"Report" is not a');
+  });
+
+  it('names the filter that keeps a tenant directory from listing everyone', () => {
+    expect(prompt).toContain('hasBalance: true');
   });
 
   it('keeps greetings and bare follow-ups in scope', () => {

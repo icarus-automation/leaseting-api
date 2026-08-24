@@ -3,7 +3,14 @@ import { z } from 'zod';
 import { dateOnlyToday } from '../../../common/utils/date.util';
 import { fullName } from '../../reports/report-format.util';
 import { toNumber } from './dataset-format.util';
-import { archivedFilter, defineDataset, idSchema, scopeSchema } from './dataset.types';
+import { SCOPE_PHRASE, archivedFilter, defineDataset, idSchema, scopeSchema } from './dataset.types';
+
+/** How each occupancy filter reads on the provenance line under the table. */
+const OCCUPANCY_PHRASE: Record<'occupied' | 'vacant' | 'all', string> = {
+  occupied: 'occupied units only',
+  vacant: 'vacant units only',
+  all: 'every unit',
+};
 
 const params = z.object({
   scope: scopeSchema,
@@ -40,6 +47,13 @@ export const unitsDataset = defineDataset({
     { id: 'notes', header: 'Notes', kind: 'text' },
   ],
   defaultColumns: ['propertyName', 'unitNo', 'status', 'tenantName', 'askingRent', 'leaseEnd'],
+
+  describe: (filters) =>
+    [
+      OCCUPANCY_PHRASE[filters.occupancy],
+      SCOPE_PHRASE[filters.scope],
+      filters.propertyId ? 'one property' : null,
+    ].filter((phrase) => phrase !== null),
 
   async fetch(client, filters, limit) {
     const today = dateOnlyToday();

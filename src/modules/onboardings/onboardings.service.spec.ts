@@ -28,32 +28,32 @@ describe('OnboardingsService', () => {
     prisma as unknown as PrismaService,
   );
 
-  const termsData = {
-    unitId: 'b3b5b111-1111-4111-8111-111111111111',
-    startDate: '2026-08-01',
-    endDate: '2027-08-01',
-    monthlyRent: 8000,
-    dueDay: 5,
-    advanceMonths: 1,
-    depositMonths: 2,
-  };
-  const moveInData = {
-    advanceAmount: 8000,
-    depositAmount: 16000,
-    paidOn: '2026-08-01',
-    method: 'CASH',
-  };
+  const UNIT_ID = 'b3b5b111-1111-4111-8111-111111111111';
+  const TENANT_ID = 'a1a5a111-1111-4111-8111-111111111111';
 
+  const overviewData = { unitId: UNIT_ID, startDate: '2026-08-01', endDate: '2027-08-01' };
+  // 6500 + 1500 = 8000/mo — every up-front figure below is a multiple of it.
+  const termsData = {
+    dueDay: 5,
+    charges: [
+      { name: 'Monthly Rent', billType: 'RENT', amount: 6500 },
+      { name: 'Parking', billType: 'OTHER', description: 'Slot B2', amount: 1500 },
+    ],
+  };
+  // 1 month advance (8000) + 2 months deposit (16000).
+  const depositData = { collectsAdvance: true, advanceMonths: 1, holdsDeposit: true, depositMonths: 2 };
+  const moveInData = { advanceAmount: 8000, depositAmount: 16000, paidOn: '2026-08-01', method: 'CASH' };
+
+  const at = '2026-07-13T00:00:00Z';
   const completedState = {
-    tenant: { completedAt: '2026-07-13T00:00:00Z', data: { tenantId: 'a1a5a111-1111-4111-8111-111111111111' } },
-    requirements: { completedAt: '2026-07-13T00:00:00Z', data: { validId: true } },
-    'lease-terms': { completedAt: '2026-07-13T00:00:00Z', data: termsData },
-    contract: { completedAt: '2026-07-13T00:00:00Z', data: { deferred: true } },
-    'move-in-payment': { completedAt: '2026-07-13T00:00:00Z', data: moveInData },
-    turnover: {
-      completedAt: '2026-07-13T00:00:00Z',
-      data: { keysHanded: true, unitInspected: true, utilitiesRead: true },
-    },
+    overview: { completedAt: at, data: overviewData },
+    tenant: { completedAt: at, data: { tenantId: TENANT_ID } },
+    requirements: { completedAt: at, data: { validId: true } },
+    'lease-terms': { completedAt: at, data: termsData },
+    deposit: { completedAt: at, data: depositData },
+    contract: { completedAt: at, data: { deferred: true } },
+    'move-in-payment': { completedAt: at, data: moveInData },
+    turnover: { completedAt: at, data: { keysHanded: true, unitInspected: true, utilitiesRead: true } },
   };
 
   const inProgressRow = {
@@ -61,12 +61,33 @@ describe('OnboardingsService', () => {
     status: OnboardingStatus.IN_PROGRESS,
     currentStepKey: 'turnover',
     stepsState: completedState,
-    tenantId: 'a1a5a111-1111-4111-8111-111111111111',
-    unitId: termsData.unitId,
+    tenantId: TENANT_ID,
+    unitId: UNIT_ID,
     leaseId: null,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
+
+  /** Every lookup completion needs, wired for the happy path. */
+  const mockCompletionLookups = (): void => {
+    client.unit.findFirst.mockResolvedValue({ id: UNIT_ID });
+    client.tenant.findFirst.mockResolvedValue({ id: TENANT_ID });
+    client.lease.findFirst.mockResolvedValue(null);
+    client.lease.create.mockResolvedValue({ id: 'lease-1' });
+    client.bill.create.mockImplementation(({ data }: { data: { notes: string } }) =>
+      Promise.resolve({ id: `bill-${data.notes}` }),
+    );
+    client.tenantOnboarding.update.mockResolvedValue({
+      ...inProgressRow,
+      status: OnboardingStatus.COMPLETED,
+      leaseId: 'lease-1',
+      tenant: null,
+      unit: null,
+    });
+  };
+
+  const billData = (): { type: string; amount: unknown; notes: string; status?: BillStatus }[] =>
+    client.bill.create.mock.calls.map(([{ data }]: [{ data: never }]) => data);
 
   beforeEach(() => jest.clearAllMocks());
 
@@ -91,6 +112,65 @@ describe('OnboardingsService', () => {
       );
     });
 
+    it('rejects lease terms with no charge lines', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+
+      await expect(
+        service.updateOnboardingStep('ob-1', 'lease-terms', { dueDay: 5, charges: [] }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('rejects lease terms whose charges add up to zero', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+
+      await expect(
+        service.updateOnboardingStep('ob-1', 'lease-terms', {
+          dueDay: 5,
+          charges: [{ name: 'Monthly Rent', billType: 'RENT', amount: 0 }],
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('rejects "yes, advance" with zero months', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+
+      await expect(
+        service.updateOnboardingStep('ob-1', 'deposit', {
+          collectsAdvance: true,
+          advanceMonths: 0,
+          holdsDeposit: false,
+          depositMonths: 0,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('rejects "yes, deposit" with zero months', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+
+      await expect(
+        service.updateOnboardingStep('ob-1', 'deposit', {
+          collectsAdvance: false,
+          advanceMonths: 0,
+          holdsDeposit: true,
+          depositMonths: 0,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('accepts "no" to both', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.tenantOnboarding.update.mockResolvedValue({ ...inProgressRow, tenant: null, unit: null });
+
+      await expect(
+        service.updateOnboardingStep('ob-1', 'deposit', {
+          collectsAdvance: false,
+          advanceMonths: 0,
+          holdsDeposit: false,
+          depositMonths: 0,
+        }),
+      ).resolves.toBeDefined();
+    });
+
     it('rejects a contract step with neither document nor deferral', async () => {
       client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
 
@@ -105,12 +185,22 @@ describe('OnboardingsService', () => {
       ).rejects.toBeInstanceOf(BadRequestException);
     });
 
+    it('rejects an overview whose unit already has an overlapping lease', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: {} });
+      client.unit.findFirst.mockResolvedValue({ id: UNIT_ID });
+      client.lease.findFirst.mockResolvedValue({ id: 'existing-lease' });
+
+      await expect(service.updateOnboardingStep('ob-1', 'overview', overviewData)).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+    });
+
     it('advances currentStepKey to the first unfinished step', async () => {
       client.tenantOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
-        stepsState: { tenant: completedState.tenant },
+        stepsState: { overview: completedState.overview, tenant: completedState.tenant },
       });
-      client.tenant.findFirst.mockResolvedValue({ id: 'a1a5a111-1111-4111-8111-111111111111' });
+      client.tenant.findFirst.mockResolvedValue({ id: TENANT_ID });
       client.tenantOnboarding.update.mockResolvedValue({ ...inProgressRow, tenant: null, unit: null });
 
       await service.updateOnboardingStep('ob-1', 'requirements', { validId: true });
@@ -132,42 +222,38 @@ describe('OnboardingsService', () => {
       expect(client.lease.create).not.toHaveBeenCalled();
     });
 
-    it('refuses when the unit gained an overlapping lease since step 3', async () => {
+    it('refuses when the unit gained an overlapping lease since the overview step', async () => {
       client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
-      client.unit.findFirst.mockResolvedValue({ id: termsData.unitId });
-      client.tenant.findFirst.mockResolvedValue({ id: inProgressRow.tenantId });
+      client.unit.findFirst.mockResolvedValue({ id: UNIT_ID });
+      client.tenant.findFirst.mockResolvedValue({ id: TENANT_ID });
       client.lease.findFirst.mockResolvedValue({ id: 'existing-lease' });
 
       await expect(service.completeOnboarding('ob-1')).rejects.toBeInstanceOf(ConflictException);
       expect(client.lease.create).not.toHaveBeenCalled();
     });
 
-    it('creates the lease, opening bills and payments, then marks COMPLETED', async () => {
+    it('writes monthlyRent as the sum of the rent charges, keeping the breakdown', async () => {
       client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
-      client.unit.findFirst.mockResolvedValue({ id: termsData.unitId });
-      client.tenant.findFirst.mockResolvedValue({ id: inProgressRow.tenantId });
-      client.lease.findFirst.mockResolvedValue(null);
-      client.lease.create.mockResolvedValue({ id: 'lease-1' });
-      client.bill.create.mockImplementation(({ data }: { data: { type: string } }) =>
-        Promise.resolve({ id: `bill-${data.type}` }),
-      );
-      client.tenantOnboarding.update.mockResolvedValue({
-        ...inProgressRow,
-        status: OnboardingStatus.COMPLETED,
-        leaseId: 'lease-1',
-        tenant: null,
-        unit: null,
-      });
+      mockCompletionLookups();
+
+      await service.completeOnboarding('ob-1');
+
+      const [[{ data }]] = client.lease.create.mock.calls as [[{ data: { monthlyRent: unknown; rentCharges: unknown } }]];
+      expect(Number(data.monthlyRent)).toBe(8000);
+      expect(data.rentCharges).toEqual(termsData.charges);
+    });
+
+    it('posts the advance and deposit bills, then marks COMPLETED', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      mockCompletionLookups();
 
       const result = await service.completeOnboarding('ob-1');
 
       expect(result.status).toBe(OnboardingStatus.COMPLETED);
-      // Rent advance (1 × 8000) and deposit (2 × 8000), both fully covered → PAID.
-      expect(client.bill.create).toHaveBeenCalledTimes(2);
-      const billStatuses = client.bill.create.mock.calls.map(
-        ([{ data }]: [{ data: { status?: BillStatus } }]) => data.status,
-      );
-      expect(billStatuses).toEqual([BillStatus.PAID, BillStatus.PAID]);
+      // Advance (1 × 8000) and security deposit (2 × 8000).
+      const bills = billData();
+      expect(bills.map((bill) => Number(bill.amount))).toEqual([8000, 16000]);
+      expect(bills.every((bill) => bill.status === BillStatus.PAID)).toBe(true);
       expect(client.payment.create).toHaveBeenCalledTimes(2);
       expect(client.tenantOnboarding.update).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -176,36 +262,115 @@ describe('OnboardingsService', () => {
       );
     });
 
-    it('leaves a partially paid opening bill UNPAID', async () => {
-      const partialState = {
-        ...completedState,
-        'move-in-payment': {
-          completedAt: '2026-07-13T00:00:00Z',
-          data: { ...moveInData, depositAmount: 5000 },
-        },
-      };
-      client.tenantOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: partialState });
-      client.unit.findFirst.mockResolvedValue({ id: termsData.unitId });
-      client.tenant.findFirst.mockResolvedValue({ id: inProgressRow.tenantId });
-      client.lease.findFirst.mockResolvedValue(null);
-      client.lease.create.mockResolvedValue({ id: 'lease-1' });
-      client.bill.create.mockImplementation(({ data }: { data: { type: string } }) =>
-        Promise.resolve({ id: `bill-${data.type}` }),
-      );
-      client.tenantOnboarding.update.mockResolvedValue({
+    it('leaves a partially paid deposit bill UNPAID', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
-        status: OnboardingStatus.COMPLETED,
-        leaseId: 'lease-1',
+        stepsState: {
+          ...completedState,
+          'move-in-payment': { completedAt: at, data: { ...moveInData, depositAmount: 5000 } },
+        },
+      });
+      mockCompletionLookups();
+
+      await service.completeOnboarding('ob-1');
+
+      expect(billData().map((bill) => bill.status)).toEqual([BillStatus.PAID, undefined]);
+    });
+
+    it('skips the advance bill entirely when no advance is collected', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue({
+        ...inProgressRow,
+        stepsState: {
+          ...completedState,
+          deposit: { completedAt: at, data: { ...depositData, collectsAdvance: false, advanceMonths: 0 } },
+          'move-in-payment': { completedAt: at, data: { ...moveInData, advanceAmount: 0 } },
+        },
+      });
+      mockCompletionLookups();
+
+      await service.completeOnboarding('ob-1');
+
+      expect(billData().map((bill) => Number(bill.amount))).toEqual([16000]);
+    });
+
+    it('posts no deposit bill when the landlord holds none', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue({
+        ...inProgressRow,
+        stepsState: {
+          ...completedState,
+          deposit: { completedAt: at, data: { ...depositData, holdsDeposit: false, depositMonths: 0 } },
+          'move-in-payment': { completedAt: at, data: { ...moveInData, depositAmount: 0 } },
+        },
+      });
+      mockCompletionLookups();
+
+      await service.completeOnboarding('ob-1');
+
+      expect(billData().map((bill) => Number(bill.amount))).toEqual([8000]);
+    });
+  });
+
+  // Onboardings started before the wizard was reorganised carry the old
+  // lease-terms blob. They must resume, not 404 on a step key that is gone.
+  describe('legacy stepsState', () => {
+    const legacyState = {
+      tenant: { completedAt: at, data: { tenantId: TENANT_ID } },
+      requirements: { completedAt: at, data: { validId: true } },
+      'lease-terms': {
+        completedAt: at,
+        data: {
+          unitId: UNIT_ID,
+          startDate: '2026-08-01',
+          endDate: '2027-08-01',
+          monthlyRent: 8000,
+          dueDay: 5,
+          advanceMonths: 1,
+          depositMonths: 2,
+        },
+      },
+      contract: { completedAt: at, data: { deferred: true } },
+      'move-in-payment': { completedAt: at, data: moveInData },
+      turnover: { completedAt: at, data: { keysHanded: true, unitInspected: true, utilitiesRead: true } },
+    };
+
+    it('reports the translated steps as complete', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue({
+        ...inProgressRow,
+        currentStepKey: 'turnover',
+        stepsState: legacyState,
         tenant: null,
         unit: null,
       });
 
+      const detail = await service.getOnboarding('ob-1');
+
+      expect(detail.completedSteps).toEqual([
+        'overview',
+        'tenant',
+        'requirements',
+        'lease-terms',
+        'deposit',
+        'contract',
+        'move-in-payment',
+        'turnover',
+      ]);
+      expect(detail.stepsState.overview?.data).toEqual({
+        unitId: UNIT_ID,
+        startDate: '2026-08-01',
+        endDate: '2027-08-01',
+      });
+    });
+
+    it('completes into the same lease and bills the new flow would produce', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: legacyState });
+      mockCompletionLookups();
+
       await service.completeOnboarding('ob-1');
 
-      const depositBill = client.bill.create.mock.calls
-        .map(([{ data }]: [{ data: { type: string; status?: BillStatus } }]) => data)
-        .find((data) => data.type === 'OTHER');
-      expect(depositBill?.status).toBeUndefined(); // stays UNPAID (default)
+      const [[{ data }]] = client.lease.create.mock.calls as [[{ data: { monthlyRent: unknown } }]];
+      expect(Number(data.monthlyRent)).toBe(8000);
+      // Advance (1 × 8000) and the translated deposit (2 × 8000).
+      expect(billData().map((bill) => Number(bill.amount))).toEqual([8000, 16000]);
     });
   });
 

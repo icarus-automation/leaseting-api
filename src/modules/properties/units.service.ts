@@ -6,6 +6,7 @@ import { activeLeaseFilter } from '../../common/utils/lease-filters.util';
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { CreateUnitDTO } from './dto/create-unit.dto';
+import { toRentCharges, type LeaseRentCharge } from './lease-rent-charges.util';
 import { FilterUnitsDTO } from './dto/filter-units.dto';
 import { UpdateUnitDTO } from './dto/update-unit.dto';
 import { UnitOccupancyStatus } from './unit-status.util';
@@ -29,11 +30,15 @@ export interface UnitOutstandingBill {
   dueDate: Date;
 }
 
+export type { LeaseRentCharge };
+
 export interface UnitActiveLease {
   id: string;
   startDate: Date;
   endDate: Date;
   monthlyRent: Prisma.Decimal;
+  /** null for leases written before charges were itemised, or entered by hand. */
+  rentCharges: LeaseRentCharge[] | null;
   dueDay: number;
   tenant: {
     id: string;
@@ -152,6 +157,7 @@ export class UnitsService {
             startDate: lease.startDate,
             endDate: lease.endDate,
             monthlyRent: lease.monthlyRent,
+            rentCharges: toRentCharges(lease.rentCharges),
             dueDay: lease.dueDay,
             tenant: lease.tenant,
             outstandingBills,

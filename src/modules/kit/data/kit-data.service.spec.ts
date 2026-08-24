@@ -47,7 +47,7 @@ function build(options: {
   const run = jest.fn(() =>
     options.datasetError
       ? Promise.reject(options.datasetError)
-      : Promise.resolve(options.rows ?? []),
+      : Promise.resolve({ rows: options.rows ?? [], applied: ['test rows'] }),
   );
 
   findDatasetMock.mockImplementation((id) =>
@@ -60,6 +60,38 @@ function build(options: {
 afterEach(() => jest.clearAllMocks());
 
 describe('KitDataService.read', () => {
+  it('carries the document shape through, since it is what fixes the format', async () => {
+    const { service } = build({
+      plan: { topic: 'in_scope', shape: 'list', dataset: 'unpaid_bills', params: {} },
+      rows: [{ tenantName: 'J. Santos' }],
+    });
+
+    const outcome = await service.read(request);
+    if (outcome.kind !== 'records') throw new Error(`expected records, got ${outcome.kind}`);
+    expect(outcome.shape).toBe('list');
+  });
+
+  it('carries it on a turn that needed no records — a blank form is still a document', async () => {
+    const { service } = build({ plan: { topic: 'in_scope', shape: 'letter', dataset: null } });
+
+    const outcome = await service.read(request);
+    if (outcome.kind !== 'no_records_needed') {
+      throw new Error(`expected no_records_needed, got ${outcome.kind}`);
+    }
+    expect(outcome.shape).toBe('letter');
+  });
+
+  it('normalises an absent shape to null so callers have one empty case', async () => {
+    const { service } = build({
+      plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: {} },
+      rows: [{ tenantName: 'J. Santos' }],
+    });
+
+    const outcome = await service.read(request);
+    if (outcome.kind !== 'records') throw new Error(`expected records, got ${outcome.kind}`);
+    expect(outcome.shape).toBeNull();
+  });
+
   it('reports records when the router picks a dataset that returns rows', async () => {
     const { service } = build({
       plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: {} },

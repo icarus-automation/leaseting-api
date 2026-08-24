@@ -67,6 +67,8 @@ const schema = z.object({
   KIT_MODEL_CHAT: z.string().min(1).default('deepseek:deepseek-chat'),
   KIT_MODEL_DOCUMENT: z.string().min(1).default('deepseek:deepseek-chat'),
   KIT_MODEL_FLAVOR: z.string().min(1).default('deepseek:deepseek-chat'),
+  /** Grid filter bar — short, frequent, and someone is watching the table. */
+  KIT_MODEL_FILTER: z.string().min(1).default('deepseek:deepseek-chat'),
 });
 
 const parsed = schema.safeParse(process.env);

@@ -21,6 +21,7 @@ export const fixtureDataset = defineDataset({
     { id: 'share', header: 'Share', kind: 'percent' },
   ],
   defaultColumns: ['tenantName', 'dueDate', 'balance'],
+  describe: () => ['test rows'],
   fetch: () => Promise.resolve([]),
 });
 
@@ -36,6 +37,10 @@ export function fixtureRow(overrides: Partial<DatasetRow> = {}): DatasetRow {
   };
 }
 
-export function fixtureResult(rows: DatasetRow[], truncated = false): DatasetResult {
-  return { dataset: fixtureDataset, rows, truncated };
+export function fixtureResult(
+  rows: DatasetRow[],
+  truncated = false,
+  applied: string[] = ['test rows'],
+): DatasetResult {
+  return { dataset: fixtureDataset, rows, truncated, applied };
 }

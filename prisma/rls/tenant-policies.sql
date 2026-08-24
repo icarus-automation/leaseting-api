@@ -121,6 +121,14 @@ CREATE POLICY "tenant_isolation" ON "tenant_onboardings"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
+ALTER TABLE "charge_items" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "charge_items" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "charge_items";
+CREATE POLICY "tenant_isolation" ON "charge_items"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
 ALTER TABLE "kit_events" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "kit_events" FORCE ROW LEVEL SECURITY;
 

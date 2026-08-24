@@ -18,22 +18,37 @@ import { catalogPrompt } from './dataset-catalog';
  */
 export const dataPlanSchema = z.object({
   topic: z.enum(['in_scope', 'off_topic']).catch('in_scope'),
+  shape: z.enum(['list', 'letter']).nullish().catch(null),
   dataset: z.string().nullish().catch(null),
   params: z.record(z.string(), z.unknown()).nullish().catch(null),
 });
 
 export type DataPlan = z.infer<typeof dataPlanSchema>;
 
+/**
+ * What a requested file is, which is what decides the format it lands in.
+ * Null when the turn asked for no file at all — most of them.
+ */
+export type DocumentShape = NonNullable<DataPlan['shape']>;
+
 /** One line for the usage row, so a bad answer can be traced to its routing. */
 export function describePlan(plan: DataPlan): string {
   if (plan.topic === 'off_topic') return 'off_topic';
-  if (!plan.dataset) return 'in_scope, no dataset';
-  return `in_scope, ${plan.dataset} ${JSON.stringify(plan.params ?? {})}`;
+  const shape = plan.shape ? `, ${plan.shape}` : '';
+  if (!plan.dataset) return `in_scope${shape}, no dataset`;
+  return `in_scope${shape}, ${plan.dataset} ${JSON.stringify(plan.params ?? {})}`;
 }
 
 /**
- * The router's two jobs: decide whether Kit should answer at all, and if so
- * whether answering needs the user's own records.
+ * The router's three jobs: decide whether Kit should answer at all, whether
+ * answering needs the user's own records, and — when a file was asked for —
+ * which of the two shapes it is.
+ *
+ * That last one is what makes the file format predictable. It used to be
+ * decided by the model that wrote the document, from a prompt describing when
+ * each medium suits, which meant two runs of the same request could hand back
+ * a spreadsheet and a PDF. Here it is one classification at temperature 0,
+ * turned into a format by a rule in code (see resolveFormat).
  *
  * It is deliberately a separate call from the one that writes the answer. The
  * alternative — one model call that both chooses data and reports it — puts a
@@ -50,8 +65,9 @@ export function planPrompt(today: string): string {
     'You route requests inside Leaseting, a property management app used in the Philippines.',
     `Today is ${today}.`,
     '',
-    'Answer two questions about the request, as JSON:',
-    '{"topic": "in_scope" | "off_topic", "dataset": "<id>" | null, "params": {...}}',
+    'Answer three questions about the request, as JSON:',
+    '{"topic": "in_scope" | "off_topic", "shape": "list" | "letter" | null,',
+    ' "dataset": "<id>" | null, "params": {...}}',
     '',
     '## 1. topic — should Kit answer at all?',
     '',
@@ -97,9 +113,44 @@ export function planPrompt(today: string): string {
     '- "what is rocks" -> off_topic',
     '- "write me a poem about the sea" -> off_topic',
     '',
-    'When topic is "off_topic", set dataset to null and stop. Do not route it.',
+    'When topic is "off_topic", set shape and dataset to null and stop. Do not route it.',
     '',
-    '## 2. dataset — does answering need their records?',
+    '## 2. shape — if this asks for a file, what kind of file is it?',
+    '',
+    'This decides whether the user gets a spreadsheet or a PDF, so it is a decision about the',
+    'document, not about their wording. Set it only when the request is asking for a file at',
+    'all; otherwise null.',
+    '',
+    '"list" — the point of the file is a grid of records: rent rolls, arrears and collection',
+    'lists, tenant or contact directories, vacancy lists, payment and lease schedules, logs,',
+    'trackers, "export", "master list", anything the user will sort, filter, total or keep',
+    'adding rows to.',
+    '',
+    '"letter" — the file is written to be read or handed to someone: notices, demand letters,',
+    'reminders, statements of account, receipts, memos, agreements and clauses, inspection and',
+    'turnover checklists, blank forms, and a summary written for an owner or a boss.',
+    '',
+    'Judge it by what the finished file is, not by the word the user used. "Report" is not a',
+    'shape — an arrears report is a list, a year-end summary written for an owner is a',
+    'letter. Naming one tenant, unit or property almost always means "letter": the file is',
+    'about that one party.',
+    'When both readings are defensible, choose "letter".',
+    '',
+    'Examples:',
+    '- "a list of unpaid tenants with their contact numbers" -> list',
+    '- "an overdue accounts report I can show the owner" -> list',
+    '- "export all my tenants" -> list',
+    '- "which leases end in the next 90 days" (as a file) -> list',
+    '- "a demand letter for Maria Santos" -> letter',
+    '- "a statement of account for unit 4B" -> letter',
+    '- "a blank move-in inspection checklist" -> letter',
+    '- "a memo to all tenants about the water interruption" -> letter',
+    '- "who owes me money" (a question, no file) -> null',
+    '',
+    'The user naming a format outright ("as a PDF", "in excel") overrides this later, so do',
+    'not let it sway the shape — answer for the document itself.',
+    '',
+    '## 3. dataset — does answering need their records?',
     '',
     'Available data:',
     catalogPrompt(),
@@ -126,5 +177,11 @@ export function planPrompt(today: string): string {
     '- Dates are yyyy-mm-dd.',
     '- The user asking for archived, former, past, terminated or expired records is a filter,',
     '  not a different dataset — set scope or status accordingly.',
+    '- "Unpaid", "behind", "in arrears" and "who owes" narrow a list. On unpaid_bills that is',
+    '  already every row; on tenants you must set hasBalance: true, or the file comes back a',
+    '  directory of everyone under a title promising arrears.',
+    '- "Late", "overdue" and "past due" are stricter than "unpaid": rent is raised before it',
+    '  falls due, so unpaid_bills carries bills that are not late yet. Set overdueOnly: true',
+    '  whenever the request is about lateness rather than about balances.',
   ].join('\n');
 }

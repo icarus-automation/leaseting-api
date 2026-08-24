@@ -38,6 +38,23 @@ interface Case {
   dataset: string | null;
   /** Asserted when present — a request naming a person must carry the name. */
   search?: string;
+  /**
+   * Asserted when present. This is what decides whether the user gets a
+   * spreadsheet or a PDF, so a case that names one is measuring the format
+   * standard end to end.
+   */
+  shape?: 'list' | 'letter' | null;
+  /**
+   * Filters that must appear, keyed by the dataset that needs them.
+   *
+   * Two datasets can both be right — "unpaid tenants with their contact
+   * numbers" is a defensible read of either unpaid_bills or the tenant
+   * directory — while only one of them needs narrowing. Asserting the dataset
+   * alone would either fail a correct answer or stop measuring the thing that
+   * matters, which is that an arrears list never comes back as a directory of
+   * everyone.
+   */
+  requireParams?: Record<string, Record<string, unknown>>;
 }
 
 /** How many run at once. Enough to be quick, gentle enough to avoid a 429. */
@@ -108,10 +125,22 @@ async function runCase(model: ReturnType<typeof resolveModel>, testCase: Case): 
       !testCase.search ||
       (search !== null && search.toLowerCase().includes(testCase.search.toLowerCase().split(' ')[0]));
 
+    // Only asserted where the case declares it: most cases are questions, and
+    // what a question would have been shaped as is not a thing to be right about.
+    const shape = object.shape ?? null;
+    const shapeOk = testCase.shape === undefined || shape === testCase.shape;
+
+    const required = dataset ? testCase.requireParams?.[dataset] : undefined;
+    const missing = Object.entries(required ?? {}).filter(
+      ([key, value]) => object.params?.[key] !== value,
+    );
+
     const problems = [
       topicOk ? '' : `topic ${object.topic}`,
       datasetOk ? '' : `dataset ${dataset ?? 'null'}`,
       searchOk ? '' : `search ${search === null ? 'missing' : `"${search}"`}`,
+      shapeOk ? '' : `shape ${shape ?? 'null'}`,
+      missing.length === 0 ? '' : `missing ${missing.map(([key]) => key).join(', ')}`,
     ].filter(Boolean);
 
     return {

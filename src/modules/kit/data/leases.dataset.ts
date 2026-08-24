@@ -12,6 +12,13 @@ const DEFAULT_HORIZON_DAYS = 90;
 
 const statusSchema = z.enum(['active', 'ended', 'all']).default('active').catch('active');
 
+/** How each status reads on the provenance line under the table. */
+const STATUS_PHRASE: Record<z.infer<typeof statusSchema>, string> = {
+  active: 'leases in force',
+  ended: 'leases that have ended or been terminated',
+  all: 'every lease on record',
+};
+
 const params = z.object({
   status: statusSchema,
   /** Only leases ending within this many days. Omit for every lease. */
@@ -52,6 +59,20 @@ export const leasesDataset = defineDataset({
     { id: 'notes', header: 'Notes', kind: 'text' },
   ],
   defaultColumns: ['tenantName', 'contactNo', 'unitNo', 'endDate', 'daysToEnd', 'monthlyRent'],
+
+  describe: (filters) => {
+    const forwardLooking = filters.status === 'active' || filters.withinDays !== undefined;
+    const horizon = filters.status !== 'ended' && forwardLooking
+      ? (filters.withinDays ?? DEFAULT_HORIZON_DAYS)
+      : null;
+    return [
+      STATUS_PHRASE[filters.status],
+      horizon !== null ? `ending within ${horizon} days` : null,
+      filters.search ? `tenant matching "${filters.search}"` : null,
+      filters.propertyId ? 'one property' : null,
+      filters.tenantId ? 'one tenant' : null,
+    ].filter((phrase) => phrase !== null);
+  },
 
   async fetch(client, filters, limit) {
     const today = dateOnlyToday();

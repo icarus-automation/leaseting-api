@@ -276,8 +276,21 @@ function writeTable(sheet: Worksheet, row: number, table: RenderTable): BlockRes
     }
   }
 
+  let nextRow = headerRow + table.rows.length + 1;
+
+  // Immediately under the grid, in the sheet itself rather than a comment or a
+  // header: this travels with the file when someone copies the tab, mails it
+  // on, or prints it.
+  if (table.scope) {
+    const cell = sheet.getCell(nextRow, 1);
+    cell.value = table.scope;
+    cell.font = { size: 8, italic: true, color: { argb: MUTED } };
+    sheet.mergeCells(nextRow, 1, nextRow, table.columns.length);
+    nextRow += 1;
+  }
+
   return {
-    nextRow: headerRow + table.rows.length + 2,
+    nextRow: nextRow + 1,
     headerRow,
     headerColumns: table.columns.length,
   };

@@ -1,5 +1,6 @@
 import { KitDocumentFormat } from '@prisma/client';
 
+import type { DocumentShape } from '../data/data-plan';
 import { PDF_ROW_LIMIT, XLSX_ROW_LIMIT } from '../data/row-limits.const';
 import type { DatasetResult } from '../data/dataset.types';
 import type { DatasetBlock, DocumentBlock, DocumentSpec } from './document-spec';
@@ -17,21 +18,34 @@ export function rowLimitFor(format: KitDocumentFormat): number {
 }
 
 /**
- * Picks the format.
+ * Picks the format — the whole standard, in four lines.
  *
- * The user's own words win outright. Failing that, a result too long for a PDF
- * decides it: nobody asked for seventeen pages of grid, and when they did not
- * name a format, choosing the one that can actually hold their data is the
- * whole point of letting us choose.
+ * This used to be the model's own choice, made while it wrote the document,
+ * and it was the single most-complained-about thing about /document: the same
+ * request twice running came back once as a spreadsheet and once as a PDF.
+ * Nothing about that decision needs a completion. What the file *is* — a grid
+ * of records or something written to be read — is settled by the router at
+ * temperature 0, and everything after it is arithmetic:
+ *
+ * 1. The user named a format. Nothing overrides that.
+ * 2. More rows than a page can carry. Nobody wants seventeen pages of grid,
+ *    and no wording makes a PDF able to hold them.
+ * 3. A list of records is a spreadsheet, because that is where you sort,
+ *    filter and total it.
+ * 4. Everything else is a PDF — including the case where the router did not
+ *    call it, since a document nobody could classify is one to be read.
+ *
+ * Resolved *before* the document is written rather than after, so the model
+ * knows which medium it is writing for and can shape the content to it.
  */
 export function resolveFormat(
   explicit: KitDocumentFormat | null,
-  modelPick: KitDocumentFormat,
+  shape: DocumentShape | null | undefined,
   rowCount: number,
 ): KitDocumentFormat {
   if (explicit) return explicit;
   if (rowCount > PDF_ROW_LIMIT) return KitDocumentFormat.XLSX;
-  return modelPick;
+  return shape === 'list' ? KitDocumentFormat.XLSX : KitDocumentFormat.PDF;
 }
 
 /** Cuts a result down to what the chosen format can hold. */
@@ -65,7 +79,14 @@ export function resolveDocument(
   const placeholder: DatasetBlock | undefined = spec.blocks.find(
     (block) => block.type === 'dataset',
   );
-  const data = fromDataset(result, placeholder?.columns ?? [], placeholder?.caption);
+  const data = fromDataset(result, placeholder?.columns ?? [], {
+    caption: placeholder?.caption,
+    // A spreadsheet gets every column the dataset has. Columns are free there
+    // — they sort, they hide, they are why the user asked for a workbook — and
+    // a thin one is the single most common reason to come back and ask again.
+    // A page is the opposite: width is scarce, so it gets only what was asked.
+    allColumns: format === KitDocumentFormat.XLSX,
+  });
   const note = truncationNote(result, format);
 
   if (!placeholder) {

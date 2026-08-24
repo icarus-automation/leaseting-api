@@ -33,6 +33,15 @@ const CHAT_TIMEOUT_MS = 60_000;
 /** Titles are the first words of the opening question, trimmed to fit a list row. */
 const TITLE_MAX = 60;
 
+/**
+ * Joins the original request to the refinement.
+ *
+ * An em-dash rather than "and": the second half qualifies the first rather
+ * than adding a second document to it, and the router reads "X — also show the
+ * property" as one request where "X and also show the property" is ambiguous.
+ */
+const REFINEMENT_JOIN = '—';
+
 const EMPTY_COMMAND_HINT =
   'Tell me what to build after /document — for example: /document a late-rent notice for unit 4B.';
 
@@ -145,24 +154,7 @@ export class KitChatService {
     author: KitChatAuthor,
     content: string,
   ): Promise<KitChatMessageResponse> {
-    const conversation = await this.tenantPrisma.client.kitConversation.findFirst({
-      where: { id: conversationId, userId: author.id },
-      select: {
-        id: true,
-        messages: {
-          orderBy: { createdAt: 'desc' },
-          take: HISTORY_LIMIT,
-          select: { role: true, content: true },
-        },
-      },
-    });
-    if (!conversation) throw new NotFoundException('Conversation not found');
-
-    // Newest-first above so the LIMIT keeps the *recent* turns; the model needs
-    // them the other way round.
-    const history: ChatMessage[] = conversation.messages
-      .reverse()
-      .map((message) => ({ role: toChatRole(message.role), content: message.content }));
+    const history = await this.historyFor(conversationId, author.id);
 
     const command = parseDocumentCommand(content);
     if (command) return this.sendWithDocument(conversationId, author, content, command, history);
@@ -181,6 +173,44 @@ export class KitChatService {
       await this.touch(tx, conversationId);
       return assistant;
     });
+  }
+
+  /**
+   * "That, but also X" — a second document built on the first request.
+   *
+   * The two instructions are joined and sent through the ordinary /document
+   * path rather than replayed from a cached plan. That costs one routing call
+   * (a few hundred tokens, under a second) and buys the thing a replay cannot:
+   * "as a spreadsheet" or "only Mabini Court" actually changes the format and
+   * the filters, instead of decorating a query that was fixed before the user
+   * asked.
+   *
+   * The combined text is written into the transcript as the user's own turn,
+   * so the conversation stays a faithful log — someone reading it later sees
+   * the request that produced the file, not a fragment that could not have.
+   */
+  async refineDocument(
+    documentId: string,
+    author: KitChatAuthor,
+    refinement: string,
+  ): Promise<KitChatMessageResponse> {
+    const organizationId = this.tenantPrisma.organizationId;
+    const source = await this.documents.findSource(documentId, organizationId, author.id);
+
+    const content = `/document ${source.instruction} ${REFINEMENT_JOIN} ${refinement.trim()}`;
+    const command = parseDocumentCommand(content);
+    // Unreachable: the string above always starts with the trigger. Kept as a
+    // value rather than an assertion so a future edit to the prefix fails here
+    // instead of silently posting an ordinary chat turn.
+    if (!command) throw new BadRequestException(EMPTY_COMMAND_HINT);
+
+    return this.sendWithDocument(
+      source.conversationId,
+      author,
+      content,
+      command,
+      await this.historyFor(source.conversationId, author.id),
+    );
   }
 
   async deleteConversation(id: string, userId: string): Promise<void> {
@@ -352,6 +382,33 @@ export class KitChatService {
       data: { organizationId, userId, title: toTitle(title) },
       select: { id: true, title: true, updatedAt: true },
     });
+  }
+
+  /**
+   * The recent turns, oldest first, for a conversation this user owns.
+   *
+   * Throws rather than returning empty when the conversation is not theirs:
+   * an unowned id must not quietly become a new conversation's worth of
+   * context, and every caller here is about to write into it.
+   */
+  private async historyFor(conversationId: string, userId: string): Promise<ChatMessage[]> {
+    const conversation = await this.tenantPrisma.client.kitConversation.findFirst({
+      where: { id: conversationId, userId },
+      select: {
+        messages: {
+          // Newest-first so the LIMIT keeps the *recent* turns; reversed below
+          // because the model needs them the other way round.
+          orderBy: { createdAt: 'desc' },
+          take: HISTORY_LIMIT,
+          select: { role: true, content: true },
+        },
+      },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+
+    return conversation.messages
+      .reverse()
+      .map((message) => ({ role: toChatRole(message.role), content: message.content }));
   }
 
   /** Touches the parent so the history list re-sorts to the top. */

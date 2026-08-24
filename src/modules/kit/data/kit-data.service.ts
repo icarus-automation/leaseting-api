@@ -5,7 +5,7 @@ import { ChatMessage } from '../../../core/ai/ai.types';
 import { PrismaService } from '../../../core/database/prisma.service';
 import { withTenantContext } from '../../../core/database/tenant-context';
 import { toDateOnly } from '../../reports/report-format.util';
-import { DataPlan, dataPlanSchema, describePlan, planPrompt } from './data-plan';
+import { DataPlan, DocumentShape, dataPlanSchema, describePlan, planPrompt } from './data-plan';
 import { findDataset } from './dataset-catalog';
 import type { DatasetResult } from './dataset.types';
 
@@ -44,11 +44,16 @@ export interface ReadRequest {
  * - `unavailable` — we could not find out. Distinct from `no_records_needed`
  *   for one reason: merging them is what let a failed lookup produce a blank
  *   fill-in-yourself spreadsheet that read as a finished deliverable.
+ *
+ * The two that can go on to build a file carry `shape`: what kind of document
+ * was asked for, which is what fixes the format instead of leaving it to the
+ * model that writes the document. Null on a turn that wanted no file — which
+ * is most of them.
  */
 export type KitReadOutcome =
-  | { kind: 'records'; result: DatasetResult }
+  | { kind: 'records'; result: DatasetResult; shape: DocumentShape | null }
   | { kind: 'no_match'; search: string }
-  | { kind: 'no_records_needed' }
+  | { kind: 'no_records_needed'; shape: DocumentShape | null }
   | { kind: 'off_topic' }
   | { kind: 'unavailable'; reason: string };
 
@@ -85,15 +90,17 @@ export class KitDataService {
     const plan = routed.plan;
     if (plan.topic === 'off_topic') return { kind: 'off_topic' };
 
+    const shape = plan.shape ?? null;
+
     const dataset = findDataset(plan.dataset);
-    if (!dataset) return { kind: 'no_records_needed' };
+    if (!dataset) return { kind: 'no_records_needed', shape };
 
     try {
       const client = withTenantContext(this.prisma, request.organizationId);
       // One past the cap, so a list that ends exactly on it can be told apart
       // from one that was cut short. Reporting a full page as complete is the
       // failure that quietly turns a partial chase list into "everyone".
-      const rows = await dataset.run(client, plan.params ?? {}, request.limit + 1);
+      const { rows, applied } = await dataset.run(client, plan.params ?? {}, request.limit + 1);
 
       // Nothing matched a name the user supplied: the name is the finding, not
       // the empty list. Answering "no outstanding balances" to a misspelled
@@ -106,7 +113,13 @@ export class KitDataService {
 
       return {
         kind: 'records',
-        result: { dataset, rows: truncated ? rows.slice(0, request.limit) : rows, truncated },
+        result: {
+          dataset,
+          rows: truncated ? rows.slice(0, request.limit) : rows,
+          truncated,
+          applied,
+        },
+        shape,
       };
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);

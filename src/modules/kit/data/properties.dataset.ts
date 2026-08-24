@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { dateOnlyToday } from '../../../common/utils/date.util';
 import { fetchOutstandingBills } from '../../reports/receivables.query';
 import { toNumber } from './dataset-format.util';
-import { archivedFilter, defineDataset, scopeSchema } from './dataset.types';
+import { SCOPE_PHRASE, archivedFilter, defineDataset, scopeSchema } from './dataset.types';
 
 const params = z.object({ scope: scopeSchema });
 
@@ -30,6 +30,8 @@ export const propertiesDataset = defineDataset({
     { id: 'openBalance', header: 'Outstanding', kind: 'money' },
     { id: 'status', header: 'Status', kind: 'text' },
   ],
+  describe: (filters) => ['one row per property', SCOPE_PHRASE[filters.scope]],
+
   defaultColumns: [
     'name',
     'city',

@@ -3,6 +3,7 @@ import { PropertyType } from '@prisma/client';
 
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { sortLookupRows } from '../../common/utils/lookup-order.util';
 import { CreatePropertyTypeDTO } from './dto/create-property-type.dto';
 import { UpdatePropertyTypeDTO } from './dto/update-property-type.dto';
 
@@ -47,10 +48,11 @@ export class PropertyTypesService {
   // archived ones client-side).
   async getAllPropertyTypes(): Promise<PropertyTypeResponse[]> {
     const propertyTypes = await this.tenantPrisma.client.propertyType.findMany({
-      orderBy: [{ isArchived: 'asc' }, { name: 'asc' }],
       include: this.propertyCountInclude,
     });
-    return propertyTypes.map((propertyType) => this.toPropertyTypeResponse(propertyType));
+    // Ordered in JS, not SQL: sortLookupRows pins catch-all names ("Other")
+    // last, which no ORDER BY expresses without leaking the rule into the query.
+    return sortLookupRows(propertyTypes).map((propertyType) => this.toPropertyTypeResponse(propertyType));
   }
 
   async updatePropertyType(id: string, body: UpdatePropertyTypeDTO): Promise<PropertyTypeResponse> {

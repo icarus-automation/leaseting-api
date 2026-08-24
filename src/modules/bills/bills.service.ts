@@ -86,6 +86,67 @@ function withPaymentTotals(bill: BillWithPaymentAmounts): BillListItem {
   return { ...rest, paidAmount, balance };
 }
 
+/**
+ * The lease-side narrowings, merged into one clause.
+ *
+ * Kept together because Prisma takes a single `lease` key: spreading tenant,
+ * property and name filters separately would leave only the last one standing,
+ * so a search for one tenant inside one property would quietly return every
+ * tenant in it.
+ */
+function buildLeaseWhere(query: FilterBillsDTO): Prisma.LeaseWhereInput {
+  return {
+    ...(query.tenantId && { tenantId: query.tenantId }),
+    ...(query.propertyId && { unit: { propertyId: query.propertyId } }),
+    ...(query.q && {
+      tenant: {
+        OR: [
+          { firstName: { contains: query.q, mode: 'insensitive' as const } },
+          { lastName: { contains: query.q, mode: 'insensitive' as const } },
+        ],
+      },
+    }),
+  };
+}
+
+/**
+ * Due-date bounds, merged for the same reason as the lease clause above — and
+ * because `overdue` and `dueToday` also write to `dueDate`. Those two win when
+ * present: they are one-click views, and a quick filter that silently loses to
+ * a leftover date range is worse than one that overrides it.
+ */
+function buildDueDateWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
+  const today = dateOnlyToday();
+  if (query.dueToday) return { status: BillStatus.UNPAID, dueDate: today };
+  if (query.overdue) return overdueBillFilter(today);
+  if (!query.dueFrom && !query.dueTo) return {};
+
+  return {
+    dueDate: {
+      ...(query.dueFrom && { gte: new Date(query.dueFrom) }),
+      ...(query.dueTo && { lte: new Date(query.dueTo) }),
+    },
+  };
+}
+
+function buildBillWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
+  const lease = buildLeaseWhere(query);
+  const amountBounds = {
+    ...(query.amountMin !== undefined && { gte: query.amountMin }),
+    ...(query.amountMax !== undefined && { lte: query.amountMax }),
+  };
+
+  return {
+    ...(query.leaseId && { leaseId: query.leaseId }),
+    ...(Object.keys(lease).length > 0 && { lease }),
+    ...(query.status && { status: query.status }),
+    ...(query.type && { type: query.type }),
+    ...(query.hasReading && { utilityDetail: { not: Prisma.DbNull } }),
+    ...(Object.keys(amountBounds).length > 0 && { amount: amountBounds }),
+    ...buildDueDateWhere(query),
+  };
+}
+
 @Injectable()
 export class BillsService {
   constructor(
@@ -118,15 +179,7 @@ export class BillsService {
   }
 
   async getAllBills(query: FilterBillsDTO): Promise<PaginatedResponse<BillListItem>> {
-    const where: Prisma.BillWhereInput = {
-      ...(query.leaseId && { leaseId: query.leaseId }),
-      ...(query.tenantId && { lease: { tenantId: query.tenantId } }),
-      ...(query.status && { status: query.status }),
-      ...(query.type && { type: query.type }),
-      ...(query.dueToday && { status: BillStatus.UNPAID, dueDate: dateOnlyToday() }),
-      ...(query.overdue && overdueBillFilter(dateOnlyToday())),
-      ...(query.hasReading && { utilityDetail: { not: Prisma.DbNull } }),
-    };
+    const where = buildBillWhere(query);
 
     const [bills, total] = await Promise.all([
       this.tenantPrisma.client.bill.findMany({

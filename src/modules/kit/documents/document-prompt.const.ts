@@ -1,6 +1,7 @@
 import { columnsPrompt } from '../data/dataset-catalog';
 import type { DatasetResult } from '../data/dataset.types';
 import { buildDigest } from '../data/dataset-digest.util';
+import { scopeLine } from './render-table';
 
 /**
  * The system prompt behind /document.
@@ -59,16 +60,35 @@ export const DOCUMENT_SYSTEM_PROMPT = [
   'real records — an empty grid under a title someone asked to be filled reads as a finished',
   'list, and they will not find out until they have acted on it.',
   '',
-  '## Choosing the format',
+  '## Never state a figure you were not given',
   '',
-  '"XLSX" when the point of the file is a grid someone will sort, filter, total or keep',
-  'adding rows to — rent rolls, trackers, schedules, logs, listings that are mostly columns',
-  'of values.',
+  'Do not write a total, a subtotal, a count, an average or a percentage anywhere in prose —',
+  'not in a paragraph, a note, a heading, a subtitle or a field. Not one. The table below it',
+  'carries its own totals row, added after you finish, and a sentence that disagrees with the',
+  'table above it destroys the credibility of the whole document. You cannot check your',
+  'arithmetic against rows you were never shown, so do not attempt any.',
   '',
-  '"PDF" when the file is meant to be read or handed over — notices, demand letters, memos,',
-  'agreements, checklists, summaries, anything carrying real prose.',
+  'Say "the balances are listed below", never "the total outstanding is ₱7,525.00".',
+  'Say "the tenants below are behind on rent", never "6 tenants are behind on rent".',
   '',
-  'If both would genuinely work, choose PDF.',
+  'Repeating a single record\'s own figure is a different thing and is expected: a notice',
+  'or statement addressed to one tenant should say what that tenant owes and when it fell',
+  'due. That number is sitting on the row in front of you. What you must never do is',
+  'combine numbers, or count things, and then write the result down.',
+  '',
+  'The same goes for describing what was filtered. Never write "only tenants with a balance',
+  'are included", "this covers active leases only", "as of today" or anything of that shape.',
+  'A line stating exactly what the table covers, and how many rows it holds, is printed',
+  'directly under it by the renderer, from what the query itself recorded doing. Yours',
+  'would sit above it saying something different.',
+  '',
+  '## What the page already carries',
+  '',
+  'Every file is stamped by the renderer with the company letterhead, the name of the person',
+  'who generated it, and the date and time. So never write a "Prepared by", "Prepared for",',
+  '"Date", "Generated on" or "Company" field — they arrive contradicting the real ones,',
+  'usually with something invented. A "fields" block is for the *subject* of the document:',
+  'the tenant it concerns, their unit, the period it covers, a reference number.',
   '',
   '## Writing it',
   '',
@@ -84,7 +104,6 @@ export const DOCUMENT_SYSTEM_PROMPT = [
   '## The JSON shape',
   '',
   '{',
-  '  "format": "PDF" | "XLSX",',
   '  "title": "Document title",',
   '  "subtitle": "optional one-line context",',
   '  "fileName": "optional-kebab-case-stem-without-extension",',
@@ -110,16 +129,39 @@ export const DOCUMENT_SYSTEM_PROMPT = [
 ].join('\n');
 
 /**
- * Appended when the user named a format outright. The renderer already forces
- * it, so this exists purely to stop the model writing prose for a spreadsheet
- * or a bare grid for a PDF — the structure has to suit the container it lands in.
+ * Always appended — the medium is decided before this call, never by the model.
+ *
+ * The model no longer picks the format, so this is not a nudge toward a choice:
+ * it is the one fact about the container that the content has to be written
+ * for. A spreadsheet full of paragraphs and a page holding a fourteen-column
+ * grid are both bad documents, and neither is recoverable afterwards.
  */
 export function formatDirective(format: 'PDF' | 'XLSX'): string {
   return format === 'XLSX'
-    ? '\n\nThe user asked for a spreadsheet. Set "format" to "XLSX" and build the document ' +
-        'around one or more tables; keep prose to a minimum.'
-    : '\n\nThe user asked for a PDF. Set "format" to "PDF" and write it as a document meant ' +
-        'to be read or handed over.';
+    ? [
+        '',
+        '',
+        '## This file will be a spreadsheet (.xlsx)',
+        '',
+        'Build it around the table. A title, at most one short line of context, the table, and',
+        'a note only if something genuinely needs qualifying — nothing else. No letter',
+        'opening, no closing, no signature block, no bulleted commentary. Someone is going to',
+        'sort and filter this, not read it.',
+        '',
+        'Choose columns generously: every column the dataset offers is included anyway, so name',
+        'the ones the request actually asked for and let the rest follow behind them.',
+      ].join('\n')
+    : [
+        '',
+        '',
+        '## This file will be a PDF',
+        '',
+        'Write it as a document meant to be read or handed over: a title, the context the',
+        'reader needs, the substance, and a close if it is a letter.',
+        '',
+        'Page width is scarce, so keep any table to about six columns — a squeezed table is',
+        'worse than a missing column — and prefer a "fields" block over a two-column table.',
+      ].join('\n');
 }
 
 /** How many rows the model is shown, purely to write an accurate title. */
@@ -153,19 +195,50 @@ export function datasetDirective(result: DatasetResult): string {
     'Available columns — use these ids exactly, in the order you want them read:',
     columnsPrompt(result.dataset),
     '',
-    'How many columns depends on where they land. For a PDF keep it tight — about six fit a',
-    'page, and a squeezed table is worse than a missing column. For a spreadsheet be generous:',
-    'columns are cheap there, they can be hidden or sorted, and the extra context saves the',
-    'user coming back for a second file. Either way lead with the ones the request actually',
-    'asked for. Leave "columns" empty to accept a sensible default.',
-    'The renderer adds the totals row, so do not write one.',
+    'Lead with the columns the request actually asked for; the section above says how many to',
+    'name for this medium. Leave "columns" empty to accept a sensible default. The renderer',
+    'adds the totals row itself, so do not write one.',
     '',
-    'Do NOT copy any of these rows into a "table" block. Do not restate their figures in',
+    'It also prints this line directly under the table, so the document already says what the',
+    'rows cover. Do not repeat it, contradict it, or write a version of your own:',
+    `  ${scopeLine(result)}`,
+    '',
+    'Do NOT copy any of these rows into a "table" block, and do not restate their figures in',
     'prose. Write the surrounding document — title, a short opening line, and anything the',
     'reader needs — and let the dataset block carry the data.',
     '',
-    `First ${SAMPLE_ROWS} rows, so you can see the shape of what you are describing:`,
+    sampleWarning(result.rows.length),
     buildDigest(sample),
+  ].join('\n');
+}
+
+/**
+ * The line above the sample rows.
+ *
+ * Which line depends on whether the model is looking at all of the data or a
+ * corner of it, and the difference is not cosmetic. A one-row notice *must*
+ * quote the balance in front of it — that is the whole document. A forty-row
+ * arrears list must not touch those three rows at all: totalling the visible
+ * sample is exactly how a document ended up asserting ₱7,525.00 immediately
+ * above a table whose own total row read ₱13,403.56.
+ */
+function sampleWarning(rowCount: number): string {
+  if (rowCount <= SAMPLE_ROWS) {
+    return [
+      `All ${rowCount} row(s) are shown below. This is the whole of the data, so you may`,
+      'quote a name, a date or a balance from it in the prose when the document is addressed',
+      'to that party. Still place the dataset block: it is what renders the figures.',
+      '',
+    ].join('\n');
+  }
+
+  return [
+    `The rows below are the first ${SAMPLE_ROWS} of ${rowCount}, shown only so you can see the`,
+    'shape of what you are describing. They are a sample, not the data. Do not add them up,',
+    'do not count them, and do not quote a name or an amount from them — all ' +
+      `${rowCount} rows go into the file, and a figure taken from ${SAMPLE_ROWS} of them lands`,
+    'in the document directly above a table that contradicts it.',
+    '',
   ].join('\n');
 }
 
@@ -175,9 +248,10 @@ export function datasetDirective(result: DatasetResult): string {
  * Without this the model has no way to tell "your database is empty" apart from
  * "I was not given the data", and the two deserve different documents.
  */
-export function emptyDatasetDirective(title: string): string {
+export function emptyDatasetDirective(result: DatasetResult): string {
   return (
-    `\n\nRecords were looked up for this request (${title}) and none matched.\n\n` +
+    `\n\nRecords were looked up for this request (${result.dataset.title}) and none matched.\n` +
+    `The search was: ${result.applied.join(' \u00b7 ')}.\n\n` +
     'That is the answer, and it is a good one — write a short document that states it ' +
     'plainly, dated, with the filter that was applied. Do NOT build a blank fill-in ' +
     'form, and do NOT lay out a table of empty rows: an empty grid under a real heading ' +

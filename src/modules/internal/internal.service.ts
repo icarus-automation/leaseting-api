@@ -3,6 +3,7 @@ import { Organization, Prisma, User } from '@prisma/client';
 
 import { createCredentialUser, OrganizationMemberRole } from '../../core/auth/provisioning';
 import { PrismaService } from '../../core/database/prisma.service';
+import { DEFAULT_CHARGE_ITEMS } from '../charge-items/charge-item.defaults';
 import { DEFAULT_PROPERTY_TYPE_NAMES } from '../property-types/property-type.defaults';
 import { CreateOrganizationDTO } from './dto/create-organization.dto';
 import { CreateOrganizationUserDTO } from './dto/create-organization-user.dto';
@@ -32,12 +33,15 @@ export class InternalService {
           data: { organizationId: organization.id, userId: admin.id, role: 'owner' },
         });
 
-        // Starter property types. property_types is FORCE-RLS, so when the app
-        // runs as the non-superuser app_user the insert only passes WITH CHECK
-        // if app.current_org_id is set on this transaction's connection.
+        // Starter lookups. Both tables are FORCE-RLS, so when the app runs as
+        // the non-superuser app_user the inserts only pass WITH CHECK if
+        // app.current_org_id is set on this transaction's connection.
         await tx.$executeRaw`SELECT set_config('app.current_org_id', ${organization.id}, true)`;
         await tx.propertyType.createMany({
           data: DEFAULT_PROPERTY_TYPE_NAMES.map((name) => ({ organizationId: organization.id, name })),
+        });
+        await tx.chargeItem.createMany({
+          data: DEFAULT_CHARGE_ITEMS.map((item) => ({ organizationId: organization.id, ...item })),
         });
 
         return { organization, admin };

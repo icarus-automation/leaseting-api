@@ -6,10 +6,15 @@
  * attributed. Routing is a cheap high-volume decision and document writing is
  * a slow expensive one — tying them to the same model, as a single
  * provider-shaped service does, means one of the two is always mispriced.
+ *
+ * `filter` is the newest and the most latency-sensitive: it sits under a
+ * search box a manager types into all day, behind a keyword pass that already
+ * answers the common shapes for nothing. What reaches the model is the long
+ * tail, and the person is watching the grid while it runs.
  */
-export type AiRole = 'router' | 'chat' | 'document' | 'flavor';
+export type AiRole = 'router' | 'chat' | 'document' | 'flavor' | 'filter';
 
-export const AI_ROLES: readonly AiRole[] = ['router', 'chat', 'document', 'flavor'];
+export const AI_ROLES: readonly AiRole[] = ['router', 'chat', 'document', 'flavor', 'filter'];
 
 /** One turn of a conversation, in the only two roles Kit's transcript holds. */
 export interface ChatMessage {

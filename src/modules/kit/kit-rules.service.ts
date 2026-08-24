@@ -138,14 +138,21 @@ export class KitRulesService implements OnApplicationBootstrap {
     ];
     const detectedKeys = detected.map((event) => event.dedupeKey);
 
-    // 1. Anything still ACTIVE that no rule reported is no longer true —
-    //    rent got paid, a lease was renewed, a unit was let. Kit going quiet
-    //    on its own is what keeps it trustworthy.
+    // 1. Anything still open that no rule reported is no longer true — rent
+    //    got paid, a lease was renewed, a unit was let. Kit going quiet on its
+    //    own is what keeps it trustworthy.
+    //
+    //    DISMISSED rows are swept too, not just ACTIVE ones. They used to be
+    //    left alone on the reasoning that a human had already handled them,
+    //    which held while dismissal was permanent — but a dismissed row can now
+    //    be brought back, and one whose condition cleared months ago would
+    //    return as a finding about a bill that has since been paid.
+    const open = [KitEventStatus.ACTIVE, KitEventStatus.DISMISSED];
     const resolved = await db.kitEvent.updateMany({
       where:
         detectedKeys.length > 0
-          ? { status: KitEventStatus.ACTIVE, dedupeKey: { notIn: detectedKeys } }
-          : { status: KitEventStatus.ACTIVE },
+          ? { status: { in: open }, dedupeKey: { notIn: detectedKeys } }
+          : { status: { in: open } },
       data: { status: KitEventStatus.RESOLVED, resolvedAt: new Date() },
     });
 

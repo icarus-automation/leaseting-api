@@ -3,31 +3,36 @@ import 'dotenv/config';
 import { BillStatus, BillType, PaymentMethod, Prisma } from '@prisma/client';
 import { addDays, addMonths, addYears, subDays, subMonths } from 'date-fns';
 
-import { prisma } from '../src/core/database/prisma.client';
-import { rentDueDate } from '../src/modules/bills/billing-period.util';
+import { prisma } from '../../src/core/database/prisma.client';
+import { rentDueDate } from '../../src/modules/bills/billing-period.util';
 import {
   SeedContext,
   billMonths,
   billUtility,
   dateOnly,
   electricity,
+  ensureChargeItems,
   ensurePropertyType,
+  planX,
+  singleRentCharge,
   periodOf,
   seedReminderLadder,
-  uploadFloorPlan,
   useOrganizationContext,
   water,
-} from './seed-support';
+} from './support';
 
 /**
- * Demo content for the organization created by prisma/seed.ts.
- * Run AFTER the base seed: `bun prisma/seed-demo-data.ts`
+ * Demo content for the organization created by prisma/seeds/index.ts.
+ * Run AFTER the base seed: `bun prisma/seeds/demo.ts`
  *
  * Models one boarding house that has been operating for two months, with every
  * state the app can render present somewhere: settled / due-soon / overdue /
- * part-paid bills, active / terminated / not-yet-started leases, mapped units
- * on a real floor plan, and two different vacancies. Kit's nightly sweep finds
- * four things wrong in it, one of them urgent.
+ * part-paid bills, active / terminated / not-yet-started leases, mapped units,
+ * and two different vacancies. Kit's nightly sweep finds four things wrong in
+ * it, one of them urgent.
+ *
+ * Seeds no files — nothing is written to R2. The units carry their outlines, so
+ * uploading a plan for the ground floor in the app makes the overlay appear.
  *
  * Everything is backdated — rows carry explicit createdAt values — so the
  * history reads as two months old rather than "all created this morning".
@@ -45,15 +50,18 @@ const DEPOSIT_MONTHS = 2;
 /**
  * Unit outlines traced off prisma/assets/sample-floor.png — four bedrooms per
  * row either side of the central stair hall, each box covering its bedroom and
- * its ensuite. Normalized 0-1 against the 1802x1516 source.
+ * its ensuite. Arguments are normalized 0-1 against that source drawing; `planX`
+ * re-frames them for the 16:9 plan the app now produces at upload.
  */
 function rectangle(x: number, y: number, width: number, height: number): Prisma.InputJsonValue {
+  const left = planX(x);
+  const right = planX(x + width);
   return {
     points: [
-      [x, y],
-      [x + width, y],
-      [x + width, y + height],
-      [x, y + height],
+      [left, y],
+      [right, y],
+      [right, y + height],
+      [left, y + height],
     ],
   };
 }
@@ -231,7 +239,7 @@ const COURT_CAST: CourtTenantSpec[] = [
 async function seedDemoData() {
   const organization = await prisma.organization.findUnique({ where: { slug: DEMO_ORG_SLUG } });
   if (!organization) {
-    console.error(`Demo organization "${DEMO_ORG_SLUG}" not found. Run prisma/seed.ts first.`);
+    console.error(`Demo organization "${DEMO_ORG_SLUG}" not found. Run prisma/seeds/index.ts first.`);
     process.exit(1);
   }
 
@@ -248,12 +256,10 @@ async function seedDemoData() {
     return;
   }
 
-  const planImageKey = seededNames.has(BOARDING_HOUSE) ? null : await uploadFloorPlan();
-
   const today = dateOnly(new Date());
 
   if (!seededNames.has(BOARDING_HOUSE)) {
-    await seedBoardingHouse(organization, today, planImageKey);
+    await seedBoardingHouse(organization, today);
   }
   if (!seededNames.has(COURT)) {
     await seedCourt(organization.id, today);
@@ -264,11 +270,7 @@ async function seedDemoData() {
  * The original demo property: two months of trading with every unit state the
  * app can render present somewhere.
  */
-async function seedBoardingHouse(
-  organization: { id: string },
-  today: Date,
-  planImageKey: string | null,
-): Promise<void> {
+async function seedBoardingHouse(organization: { id: string }, today: Date): Promise<void> {
   const opened = dateOnly(subMonths(today, 2));
   const firstPeriod = periodOf(opened);
   const secondPeriod = periodOf(addMonths(opened, 1));
@@ -280,7 +282,8 @@ async function seedBoardingHouse(
     const ctx: SeedContext = { tx, organizationId: organization.id };
     await useOrganizationContext(ctx);
 
-    const boardingHouseTypeId = await ensurePropertyType(tx, organization.id, 'Boarding House', opened);
+    await ensureChargeItems(tx, organization.id, opened);
+    const boardingHouseTypeId = await ensurePropertyType(tx, organization.id, 'Boardinghouse', opened);
 
     const property = await tx.property.create({
       data: {
@@ -299,7 +302,9 @@ async function seedBoardingHouse(
         propertyId: property.id,
         level: 1,
         name: 'Ground Floor',
-        planImageKey,
+        // No plan image: seeds write nothing to R2. Upload one in the app to
+        // see the outlines below light up.
+        planImageKey: null,
         createdAt: opened,
       },
     });
@@ -341,6 +346,7 @@ async function seedBoardingHouse(
         data: {
           organizationId: organization.id,
           monthlyRent: MONTHLY_RENT,
+          rentCharges: singleRentCharge(MONTHLY_RENT),
           createdAt: data.startDate,
           ...data,
         },
@@ -545,11 +551,7 @@ async function seedBoardingHouse(
   console.log(`  ${BOARDING_HOUSE} · 8 units on a mapped ground floor`);
   console.log('  101 settled · 102 overdue · 103 due soon · 104 lease ending · 105 part-paid');
   console.log('  106 vacant 40d · 107 vacant since opening · 108 reserved (moves in +10d)');
-  console.log(
-    planImageKey
-      ? '  Floor plan uploaded to R2 — unit outlines are already mapped.'
-      : '  No floor plan image (R2 unavailable) — outlines are mapped but will not render.',
-  );
+  console.log('  No floor plan image — upload one for Ground Floor to render the mapped outlines.');
 }
 /**
  * The second demo property: a small apartment court with a year of billing
@@ -570,6 +572,7 @@ async function seedCourt(organizationId: string, today: Date): Promise<void> {
         select: { name: true },
       });
 
+      await ensureChargeItems(tx, organizationId, opened);
       const apartmentTypeId = await ensurePropertyType(tx, organizationId, 'Apartment', opened);
       const property = await tx.property.create({
         data: {
@@ -620,6 +623,7 @@ async function seedCourt(organizationId: string, today: Date): Promise<void> {
             unitId: unit.id,
             tenantId: tenant.id,
             monthlyRent: COURT_RENT,
+            rentCharges: singleRentCharge(COURT_RENT),
             startDate: started,
             endDate: dateOnly(addYears(started, 2)),
             dueDay: spec.dueDay,

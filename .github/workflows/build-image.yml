@@ -1,7 +1,7 @@
 name: build-image
 
 # Push to main -> tests -> image on GHCR. Deploying is a separate, manual step
-# on the VPS (docs/setup/deployment.md); nothing here touches the server.
+# on the VPS (docs/deployment.md); nothing here touches the server.
 on:
   push:
     branches: [main]

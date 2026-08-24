@@ -1,13 +1,13 @@
 import 'dotenv/config';
 
-import { prisma } from '../src/core/database/prisma.client';
-import { seedBaseAccounts } from './seed-accounts';
-import { seedProdData } from './seed-prod-data';
+import { prisma } from '../../src/core/database/prisma.client';
+import { seedBaseAccounts } from './accounts';
+import { seedProdData } from './prod-data';
 
 /**
  * The one command a fresh production database needs:
  *
- *   docker compose exec api node dist/prisma/seed-prod.js
+ *   docker compose exec api node dist/prisma/seeds/prod.js
  *
  * Creates the super admin and the organization, then its opening portfolio —
  * Brickstone with two months of trading. Both halves skip what already exists,

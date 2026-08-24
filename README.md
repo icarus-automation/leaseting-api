@@ -58,7 +58,8 @@ curl http://localhost:8000/api/v1/health
 
 Production runs on the VPS from `ghcr.io/icarus-automation/leaseting-api`, built
 by `.github/workflows/build-image.yml` on every push to `main`. Stack and steps:
-`docker-compose.yml`, `.env.production.example`, `docs/setup/deployment.md`.
+`docker-compose.yml` and `docs/deployment.md`, which carries the production
+`.env` template.
 
 ## Default User
 
@@ -72,7 +73,7 @@ super admin) or via the `/internal/organizations` endpoints below (Postman only)
 | Password | `admin123` |
 | Role | `admin` (platform super admin) |
 
-Change the seed email/password in `prisma/seed.ts` before using this in a real project.
+Change the seed email/password in `prisma/seeds/index.ts` before using this in a real project.
 
 ## Included
 
@@ -81,7 +82,8 @@ Change the seed email/password in `prisma/seed.ts` before using this in a real p
   (global guard, `@AllowAnonymous()`/`@OptionalAuth()`, `@Session()` decorator,
   `@Roles()` for the admin-plugin system role)
 - Multi-tenancy: Better Auth [organization plugin](https://www.better-auth.com/docs/plugins/organization)
-  + Postgres RLS scaffolding, see `docs/setup/rls-local-setup.md`
+  + Postgres RLS (`prisma/rls/tenant-policies.sql`, enforced in production by
+  the non-superuser owner role `scripts/ensure-owner-role.ts` creates)
 - Onboarding: `/internal/organizations` -- operator-only, Postman-triggered
   endpoints to provision a new organization + owner account, list organizations,
   and add users to an existing organization (super-admin only)
@@ -116,10 +118,11 @@ under `/api/v1/auth/*` per `src/core/auth/auth.ts`.
 
 1. Rename the project in `package.json`.
 2. Update `.env`.
-3. Change the seed user in `prisma/seed.ts`.
+3. Change the seed user in `prisma/seeds/index.ts`.
 4. Add business modules under `src/modules`.
 5. Update `prisma/schema.prisma`, then run `bunx prisma migrate dev`.
-6. Set up RLS for new tenant-owned tables — see `docs/setup/rls-local-setup.md`.
+6. For a new tenant-owned table: add its block to `prisma/rls/tenant-policies.sql`
+   and paste the same block into the migration that creates it.
 
 ## Useful Scripts
 

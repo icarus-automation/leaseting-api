@@ -8,6 +8,15 @@ export interface OutstandingBillsFilter {
   asOf: Date;
   propertyId?: string;
   tenantId?: string;
+  /**
+   * Restrict to a known set of tenants.
+   *
+   * Exists so a paginated grid can price just the rows it is about to render
+   * instead of reading every open bill in the organization to fill one column.
+   * An empty array means "none" and is honoured as such — callers that mean
+   * "no restriction" leave it undefined.
+   */
+  tenantIds?: string[];
 }
 
 /**
@@ -32,14 +41,23 @@ export async function fetchOutstandingBills(
   client: TenantClient,
   filter: OutstandingBillsFilter,
 ): Promise<OutstandingBill[]> {
-  const { asOf, propertyId, tenantId } = filter;
+  const { asOf, propertyId, tenantId, tenantIds } = filter;
+
+  // Merged into one `lease` clause rather than spread three times: an object
+  // spread keeps the last key that wins, so separate spreads would silently
+  // drop the property narrowing the moment a tenant narrowing was also asked
+  // for — a filtered report quietly widening to the whole portfolio.
+  const lease: Prisma.LeaseWhereInput = {
+    ...(propertyId ? { unit: { propertyId } } : {}),
+    ...(tenantId ? { tenantId } : {}),
+    ...(tenantIds ? { tenantId: { in: tenantIds } } : {}),
+  };
 
   const bills = await client.bill.findMany({
     where: {
       createdAt: { lt: nextDay(asOf) },
       OR: [{ status: BillStatus.UNPAID }, { payments: { some: { paidOn: { gt: asOf } } } }],
-      ...(propertyId ? { lease: { unit: { propertyId } } } : {}),
-      ...(tenantId ? { lease: { tenantId } } : {}),
+      ...(Object.keys(lease).length > 0 ? { lease } : {}),
     },
     select: {
       id: true,

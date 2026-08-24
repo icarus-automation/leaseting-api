@@ -1,7 +1,10 @@
-import { PaymentMethod } from '@prisma/client';
+import { BillType, PaymentMethod } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
   Equals,
+  IsArray,
   IsBoolean,
   IsDateString,
   IsDefined,
@@ -15,6 +18,8 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
+  ValidateNested,
 } from 'class-validator';
 
 /**
@@ -24,9 +29,11 @@ import {
  * happens in the service instead of the global pipe).
  */
 export const ONBOARDING_STEP_KEYS = [
+  'overview',
   'tenant',
   'requirements',
   'lease-terms',
+  'deposit',
   'contract',
   'move-in-payment',
   'turnover',
@@ -34,19 +41,64 @@ export const ONBOARDING_STEP_KEYS = [
 
 export type OnboardingStepKey = (typeof ONBOARDING_STEP_KEYS)[number];
 
+/** Guards a runaway charge list without capping any realistic lease. */
+const MAX_CHARGE_LINES = 20;
+
 export class UpdateOnboardingStepDTO {
   @IsDefined()
   @IsObject()
   data!: Record<string, unknown>;
 }
 
-/** Step 1 — pick or create the tenant (creation reuses POST /tenants). */
+/**
+ * One money line on a lease — rent or deposit. `name` and `billType` are
+ * snapshotted from the org's ChargeItem catalogue at the moment of picking, so
+ * renaming or archiving the catalogue item later never rewrites this lease's
+ * history. `chargeItemId` is kept only to pre-select the picker on resume.
+ */
+export class ChargeLineDTO {
+  @IsOptional()
+  @IsUUID()
+  chargeItemId?: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(60)
+  name!: string;
+
+  @IsEnum(BillType)
+  billType!: BillType;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  description?: string;
+
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  amount!: number;
+}
+
+/** Step 1 — which unit, and for how long. Property is implied by the unit. */
+export class OverviewStepDTO {
+  @IsUUID()
+  unitId!: string;
+
+  @IsDateString()
+  startDate!: string;
+
+  @IsDateString()
+  endDate!: string;
+}
+
+/** Step 2 — pick or create the tenant (creation reuses POST /tenants). */
 export class TenantStepDTO {
   @IsUUID()
   tenantId!: string;
 }
 
-/** Step 2 — requirements checklist; a valid government ID is non-negotiable. */
+/** Step 3 — requirements checklist; a valid government ID is non-negotiable. */
 export class RequirementsStepDTO {
   @IsBoolean()
   @Equals(true, { message: 'A valid government ID is required to proceed' })
@@ -61,36 +113,45 @@ export class RequirementsStepDTO {
   priorAddress?: boolean;
 }
 
-/** Step 3 — the lease terms; the lease itself is only created at completion. */
+/**
+ * Step 4 — the recurring rent charges. Their sum becomes the lease's
+ * `monthlyRent`, which is what the nightly rent run bills; the lines
+ * themselves are snapshotted onto `lease.rentCharges` for the breakdown.
+ */
 export class LeaseTermsStepDTO {
-  @IsUUID()
-  unitId!: string;
-
-  @IsDateString()
-  startDate!: string;
-
-  @IsDateString()
-  endDate!: string;
-
-  @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 })
-  @Min(0)
-  monthlyRent!: number;
-
   @Type(() => Number)
   @IsInt()
   @Min(1)
   @Max(31)
   dueDay!: number;
 
-  /** Months of rent collected up front (PH practice: 1). */
+  @IsArray()
+  @ArrayMinSize(1, { message: 'Add at least one rent charge' })
+  @ArrayMaxSize(MAX_CHARGE_LINES)
+  @ValidateNested({ each: true })
+  @Type(() => ChargeLineDTO)
+  charges!: ChargeLineDTO[];
+}
+
+/**
+ * Step 5 — money collected up front. Both are multiples of the full monthly
+ * rent from the previous step (PH practice: 1 month advance, 2 months
+ * deposit), so neither repeats the charge lines that already add up to it.
+ * A "no" answer means zero months, checked in the service.
+ */
+export class DepositStepDTO {
+  @IsBoolean()
+  collectsAdvance!: boolean;
+
   @Type(() => Number)
   @IsInt()
   @Min(0)
   @Max(12)
   advanceMonths!: number;
 
-  /** Months of security deposit (PH practice: 2). */
+  @IsBoolean()
+  holdsDeposit!: boolean;
+
   @Type(() => Number)
   @IsInt()
   @Min(0)
@@ -98,7 +159,7 @@ export class LeaseTermsStepDTO {
   depositMonths!: number;
 }
 
-/** Step 4 — signed contract scan, or explicitly deferred to after move-in. */
+/** Step 6 — signed contract scan, or explicitly deferred to after move-in. */
 export class ContractStepDTO {
   @IsOptional()
   @IsUUID()
@@ -109,13 +170,14 @@ export class ContractStepDTO {
   deferred?: boolean;
 }
 
-/** Step 5 — money received at move-in; bills + payments post at completion. */
+/** Step 7 — money received at move-in; bills + payments post at completion. */
 export class MoveInPaymentStepDTO {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   advanceAmount!: number;
 
+  /** Total received against the deposit bills; allocated oldest-line-first. */
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
@@ -138,7 +200,7 @@ export class MoveInPaymentStepDTO {
   notes?: string;
 }
 
-/** Step 6 — physical turnover checklist; every box must be ticked. */
+/** Step 8 — physical turnover checklist; every box must be ticked. */
 export class TurnoverStepDTO {
   @IsBoolean()
   @Equals(true, { message: 'Keys must be handed over before completing' })
@@ -154,9 +216,11 @@ export class TurnoverStepDTO {
 }
 
 export const ONBOARDING_STEP_DTOS: Record<OnboardingStepKey, new () => object> = {
+  overview: OverviewStepDTO,
   tenant: TenantStepDTO,
   requirements: RequirementsStepDTO,
   'lease-terms': LeaseTermsStepDTO,
+  deposit: DepositStepDTO,
   contract: ContractStepDTO,
   'move-in-payment': MoveInPaymentStepDTO,
   turnover: TurnoverStepDTO,

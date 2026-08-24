@@ -71,6 +71,8 @@ const STYLES: Record<string, Style> = {
   fieldValue: { fontSize: 9.5, color: INK },
   note: { fontSize: 9.5, color: INK, lineHeight: 1.35 },
   runningHead: { fontSize: 8, color: MUTED },
+  /** The provenance line under a table — deliberately quieter than a note. */
+  scope: { fontSize: 8, color: MUTED, italics: true },
 };
 
 /** Hairline grid in the border tone, with the header row underlined properly. */
@@ -260,8 +262,8 @@ function renderTable(table: RenderTable): Content {
     })),
   );
 
-  const content: Content = {
-    margin: [0, 0, 0, 10],
+  const grid: Content = {
+    margin: [0, 0, 0, table.scope ? 4 : 10],
     table: {
       headerRows: 1,
       // Repeat the header when a long table spills onto the next page.
@@ -273,10 +275,15 @@ function renderTable(table: RenderTable): Content {
     layout: TABLE_LAYOUT,
   };
 
-  if (!table.caption) return content;
-  return {
-    stack: [{ text: table.caption, style: 'h3', margin: [0, 6, 0, 5] }, content],
-  };
+  // Directly under the rows it describes, not in a page footer: a reader who
+  // acts on the table has already passed this line by the time it matters.
+  const stack: Content[] = [
+    ...(table.caption ? [{ text: table.caption, style: 'h3', margin: [0, 6, 0, 5] } as Content] : []),
+    grid,
+    ...(table.scope ? [{ text: table.scope, style: 'scope', margin: [0, 0, 0, 10] } as Content] : []),
+  ];
+
+  return stack.length === 1 ? grid : { stack };
 }
 
 /** Alignment is decided per column upstream; this reads it back for the header. */

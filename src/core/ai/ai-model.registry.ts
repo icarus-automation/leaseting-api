@@ -16,6 +16,7 @@ const ROLE_ENV: Readonly<Record<AiRole, string>> = {
   chat: env.KIT_MODEL_CHAT,
   document: env.KIT_MODEL_DOCUMENT,
   flavor: env.KIT_MODEL_FLAVOR,
+  filter: env.KIT_MODEL_FILTER,
 };
 
 /** A model ready to call, plus the two labels every usage row is keyed by. */

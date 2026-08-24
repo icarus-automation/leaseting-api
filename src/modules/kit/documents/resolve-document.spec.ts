@@ -6,7 +6,6 @@ import type { DocumentBlock, DocumentSpec } from './document-spec';
 import { capRows, resolveDocument, resolveFormat, rowLimitFor } from './resolve-document';
 
 const spec = (blocks: DocumentBlock[]): DocumentSpec => ({
-  format: 'PDF',
   title: 'Unpaid Tenants',
   reply: 'Here it is.',
   blocks,
@@ -16,19 +15,39 @@ const rows = (count: number) => Array.from({ length: count }, () => fixtureRow()
 
 describe('resolveFormat', () => {
   it('obeys the user over everything else', () => {
-    expect(resolveFormat(KitDocumentFormat.PDF, KitDocumentFormat.XLSX, 9_000)).toBe('PDF');
+    expect(resolveFormat(KitDocumentFormat.PDF, 'list', 9_000)).toBe('PDF');
+    expect(resolveFormat(KitDocumentFormat.XLSX, 'letter', 1)).toBe('XLSX');
   });
 
-  it('takes the model at its word for an ordinary request', () => {
-    expect(resolveFormat(null, KitDocumentFormat.PDF, 12)).toBe('PDF');
+  it('puts a list of records in a spreadsheet', () => {
+    expect(resolveFormat(null, 'list', 12)).toBe('XLSX');
+  });
+
+  it('puts anything written to be read on a page', () => {
+    expect(resolveFormat(null, 'letter', 12)).toBe('PDF');
   });
 
   it('reaches for a spreadsheet when the rows would not fit in a readable PDF', () => {
-    expect(resolveFormat(null, KitDocumentFormat.PDF, PDF_ROW_LIMIT + 1)).toBe('XLSX');
+    expect(resolveFormat(null, 'letter', PDF_ROW_LIMIT + 1)).toBe('XLSX');
   });
 
-  it('leaves a list that does fit as the model wanted it', () => {
-    expect(resolveFormat(null, KitDocumentFormat.PDF, PDF_ROW_LIMIT)).toBe('PDF');
+  it('leaves a letter that does fit on a page', () => {
+    expect(resolveFormat(null, 'letter', PDF_ROW_LIMIT)).toBe('PDF');
+  });
+
+  it('falls back to a page when the router did not classify it', () => {
+    // A request nobody could call a list is one meant to be read, and a page
+    // is the medium that degrades gracefully: prose in a spreadsheet is a mess,
+    // a small grid on a page is fine.
+    expect(resolveFormat(null, null, 4)).toBe('PDF');
+    expect(resolveFormat(null, undefined, 0)).toBe('PDF');
+  });
+
+  it('is the same answer every time for the same request', () => {
+    // The whole point. This used to be the model's choice, so two identical
+    // asks could come back as a spreadsheet and a PDF.
+    const answers = Array.from({ length: 5 }, () => resolveFormat(null, 'list', 40));
+    expect(new Set(answers).size).toBe(1);
   });
 });
 
