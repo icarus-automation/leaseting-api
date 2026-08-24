@@ -13,7 +13,6 @@ import {
   electricity,
   ensureChargeItems,
   ensurePropertyType,
-  planX,
   singleRentCharge,
   periodOf,
   seedReminderLadder,
@@ -32,8 +31,8 @@ import {
  * instead of an empty state.
  *
  * Seeds no files. R2 starts empty on a fresh install, so the floor plan is
- * uploaded through the app at go-live; `planX` in support.ts documents how the
- * seeded outlines expect that plan to be framed.
+ * uploaded through the app at go-live — the same drawing the outlines below
+ * were mapped against.
  *
  * Idempotent: it skips if the property already exists, so re-running after a
  * redeploy adds nothing.
@@ -56,89 +55,79 @@ const MONTHLY_RENT = 4500;
 const DEPOSIT_MONTHS = 2;
 
 /**
- * Unit outlines exactly as traced in the app against prisma/assets/sample-floor.png
- * — four rooms per row either side of the central stair hall, each polygon
- * covering the bedroom and its ensuite. Normalized 0-1 against that image, and
- * deliberately not perfect rectangles: these are the traced coordinates, not
- * idealised boxes.
+ * Unit outlines exactly as mapped in the app against the Ground Floor plan.
  *
- * Kept in their original space rather than rewritten by hand, so the reframing
- * below stays visible and reversible.
+ * Traced over the real drawing at its uploaded framing, so these are already in
+ * the space the overlay reads — normalized 0-1 against that plan, stored
+ * verbatim, and deliberately not perfect rectangles. The app is the authority on
+ * its own geometry; nothing here is re-derived or re-framed.
  */
-const TRACED_OUTLINES: Record<string, { points: number[][] }> = {
+const UNIT_OUTLINES: Record<string, Prisma.InputJsonValue> = {
   '101': {
     points: [
-      [0.02234451949081744, 0.07958983888601029],
-      [0.2021520467836257, 0.07862272089761571],
-      [0.2021520467836257, 0.3847798036465638],
-      [0.022426645710321, 0.3857469216349584],
+      [0.05469194826591178, 0.08895552367288379],
+      [0.2176095848526957, 0.08895552367288379],
+      [0.2176095848526958, 0.4376068866571018],
+      [0.05469194826591178, 0.4376068866571018],
     ],
   },
   '102': {
     points: [
-      [0.2125320787845319, 0.07755929803239642],
-      [0.3961287399289183, 0.078526416020791],
-      [0.3954037636464041, 0.3862786330675679],
-      [0.2141462837885675, 0.3852152102023487],
+      [0.2293171184721152, 0.08752080344332855],
+      [0.3978844725730234, 0.08752080344332855],
+      [0.3986915750750412, 0.4376068866571018],
+      [0.2301242209741329, 0.4361721664275466],
     ],
   },
   '103': {
     points: [
-      [0.6018945669257891, 0.07896182257657594],
-      [0.7855733542896789, 0.07896182257657594],
-      [0.7852108661484218, 0.3857469216349584],
-      [0.6017303144867818, 0.3867140396233529],
+      [0.5867805798886393, 0.08752080344332855],
+      [0.7626118565077072, 0.08752080344332855],
+      [0.763418959009725, 0.4390416068866571],
+      [0.5859734773866215, 0.4404763271162123],
     ],
   },
   '104': {
     points: [
-      [0.7960355125100887, 0.07953965183752418],
-      [0.9773502824858759, 0.07953965183752416],
-      [0.9781573849878936, 0.3853617021276596],
-      [0.7976497175141243, 0.384394584139265],
+      [0.7751264926291446, 0.08752080344332855],
+      [0.9426207416208037, 0.08752080344332855],
+      [0.9426207416208037, 0.4361721664275465],
+      [0.7759335951311622, 0.4361721664275466],
     ],
   },
   '105': {
     points: [
-      [0.02061420500403551, 0.5254081237911026],
-      [0.2015431799838579, 0.5254081237911026],
-      [0.2015431799838579, 0.8291644100580272],
-      [0.02061420500403551, 0.8310986460348163],
+      [0.053884845763894, 0.5438680057388808],
+      [0.2184166873547135, 0.5424332855093257],
+      [0.2176095848526957, 0.9100401721664275],
+      [0.05469194826591176, 0.9100401721664275],
     ],
   },
   '106': {
     points: [
-      [0.2150355125100888, 0.5263752417794971],
-      [0.396771589991929, 0.5263752417794971],
-      [0.3975786924939467, 0.8330328820116055],
-      [0.214228410008071, 0.8330328820116055],
+      [0.2293171184721152, 0.5424332855093257],
+      [0.3978844725730234, 0.5424332855093258],
+      [0.3986915750750412, 0.9100401721664277],
+      [0.2293171184721152, 0.9114748923959829],
     ],
   },
   '107': {
     points: [
-      [0.6024213075060534, 0.526375241779497],
-      [0.7849644874899111, 0.5283094777562862],
-      [0.7857715899919289, 0.832065764023211],
-      [0.6024213075060533, 0.8291644100580272],
+      [0.584359272382586, 0.5453027259684362],
+      [0.7626118565077072, 0.5453027259684362],
+      [0.7626118565077072, 0.9114748923959829],
+      [0.5859734773866215, 0.9114748923959829],
     ],
   },
   '108': {
     points: [
-      [0.7968426150121065, 0.5263752417794971],
-      [0.9781573849878936, 0.5254081237911026],
-      [0.9813857949959646, 0.8340000000000001],
-      [0.798456820016142, 0.8340000000000001],
+      [0.77674069763318, 0.5424332855093257],
+      [0.9434278441228215, 0.5438680057388809],
+      [0.9434278441228214, 0.9086054519368725],
+      [0.7751264926291446, 0.9100401721664277],
     ],
   },
 };
-
-/** The same outlines, re-framed for a 16:9 plan — see `planX` in support.ts. */
-const UNIT_OUTLINES: Record<string, Prisma.InputJsonValue> = Object.fromEntries(
-  Object.entries(TRACED_OUTLINES).map(([unitNo, outline]) => [
-    unitNo,
-    { points: outline.points.map(([x, y]) => [planX(x), y]) },
-  ]),
-);
 
 export async function seedProdData(): Promise<void> {
   const organization = await prisma.organization.findUnique({ where: { slug: ORG_SLUG } });
@@ -523,7 +512,7 @@ export async function seedProdData(): Promise<void> {
   console.log('  Delinquency read: 101 Stable · 105 Payment drift · 102 High default risk');
   console.log('  Charge catalogue seeded; every lease carries an itemised rent breakdown.');
   console.log(
-    '  No floor plan image — upload one for Ground Floor in the app. Outlines are already mapped,',
+    '  No floor plan image — upload the Ground Floor plan in the app. Outlines are already mapped',
   );
-  console.log('  positioned for that plan fitted to 16:9 (see planX in prisma/seeds/support.ts).');
+  console.log('  against it, so the overlay lights up as soon as that plan lands.');
 }
