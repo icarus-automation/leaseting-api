@@ -1,26 +1,16 @@
 import { addDaysUtc } from '../../bills/billing-period.util';
+import { MONTH_NAMES } from './month-names.const';
 
 export interface DateWindow {
   from: string;
   to: string;
 }
 
-const MONTHS = [
-  'january',
-  'february',
-  'march',
-  'april',
-  'may',
-  'june',
-  'july',
-  'august',
-  'september',
-  'october',
-  'november',
-  'december',
-] as const;
+/** December is month index 11; day 0 of month 12 is 31 December. */
+const LAST_MONTH_INDEX = 11;
+const LAST_DAY_OF_DECEMBER = 31;
 
-function iso(date: Date): string {
+export function iso(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
 
@@ -50,10 +40,13 @@ export function readDateWindow(text: string, today: Date): DateWindow | null {
   if (/\blast month\b/i.test(text)) return monthWindow(year, month - 1);
   if (/\bnext month\b/i.test(text)) return monthWindow(year, month + 1);
   if (/\bthis year\b/i.test(text)) {
-    return { from: iso(new Date(Date.UTC(year, 0, 1))), to: iso(new Date(Date.UTC(year, 11, 31))) };
+    return {
+      from: iso(new Date(Date.UTC(year, 0, 1))),
+      to: iso(new Date(Date.UTC(year, LAST_MONTH_INDEX, LAST_DAY_OF_DECEMBER))),
+    };
   }
 
-  const named = MONTHS.findIndex((name) => new RegExp(String.raw`\b${name}\b`, 'i').test(text));
+  const named = MONTH_NAMES.findIndex((name) => new RegExp(String.raw`\b${name}\b`, 'i').test(text));
   if (named >= 0) {
     // A month already past this year means the one coming, not the one gone:
     // "bills due in March" asked in August is a question about next March.
@@ -84,12 +77,4 @@ export function readHorizonDays(text: string, maxDays: number): number | null {
 function clamp(days: number, maxDays: number): number | null {
   if (!Number.isFinite(days) || days < 0) return null;
   return Math.min(days, maxDays);
-}
-
-/** "more than 15 days late" — a lateness floor, distinct from a horizon. */
-export function readDaysOverdue(text: string): number | null {
-  const match = /\b(?:more than|over|at least|>=?) (\d{1,3}) days?\b/i.exec(text);
-  if (!match) return null;
-  const days = Number(match[1]);
-  return Number.isFinite(days) ? days : null;
 }

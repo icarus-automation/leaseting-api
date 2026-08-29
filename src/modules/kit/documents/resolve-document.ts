@@ -1,7 +1,7 @@
 import { KitDocumentFormat } from '@prisma/client';
 
 import type { DocumentShape } from '../data/data-plan';
-import { PDF_ROW_LIMIT, XLSX_ROW_LIMIT } from '../data/row-limits.const';
+import { PDF_ROW_LIMIT } from '../data/row-limits.const';
 import type { DatasetResult } from '../data/dataset.types';
 import type { DatasetBlock, DocumentBlock, DocumentSpec } from './document-spec';
 import { type RenderTable, fromDataset } from './render-table';
@@ -10,11 +10,6 @@ export interface ResolvedDocument {
   spec: DocumentSpec;
   /** What the renderer puts where the dataset block sits. */
   data: RenderTable | null;
-}
-
-/** How many rows the medium can carry before it stops being readable. */
-export function rowLimitFor(format: KitDocumentFormat): number {
-  return format === KitDocumentFormat.PDF ? PDF_ROW_LIMIT : XLSX_ROW_LIMIT;
 }
 
 /**

@@ -4,6 +4,7 @@ import { DEFAULT_EXPIRY_HORIZON_DAYS, MAX_EXPIRY_HORIZON_DAYS } from '../../leas
 import { readDateWindow, readHorizonDays } from './date-phrase.util';
 import type { GridId, GridReferences } from './grid-query.types';
 import { MAX_AMOUNT_PATTERN, MIN_AMOUNT_PATTERN, readAmount } from './money-phrase.util';
+import { MONTH_NAME_PATTERN } from './month-names.const';
 
 /**
  * Words that carry no filter and so cannot make a parse untrustworthy.
@@ -29,6 +30,14 @@ const FILLER = new Set([
 
 /** Beyond this a string is as likely to be a question as somebody's name. */
 const MAX_NAME_WORDS = 2;
+/** A single letter is an initial or a typo, not something to search on. */
+const MIN_NAME_WORD_LENGTH = 2;
+
+/**
+ * Shorter than this, a word is not worth matching a property on: "St", "De"
+ * and "Ph" appear in half a portfolio and identify none of it.
+ */
+const MIN_PROPERTY_WORD_LENGTH = 3;
 
 /** Local and provider names people use for a utility, alongside the enum. */
 const BILL_TYPE_WORDS: [RegExp, BillType][] = [
@@ -59,6 +68,14 @@ export interface FastParse {
 interface ParseState {
   text: string;
   raw: Record<string, unknown>;
+  /**
+   * A phrase this layer recognised but this grid has no filter for.
+   *
+   * Kept as a flag rather than left to the residue alone, because a single
+   * leftover word is exactly what the name fallback reads as a surname: "paid
+   * tenants" would come back as a search for a tenant called Paid.
+   */
+  unusable: boolean;
 }
 
 /**
@@ -79,7 +96,7 @@ export function fastParse(
   references: GridReferences,
   today: Date,
 ): FastParse {
-  const state: ParseState = { text: ` ${text.toLowerCase()} `, raw: {} };
+  const state: ParseState = { text: ` ${text.toLowerCase()} `, raw: {}, unusable: false };
 
   matchProperty(state, references);
   matchAmounts(state, grid);
@@ -89,7 +106,7 @@ export function fastParse(
   matchScope(state, grid);
 
   const residue = residueOf(state.text);
-  return applyNameFallback(grid, state.raw, residue);
+  return applyNameFallback(grid, state, residue);
 }
 
 /**
@@ -103,13 +120,20 @@ export function fastParse(
  *
  * Two words at most. Longer strings are as likely to be a question as a name,
  * and the model answers those better than a `contains` would.
+ *
+ * A sentence carrying a phrase this grid cannot filter on is never a name,
+ * whatever is left of it: "paid tenants" leaves one short lowercase word that
+ * looks exactly like a surname, and searching for a tenant called Paid is a
+ * confidently wrong answer where the model would have given a right one.
  */
-function applyNameFallback(grid: GridId, raw: Record<string, unknown>, residue: string[]): FastParse {
+function applyNameFallback(grid: GridId, state: ParseState, residue: string[]): FastParse {
+  const { raw } = state;
   const looksLikeName =
+    !state.unusable &&
     Object.keys(raw).length === 0 &&
     residue.length > 0 &&
     residue.length <= MAX_NAME_WORDS &&
-    residue.every((word) => word.length >= 2 && /^[a-z]+$/.test(word));
+    residue.every((word) => word.length >= MIN_NAME_WORD_LENGTH && /^[a-z]+$/.test(word));
 
   if (!looksLikeName) return { raw, residue };
 
@@ -164,7 +188,7 @@ function propertyPhrases(references: GridReferences): string[] {
 
   for (const property of references.properties) {
     for (const word of property.name.toLowerCase().split(/[^a-z0-9]+/i)) {
-      if (word.length < 3 || GENERIC_PROPERTY_WORDS.has(word)) continue;
+      if (word.length < MIN_PROPERTY_WORD_LENGTH || GENERIC_PROPERTY_WORDS.has(word)) continue;
       const owners = wordOwners.get(word) ?? new Set<string>();
       owners.add(property.id);
       wordOwners.set(word, owners);
@@ -179,7 +203,7 @@ function propertyPhrases(references: GridReferences): string[] {
     ...references.properties.flatMap((property) => [property.name, property.city]),
     ...distinctive,
   ]
-    .filter((value) => value.trim().length > 2)
+    .filter((value) => value.trim().length >= MIN_PROPERTY_WORD_LENGTH)
     .sort((left, right) => right.length - left.length);
 }
 
@@ -230,24 +254,38 @@ function matchBillType(state: ParseState, grid: GridId): void {
   }
 }
 
+/**
+ * A phrase is only ever tested on a grid that can act on it.
+ *
+ * {@link has} blanks whatever it matches, so testing a pattern is the same act
+ * as consuming it: a match this grid has no filter for would vanish from the
+ * residue without ever becoming a filter. "santos due today" on the tenants
+ * grid then reads as the bare name "santos", the name fallback fires, and the
+ * user is handed a full directory with a chip claiming it is filtered — the
+ * exact silent narrowing the residue check exists to prevent.
+ */
 function matchStatus(state: ParseState, grid: GridId): void {
   if (grid === 'leases') return;
 
   // Order matters: "past due" contains "due", and "unpaid" contains "paid", so
   // the narrower phrase has to be consumed before the broader one is tested.
   const late = has(state, LATE);
+
+  if (grid === 'tenants') {
+    const owes = has(state, OWES);
+    if (late) state.raw.overdueOnly = true;
+    if (late || owes) state.raw.hasBalance = true;
+    // "due today" and "paid" describe a bill, and this grid has no filter for
+    // either. Recognised without being consumed: the words stay in the residue
+    // so the sentence reaches the model, and the flag stops the name fallback
+    // reading whatever is left as somebody's surname.
+    if (DUE_TODAY.test(state.text) || SETTLED.test(state.text)) state.unusable = true;
+    return;
+  }
+
   const dueToday = has(state, DUE_TODAY);
   const owes = has(state, OWES);
   const settled = !owes && has(state, SETTLED);
-
-  if (grid === 'tenants') {
-    if (late) state.raw.overdueOnly = true;
-    if (late || owes) state.raw.hasBalance = true;
-    // "paid tenants" is not a filter this grid has. Leaving `settled` unused
-    // keeps the word in the residue, so the request reaches the model rather
-    // than silently returning every tenant.
-    return;
-  }
 
   if (late) state.raw.overdue = true;
   else if (dueToday) state.raw.dueToday = true;
@@ -298,7 +336,7 @@ function takeDatePhrase(state: ParseState): void {
     /\b(?:this|last|next) month\b/i,
     /\bthis year\b/i,
     /\b(?:next|within|in) (?:the )?\d{1,3} days?\b/i,
-    /\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\b/i,
+    MONTH_NAME_PATTERN,
     /\b20\d{2}\b/,
     /\b(?:due|dated)\b/i,
   ];

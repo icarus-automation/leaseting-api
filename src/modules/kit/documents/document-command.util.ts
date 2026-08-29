@@ -1,4 +1,4 @@
-import type { KitDocumentFormat } from '@prisma/client';
+import { KitDocumentFormat } from '@prisma/client';
 
 /** The trigger, at the start of a turn. Case-insensitive, optional colon. */
 const COMMAND_PATTERN = /^\/document\b:?\s*/i;
@@ -45,7 +45,7 @@ export function detectExplicitFormat(instruction: string): KitDocumentFormat | n
   const wantsPdf = PDF_PATTERN.test(instruction);
   const wantsXlsx = XLSX_PATTERN.test(instruction);
   if (wantsPdf === wantsXlsx) return null;
-  return wantsPdf ? 'PDF' : 'XLSX';
+  return wantsPdf ? KitDocumentFormat.PDF : KitDocumentFormat.XLSX;
 }
 
 /**

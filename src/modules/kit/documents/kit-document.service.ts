@@ -12,20 +12,27 @@ import { AiService } from '../../../core/ai/ai.service';
 import { ChatMessage } from '../../../core/ai/ai.types';
 import { PrismaService } from '../../../core/database/prisma.service';
 import { runInTenantTransaction, withTenantContext } from '../../../core/database/tenant-context';
+import type { DocumentShape } from '../data/data-plan';
 import { KitDataService } from '../data/kit-data.service';
 import { XLSX_ROW_LIMIT } from '../data/row-limits.const';
 import type { DatasetResult } from '../data/dataset.types';
 import { toFileStem } from './document-command.util';
+import { DOCUMENT_FORMATS, rowLimitFor } from './document-format.const';
 import {
   DOCUMENT_SYSTEM_PROMPT,
   datasetDirective,
   emptyDatasetDirective,
   formatDirective,
 } from './document-prompt.const';
-import { documentSpecSchema, normalizeSpec } from './document-spec';
-import { DOCUMENT_TTL_MS, KitDocumentStore, MAX_DOCUMENT_BYTES } from './kit-document-store.service';
+import { DocumentSpec, documentSpecSchema, normalizeSpec } from './document-spec';
+import {
+  DOCUMENT_TTL_MS,
+  KitDocumentStoreService,
+  MAX_DOCUMENT_BYTES,
+} from './kit-document-store.service';
 import { renderPdf } from './pdf-renderer.util';
-import { capRows, resolveDocument, resolveFormat, rowLimitFor } from './resolve-document';
+import { type RenderTable } from './render-table';
+import { capRows, resolveDocument, resolveFormat } from './resolve-document';
 import { renderXlsx } from './xlsx-renderer.util';
 
 /**
@@ -46,6 +53,9 @@ const FAILED_REPLY = 'I could not finish that document.';
 /** A document is one long call where quality is the point; budget accordingly. */
 const DOCUMENT_MAX_TOKENS = 8_000;
 const DOCUMENT_TIMEOUT_MS = 120_000;
+
+/** How long a provisional title may run before it is cut short. */
+const PROVISIONAL_TITLE_MAX = 60;
 
 /**
  * Refused before a completion is spent. `/document` is the more expensive
@@ -84,16 +94,6 @@ function noMatch(search: string): string {
     'screen and ask again.'
   );
 }
-
-const FILE_EXTENSION: Record<KitDocumentFormat, string> = {
-  [KitDocumentFormat.PDF]: 'pdf',
-  [KitDocumentFormat.XLSX]: 'xlsx',
-};
-
-const CONTENT_TYPE: Record<KitDocumentFormat, string> = {
-  [KitDocumentFormat.PDF]: 'application/pdf',
-  [KitDocumentFormat.XLSX]: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-};
 
 export interface KitDocumentResponse {
   id: string;
@@ -141,6 +141,19 @@ export const DOCUMENT_SELECT = {
   expiresAt: true,
 } as const;
 
+/** What a lookup left behind: the rows, if any, and the kind of file to build. */
+interface RetrievedRecords {
+  result: DatasetResult | null;
+  shape: DocumentShape | null;
+}
+
+/** The document as it exists once the model has answered and the rows are in. */
+interface ComposedDocument {
+  spec: DocumentSpec;
+  data: RenderTable | null;
+  format: KitDocumentFormat;
+}
+
 /**
  * Builds the files behind `/document`.
  *
@@ -155,7 +168,7 @@ export class KitDocumentService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly ai: AiService,
-    private readonly store: KitDocumentStore,
+    private readonly store: KitDocumentStoreService,
     private readonly data: KitDataService,
   ) {}
 
@@ -164,7 +177,7 @@ export class KitDocumentService {
    * off. `tx` is required rather than optional so a document can never exist
    * without the turn that explains it.
    */
-  createPending(
+  createPendingDocument(
     tx: Prisma.TransactionClient,
     input: { organizationId: string; messageId: string; instruction: string },
   ): Promise<KitDocumentResponse> {
@@ -188,7 +201,7 @@ export class KitDocumentService {
    * revision cost this feature exists to remove. Ownership is checked the same
    * way a download is: organization by RLS, then the transcript's own user.
    */
-  async findSource(
+  async getDocumentSource(
     id: string,
     organizationId: string,
     userId: string,
@@ -211,7 +224,7 @@ export class KitDocumentService {
    * Runs the generation to completion. Never throws — it owns the failure by
    * writing it to the row, because there is no caller left to catch it.
    */
-  async generate(input: GenerateDocumentInput): Promise<void> {
+  async generateDocument(input: GenerateDocumentInput): Promise<void> {
     try {
       await this.runGeneration(input);
     } catch (error) {
@@ -221,34 +234,39 @@ export class KitDocumentService {
     }
   }
 
+  /** Read the records, write the document, render it, publish it. */
   private async runGeneration(input: GenerateDocumentInput): Promise<void> {
+    const composed = await this.composeDocument(input);
+    const { bytes, fileName } = await this.renderDocument(composed, input);
+
+    const expiresAt = this.store.storeDocument(input.documentId, {
+      bytes,
+      fileName,
+      contentType: DOCUMENT_FORMATS[composed.format].contentType,
+      userId: input.userId,
+    });
+
+    await this.publish(input, composed, fileName, expiresAt);
+  }
+
+  /**
+   * The records, the format and the model's spec — everything decided before a
+   * single byte is drawn.
+   */
+  private async composeDocument(input: GenerateDocumentInput): Promise<ComposedDocument> {
     // Read first: what came back decides whether this document gets built at
     // all, the prompt the model sees, and — when the user did not name one —
     // the format the file ends up in.
-    const outcome = await this.data.read({
-      organizationId: input.organizationId,
-      instruction: input.instruction,
-      history: input.history,
-      // The larger of the two caps — the format is not settled yet, and
-      // trimming later is free where a second query would not be.
-      limit: XLSX_ROW_LIMIT,
-    });
-
-    // All three stop before the expensive call rather than after it.
-    if (outcome.kind === 'off_topic') throw new BadRequestException(OFF_TOPIC_DOCUMENT);
-    if (outcome.kind === 'unavailable') throw new ServiceUnavailableException(RECORDS_UNAVAILABLE);
-    if (outcome.kind === 'no_match') throw new BadRequestException(noMatch(outcome.search));
-
-    const retrieved = outcome.kind === 'records' ? outcome.result : null;
+    const retrieved = await this.readRecords(input);
 
     // Settled before the document is written, not after. The model is then
     // told which medium it is writing for, so the content suits the container
     // it lands in — and the same request stops coming back as a spreadsheet
     // one time and a PDF the next.
-    const format = resolveFormat(input.explicitFormat, outcome.shape, retrieved?.rows.length ?? 0);
+    const format = resolveFormat(input.explicitFormat, retrieved.shape, retrieved.result?.rows.length ?? 0);
     // Capped first too, so the row count the prompt quotes is the count that
     // actually reaches the file.
-    const capped = retrieved ? capRows(retrieved, rowLimitFor(format)) : null;
+    const capped = retrieved.result ? capRows(retrieved.result, rowLimitFor(format)) : null;
 
     const spec = normalizeSpec(
       await this.ai.object({
@@ -264,39 +282,77 @@ export class KitDocumentService {
     );
 
     const resolved = resolveDocument(spec, capped, format);
+    return { spec: resolved.spec, data: resolved.data, format };
+  }
 
-    const organizationName = await this.organizationName(input.organizationId);
-    const generatedAt = new Date();
+  /**
+   * The rows this request needs, or a refusal.
+   *
+   * All three failures stop before the expensive call rather than after it —
+   * a completion spent on a document that cannot be built is a completion
+   * spent twice, since the user asks again.
+   */
+  private async readRecords(input: GenerateDocumentInput): Promise<RetrievedRecords> {
+    const outcome = await this.data.read({
+      organizationId: input.organizationId,
+      instruction: input.instruction,
+      history: input.history,
+      // The larger of the two caps — the format is not settled yet, and
+      // trimming later is free where a second query would not be.
+      limit: XLSX_ROW_LIMIT,
+    });
+
+    if (outcome.kind === 'off_topic') throw new BadRequestException(OFF_TOPIC_DOCUMENT);
+    if (outcome.kind === 'unavailable') throw new ServiceUnavailableException(RECORDS_UNAVAILABLE);
+    if (outcome.kind === 'no_match') throw new BadRequestException(noMatch(outcome.search));
+
+    return { result: outcome.kind === 'records' ? outcome.result : null, shape: outcome.shape };
+  }
+
+  /** The bytes, and the name they download under. */
+  private async renderDocument(
+    composed: ComposedDocument,
+    input: GenerateDocumentInput,
+  ): Promise<{ bytes: Buffer; fileName: string }> {
     const renderInput = {
-      spec: resolved.spec,
-      data: resolved.data,
-      organizationName,
+      spec: composed.spec,
+      data: composed.data,
+      organizationName: await this.organizationName(input.organizationId),
       preparedBy: input.preparedBy,
-      generatedAt,
+      generatedAt: new Date(),
     };
 
     const bytes =
-      format === KitDocumentFormat.PDF ? await renderPdf(renderInput) : await renderXlsx(renderInput);
+      composed.format === KitDocumentFormat.PDF
+        ? await renderPdf(renderInput)
+        : await renderXlsx(renderInput);
 
     if (bytes.byteLength > MAX_DOCUMENT_BYTES) {
       throw new Error(`Rendered document is ${bytes.byteLength} bytes, over the cap`);
     }
 
-    const fileName = `${toFileStem(spec.fileName || spec.title)}.${FILE_EXTENSION[format]}`;
-    const expiresAt = this.store.put(input.documentId, {
-      bytes,
-      fileName,
-      contentType: CONTENT_TYPE[format],
-      userId: input.userId,
-    });
+    const stem = toFileStem(composed.spec.fileName || composed.spec.title);
+    return { bytes, fileName: `${stem}.${DOCUMENT_FORMATS[composed.format].extension}` };
+  }
 
+  /**
+   * The row and the turn above it, moved together. One transaction because a
+   * READY document under a bubble still saying "working on it" is a card the
+   * user cannot act on.
+   */
+  private async publish(
+    input: GenerateDocumentInput,
+    composed: ComposedDocument,
+    fileName: string,
+    expiresAt: Date,
+  ): Promise<void> {
     await runInTenantTransaction(this.prisma, input.organizationId, async (tx) => {
       await tx.kitDocument.update({
         where: { id: input.documentId },
         data: {
           status: KitDocumentStatus.READY,
-          format,
-          title: spec.title,
+          format: composed.format,
+          title: composed.spec.title,
           fileName,
           expiresAt,
           error: null,
@@ -304,7 +360,7 @@ export class KitDocumentService {
       });
       await tx.kitMessage.update({
         where: { id: input.messageId },
-        data: { content: spec.reply },
+        data: { content: composed.spec.reply },
       });
     });
   }
@@ -315,14 +371,17 @@ export class KitDocumentService {
     organizationId: string,
     userId: string,
   ): Promise<KitDocumentTurn> {
-    const document = await this.findOwned(id, organizationId, userId);
+    const document = await this.findOwnedDocument(id, organizationId, userId);
     if (!document) throw new NotFoundException('Document not found');
+
     const settled = await this.settleIfStalled(document, organizationId);
+    // settleIfStalled() rewrote the turn as well when it changed the status, so
+    // the placeholder this query loaded a moment earlier is already stale.
+    const wasSettled = settled.status !== document.status;
+
     return {
       messageId: document.messageId,
-      // A settled row rewrote the turn too, so read the reply from there
-      // rather than the placeholder this query loaded a moment earlier.
-      content: settled.status === document.status ? document.message.content : FAILED_REPLY,
+      content: wasSettled ? FAILED_REPLY : document.message.content,
       document: settled,
     };
   }
@@ -333,10 +392,10 @@ export class KitDocumentService {
     organizationId: string,
     userId: string,
   ): Promise<{ bytes: Buffer; fileName: string; contentType: string }> {
-    const document = await this.findOwned(id, organizationId, userId);
+    const document = await this.findOwnedDocument(id, organizationId, userId);
     if (!document) throw new NotFoundException('Document not found');
 
-    const stored = this.store.take(id, userId);
+    const stored = this.store.readDocument(id, userId);
     if (!stored) {
       throw new NotFoundException('That file has expired. Ask Kit to build it again.');
     }
@@ -348,7 +407,7 @@ export class KitDocumentService {
    * only by the person whose transcript it sits in — matching how the rest of
    * Kit's chat treats a conversation as private within the organization.
    */
-  private async findOwned(id: string, organizationId: string, userId: string) {
+  private async findOwnedDocument(id: string, organizationId: string, userId: string) {
     // kit_documents is FORCE-RLS: read it through the tenant client or the
     // policy matches zero rows and every download 404s in production, where
     // the app connects as a non-superuser role.
@@ -415,8 +474,9 @@ export class KitDocumentService {
     }
   }
 
+  /** Read through the tenant client, like every other read in this service. */
   private async organizationName(organizationId: string): Promise<string> {
-    const organization = await this.prisma.organization.findUnique({
+    const organization = await withTenantContext(this.prisma, organizationId).organization.findUnique({
       where: { id: organizationId },
       select: { name: true },
     });
@@ -461,7 +521,9 @@ function toResponse(document: KitDocumentResponse): KitDocumentResponse {
 function provisionalTitle(instruction: string): string {
   const flat = instruction.trim().replace(/\s+/g, ' ');
   if (!flat) return 'Document';
-  return flat.length <= 60 ? flat : `${flat.slice(0, 59).trimEnd()}…`;
+  if (flat.length <= PROVISIONAL_TITLE_MAX) return flat;
+  // One character short of the cap, so the ellipsis fits inside it.
+  return `${flat.slice(0, PROVISIONAL_TITLE_MAX - 1).trimEnd()}…`;
 }
 
 /**

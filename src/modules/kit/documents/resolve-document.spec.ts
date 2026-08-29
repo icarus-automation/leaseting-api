@@ -2,8 +2,9 @@ import { KitDocumentFormat } from '@prisma/client';
 
 import { fixtureResult, fixtureRow } from '../data/dataset-fixture';
 import { PDF_ROW_LIMIT, XLSX_ROW_LIMIT } from '../data/row-limits.const';
+import { rowLimitFor } from './document-format.const';
 import type { DocumentBlock, DocumentSpec } from './document-spec';
-import { capRows, resolveDocument, resolveFormat, rowLimitFor } from './resolve-document';
+import { capRows, resolveDocument, resolveFormat } from './resolve-document';
 
 const spec = (blocks: DocumentBlock[]): DocumentSpec => ({
   title: 'Unpaid Tenants',

@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { MONTH_ABBREVIATIONS } from './month-names.const';
+
 /**
  * The grids that accept a natural-language filter.
  *
@@ -12,7 +14,42 @@ export type GridId = (typeof GRID_IDS)[number];
 
 /** A value as it lands on the query string. */
 export type FilterValue = string | number | boolean;
-export type GridFilters = Record<string, FilterValue>;
+
+/**
+ * Every query param any grid may emit.
+ *
+ * Listed rather than left as `string` because the whole feature turns on the
+ * prompt, the grammar and the grid's own DTO agreeing on one set of names. A
+ * free-form key type lets a grid emit `dueBefore` where the DTO reads `dueTo`,
+ * and nothing fails — the param is simply ignored and the table comes back
+ * wider than the sentence asked for, with a chip claiming otherwise.
+ */
+export type GridFilterKey =
+  | 'q'
+  | 'propertyId'
+  // Bills.
+  | 'type'
+  | 'status'
+  | 'overdue'
+  | 'dueToday'
+  | 'dueFrom'
+  | 'dueTo'
+  | 'amountMin'
+  | 'amountMax'
+  | 'hasReading'
+  // Leases.
+  | 'active'
+  | 'expiringInDays'
+  | 'endFrom'
+  | 'endTo'
+  // Tenants.
+  | 'billType'
+  | 'hasBalance'
+  | 'balanceMin'
+  | 'overdueOnly'
+  | 'scope';
+
+export type GridFilters = Partial<Record<GridFilterKey, FilterValue>>;
 
 /**
  * One applied filter, as the user sees it.
@@ -85,7 +122,7 @@ export interface GridConfig<P> {
   /**
    * Every field must be optional with a `.catch()`. The parser is a language
    * model filling in a form: it must always be able to leave the form blank,
-   * and `parse({})` below relies on that being valid.
+   * and {@link resolveParsed} relies on the empty form being valid.
    */
   schema: z.ZodType<P>;
   translate(parsed: P, references: GridReferences): GridTranslation;
@@ -106,10 +143,18 @@ export function defineGrid<P>(config: GridConfig<P>): GridGrammar {
  * Filters come from a completion, so they are a suggestion rather than an
  * input. A shape we cannot use falls back to an empty form — an unfiltered
  * grid is recoverable, a failed request is not.
+ *
+ * The empty form is parsed rather than assumed so a schema's own defaults still
+ * apply, and it is parsed *safely*: a grammar that grew a required field would
+ * otherwise throw from inside the path that exists to survive a bad parse, and
+ * the filter bar would answer a malformed completion with a 500.
  */
 function resolveParsed<P>(schema: z.ZodType<P>, raw: unknown): P {
   const parsed = schema.safeParse(raw ?? {});
-  return parsed.success ? parsed.data : schema.parse({});
+  if (parsed.success) return parsed.data;
+
+  const empty = schema.safeParse({});
+  return empty.success ? empty.data : ({} as P);
 }
 
 /**
@@ -152,10 +197,6 @@ export const dayCountFilter = z.coerce.number().int().min(0).max(365).optional()
  * differs between Node builds and ICU versions. A chip that says "Aug 1, 2026"
  * on one server and "1 Aug 2026" on another is a bug nobody can reproduce.
  */
-const MONTH_ABBREVIATIONS = [
-  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-];
 
 /** "₱1,000" — whole pesos, since a filter figure is a round number. */
 export function formatPeso(amount: number): string {

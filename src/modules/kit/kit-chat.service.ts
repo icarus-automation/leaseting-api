@@ -195,7 +195,7 @@ export class KitChatService {
     refinement: string,
   ): Promise<KitChatMessageResponse> {
     const organizationId = this.tenantPrisma.organizationId;
-    const source = await this.documents.findSource(documentId, organizationId, author.id);
+    const source = await this.documents.getDocumentSource(documentId, organizationId, author.id);
 
     const content = `/document ${source.instruction} ${REFINEMENT_JOIN} ${refinement.trim()}`;
     const command = parseDocumentCommand(content);
@@ -335,7 +335,7 @@ export class KitChatService {
       },
       select: { id: true, role: true, content: true, createdAt: true },
     });
-    const document = await this.documents.createPending(tx, {
+    const document = await this.documents.createPendingDocument(tx, {
       organizationId,
       messageId: message.id,
       instruction: command.instruction,
@@ -360,7 +360,7 @@ export class KitChatService {
     const documentId = assistant.document?.id;
     if (!documentId) return;
 
-    void this.documents.generate({
+    void this.documents.generateDocument({
       documentId,
       organizationId,
       userId: author.id,

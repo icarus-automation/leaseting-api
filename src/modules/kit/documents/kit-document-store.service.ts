@@ -34,14 +34,14 @@ interface StoredDocument {
  * scaling, and this is the class to replace when that day comes.
  */
 @Injectable()
-export class KitDocumentStore {
-  private readonly logger = new Logger(KitDocumentStore.name);
+export class KitDocumentStoreService {
+  private readonly logger = new Logger(KitDocumentStoreService.name);
   // Insertion-ordered, which is what makes the oldest entry cheap to find.
   private readonly documents = new Map<string, StoredDocument>();
   private totalBytes = 0;
 
-  put(id: string, document: Omit<StoredDocument, 'expiresAt'>): Date {
-    this.remove(id);
+  storeDocument(id: string, document: Omit<StoredDocument, 'expiresAt'>): Date {
+    this.removeDocument(id);
 
     const expiresAt = Date.now() + DOCUMENT_TTL_MS;
     this.documents.set(id, { ...document, expiresAt });
@@ -52,21 +52,24 @@ export class KitDocumentStore {
   }
 
   /**
+   * The stored file, left in place — a download can be retried, and the sweep
+   * below is what eventually drops it.
+   *
    * Null for missing, lapsed, or someone else's file — all three are the same
    * answer to the caller, so a probe cannot tell them apart.
    */
-  take(id: string, userId: string): StoredDocument | null {
+  readDocument(id: string, userId: string): StoredDocument | null {
     const document = this.documents.get(id);
     if (!document) return null;
     if (document.userId !== userId) return null;
     if (document.expiresAt <= Date.now()) {
-      this.remove(id);
+      this.removeDocument(id);
       return null;
     }
     return document;
   }
 
-  remove(id: string): void {
+  removeDocument(id: string): void {
     const existing = this.documents.get(id);
     if (!existing) return;
     this.totalBytes -= existing.bytes.byteLength;
@@ -82,7 +85,7 @@ export class KitDocumentStore {
   sweep(): void {
     const now = Date.now();
     for (const [id, document] of this.documents) {
-      if (document.expiresAt <= now) this.remove(id);
+      if (document.expiresAt <= now) this.removeDocument(id);
     }
   }
 
@@ -96,7 +99,7 @@ export class KitDocumentStore {
       const oldest = this.documents.keys().next();
       if (oldest.done) return;
       this.logger.warn(`Document store at capacity — evicting ${oldest.value} early`);
-      this.remove(oldest.value);
+      this.removeDocument(oldest.value);
     }
   }
 }

@@ -13,20 +13,20 @@ import type {
 import { COMPANY_ADDRESS, COMPANY_CONTACT } from '../../../common/constants/letterhead.const';
 import type { DocumentBlock, DocumentSpec } from './document-spec';
 import { type RenderTable, fromTableBlock } from './render-table';
-
-/**
- * Theme colours, resolved from the oklch tokens in the frontend's
- * `src/styles.css`. Hard-coded here on purpose: a PDF has no cascade to read
- * them from, and a generated document that drifts from the app's blue looks
- * like it came from somewhere else. Update alongside `--primary` if that moves.
- */
-const INK = '#07090C';
-const MUTED = '#6E7279';
-const PRIMARY = '#2C5DBD';
-const BORDER = '#D5D7DB';
-const TINT = '#EFF5FF';
+import {
+  BORDER,
+  HEADER_RULE,
+  INK,
+  MUTED,
+  PRIMARY,
+  TINT,
+  ZEBRA,
+  formatStamp,
+} from './render-theme.const';
 
 const PAGE_MARGIN = 48;
+/** Room for the footer rule and its one line of text. */
+const FOOTER_MARGIN = 54;
 /** A4 width (595.28pt) less both margins — canvas nodes need a real number. */
 const CONTENT_WIDTH = 595.28 - PAGE_MARGIN * 2;
 /** Columns of figures read better at a fixed width than fighting over `*`. */
@@ -44,6 +44,10 @@ const V_LINE_WIDTH = 0.4;
 const MIN_TEXT_COLUMN_WIDTH = 44;
 /** Past this a column is long prose; more width buys nothing but empty page. */
 const MAX_TEXT_WEIGHT = 45;
+/** The gutter between signature columns, and what the rules under them lose. */
+const SIGNATURE_GUTTER = 24;
+/** The heading level that reads as a minor sub-head, set in small caps. */
+const SUBHEAD_LEVEL = 3;
 
 const FONT_DIR = resolve(dirname(require.resolve('pdfmake/fonts/Roboto.js')), 'Roboto') + sep;
 
@@ -78,18 +82,17 @@ const STYLES: Record<string, Style> = {
 /** Hairline grid in the border tone, with the header row underlined properly. */
 const TABLE_LAYOUT: ContentTable['layout'] = {
   hLineWidth: (index, node) => (index === 0 || index === node.table.body.length ? 0.7 : 0.4),
-  vLineWidth: () => 0.4,
-  hLineColor: (index, node) =>
-    index === 1 && node.table.headerRows ? '#A1A5AB' : BORDER,
+  vLineWidth: () => V_LINE_WIDTH,
+  hLineColor: (index, node) => (index === 1 && node.table.headerRows ? HEADER_RULE : BORDER),
   vLineColor: () => BORDER,
   paddingTop: () => 5,
   paddingBottom: () => 5,
-  paddingLeft: () => 7,
-  paddingRight: () => 7,
+  paddingLeft: () => CELL_PADDING_X / 2,
+  paddingRight: () => CELL_PADDING_X / 2,
   fillColor: (rowIndex, node) => {
     if (rowIndex < (node.table.headerRows ?? 0)) return TINT;
     // Zebra only past the header, so the first data row never reads as one.
-    return rowIndex % 2 === 0 ? '#FAFBFC' : null;
+    return rowIndex % 2 === 0 ? ZEBRA : null;
   },
 };
 
@@ -111,42 +114,50 @@ export async function renderPdf(input: PdfRenderInput): Promise<Buffer> {
 
 function buildDefinition(input: PdfRenderInput): TDocumentDefinitions {
   const { spec, organizationName, preparedBy, generatedAt } = input;
-  const stamp = formatStamp(generatedAt);
 
   return {
     pageSize: 'A4',
-    pageMargins: [PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, 54],
+    pageMargins: [PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, FOOTER_MARGIN],
     defaultStyle: { font: 'Roboto', fontSize: 10, color: INK },
     styles: STYLES,
     info: { title: spec.title, author: organizationName, creator: 'Leaseting — Kit' },
-    // Page 1 carries the letterhead in the body, so it only needs the running
-    // head from page 2 on.
-    header: (currentPage) =>
-      currentPage === 1
-        ? undefined
-        : {
-            margin: [PAGE_MARGIN, 22, PAGE_MARGIN, 0],
-            columns: [
-              { text: spec.title, style: 'runningHead' },
-              { text: organizationName, style: 'runningHead', alignment: 'right' },
-            ],
-          },
-    footer: (currentPage, pageCount) => ({
-      margin: [PAGE_MARGIN, 14, PAGE_MARGIN, 0],
-      columns: [
-        { text: `Prepared by ${preparedBy} · ${stamp}`, style: 'runningHead' },
-        {
-          text: `Page ${currentPage} of ${pageCount}`,
-          style: 'runningHead',
-          alignment: 'right',
-        },
-      ],
-    }),
+    header: (currentPage) => runningHead(currentPage, spec.title, organizationName),
+    footer: (currentPage, pageCount) =>
+      pageFooter(currentPage, pageCount, preparedBy, formatStamp(generatedAt)),
     content: [
       ...letterhead(organizationName),
-      { text: spec.title, style: 'title', margin: [0, 0, 0, spec.subtitle ? 3 : 12] },
-      ...(spec.subtitle ? [{ text: spec.subtitle, style: 'subtitle', margin: [0, 0, 0, 12] } as Content] : []),
+      ...titleBlock(spec),
       ...spec.blocks.map((block) => renderBlock(block, input.data)),
+    ],
+  };
+}
+
+/**
+ * Page 1 carries the letterhead in the body, so it only needs the running head
+ * from page 2 on.
+ */
+function runningHead(currentPage: number, title: string, organizationName: string): Content | undefined {
+  if (currentPage === 1) return undefined;
+  return {
+    margin: [PAGE_MARGIN, 22, PAGE_MARGIN, 0],
+    columns: [
+      { text: title, style: 'runningHead' },
+      { text: organizationName, style: 'runningHead', alignment: 'right' },
+    ],
+  };
+}
+
+function pageFooter(
+  currentPage: number,
+  pageCount: number,
+  preparedBy: string,
+  stamp: string,
+): Content {
+  return {
+    margin: [PAGE_MARGIN, 14, PAGE_MARGIN, 0],
+    columns: [
+      { text: `Prepared by ${preparedBy} · ${stamp}`, style: 'runningHead' },
+      { text: `Page ${currentPage} of ${pageCount}`, style: 'runningHead', alignment: 'right' },
     ],
   };
 }
@@ -160,90 +171,132 @@ function letterhead(organizationName: string): Content[] {
   ];
 }
 
+function titleBlock(spec: DocumentSpec): Content[] {
+  const title: Content = {
+    text: spec.title,
+    style: 'title',
+    margin: [0, 0, 0, spec.subtitle ? 3 : 12],
+  };
+  if (!spec.subtitle) return [title];
+  return [title, { text: spec.subtitle, style: 'subtitle', margin: [0, 0, 0, 12] }];
+}
+
+/**
+ * One block, drawn.
+ *
+ * A lookup keyed by block type rather than a switch, and typed as a total
+ * `Record` over the union: a block type added to the spec is then a compile
+ * error here and in the spreadsheet renderer, instead of a block that silently
+ * renders as nothing in one of the two files.
+ */
+const BLOCK_RENDERERS: {
+  [Type in DocumentBlock['type']]: (
+    block: Extract<DocumentBlock, { type: Type }>,
+    data: RenderTable | null,
+  ) => Content;
+} = {
+  heading: (block) => ({
+    text: block.level === SUBHEAD_LEVEL ? block.text.toUpperCase() : block.text,
+    style: `h${block.level}`,
+    margin: [0, block.level === 1 ? 14 : 10, 0, 5],
+  }),
+
+  paragraph: (block) => ({ text: block.text, style: 'body', margin: [0, 0, 0, 8] }),
+
+  // Copied, not passed through: pdfmake rewrites the array it is handed,
+  // replacing each string with its own inline object. Handing it the spec's own
+  // array leaves the caller holding a mutated document — invisible while only
+  // one renderer runs per request, and a corrupted spec the moment that changes.
+  bullets: (block) => ({ ul: [...block.items], style: 'body', margin: [0, 0, 0, 8] }),
+
+  numbered: (block) => ({ ol: [...block.items], style: 'body', margin: [0, 0, 0, 8] }),
+
+  fields: (block) => ({
+    margin: [0, 0, 0, 10],
+    table: {
+      widths: ['auto', '*'],
+      body: block.items.map((item) => [
+        { text: item.label, style: 'fieldLabel' },
+        { text: item.value, style: 'fieldValue' },
+      ]),
+    },
+    layout: {
+      defaultBorder: false,
+      paddingTop: () => 2,
+      paddingBottom: () => 2,
+      paddingLeft: () => 0,
+      paddingRight: () => 12,
+    },
+  }),
+
+  table: (block) => renderTable(fromTableBlock(block)),
+
+  // Null when retrieval came back empty-handed. The service drops the block in
+  // that case, so this is only a belt against a spec that reached the renderer
+  // unresolved.
+  dataset: (_block, data) => (data ? renderTable(data) : { text: '' }),
+
+  note: (block) => ({
+    margin: [0, 2, 0, 10],
+    table: { widths: ['*'], body: [[{ text: block.text, style: 'note', margin: [4, 2, 2, 2] }]] },
+    // Accent bar down the left edge only — the box reads as an aside without a
+    // full border boxing it in.
+    layout: {
+      hLineWidth: () => 0,
+      vLineWidth: (index) => (index === 0 ? 2.5 : 0),
+      vLineColor: () => PRIMARY,
+      paddingTop: () => 6,
+      paddingBottom: () => 6,
+      paddingLeft: () => 8,
+      paddingRight: () => 8,
+      fillColor: () => TINT,
+    },
+  }),
+
+  signature: (block) => ({
+    margin: [0, 22, 0, 0],
+    columnGap: SIGNATURE_GUTTER,
+    columns: block.items.map((item) => ({
+      width: '*',
+      stack: [
+        { text: item.name ?? ' ', style: 'fieldValue', margin: [0, 0, 0, 3] },
+        rule(MUTED, 0.6, signatureRuleWidth(block.items.length)),
+        { text: item.label, style: 'fieldLabel', margin: [0, 3, 0, 0] },
+      ],
+    })),
+  }),
+
+  divider: () => ({ margin: [0, 8, 0, 12], stack: [rule(BORDER, 0.6)] }),
+};
+
 function renderBlock(block: DocumentBlock, data: RenderTable | null): Content {
-  switch (block.type) {
-    case 'heading':
-      return {
-        text: block.level === 3 ? block.text.toUpperCase() : block.text,
-        style: `h${block.level}`,
-        margin: [0, block.level === 1 ? 14 : 10, 0, 5],
-      };
+  // The map is keyed by the same union the block came from, so the handler and
+  // the block it is given always describe the same block type.
+  const render: (block: never, data: RenderTable | null) => Content = BLOCK_RENDERERS[block.type];
+  return render(block as never, data);
+}
 
-    case 'paragraph':
-      return { text: block.text, style: 'body', margin: [0, 0, 0, 8] };
-
-    case 'bullets':
-      return { ul: block.items, style: 'body', margin: [0, 0, 0, 8] };
-
-    case 'numbered':
-      return { ol: block.items, style: 'body', margin: [0, 0, 0, 8] };
-
-    case 'fields':
-      return {
-        margin: [0, 0, 0, 10],
-        table: {
-          widths: ['auto', '*'],
-          body: block.items.map((item) => [
-            { text: item.label, style: 'fieldLabel' },
-            { text: item.value, style: 'fieldValue' },
-          ]),
-        },
-        layout: {
-          defaultBorder: false,
-          paddingTop: () => 2,
-          paddingBottom: () => 2,
-          paddingLeft: () => 0,
-          paddingRight: () => 12,
-        },
-      };
-
-    case 'table':
-      return renderTable(fromTableBlock(block));
-
-    case 'dataset':
-      // Null when retrieval came back empty-handed. The service drops the
-      // block in that case, so this is only a belt against a spec that
-      // reached the renderer unresolved.
-      return data ? renderTable(data) : { text: '' };
-
-    case 'note':
-      return {
-        margin: [0, 2, 0, 10],
-        table: { widths: ['*'], body: [[{ text: block.text, style: 'note', margin: [4, 2, 2, 2] }]] },
-        // Accent bar down the left edge only — the box reads as an aside
-        // without a full border boxing it in.
-        layout: {
-          hLineWidth: () => 0,
-          vLineWidth: (index) => (index === 0 ? 2.5 : 0),
-          vLineColor: () => PRIMARY,
-          paddingTop: () => 6,
-          paddingBottom: () => 6,
-          paddingLeft: () => 8,
-          paddingRight: () => 8,
-          fillColor: () => TINT,
-        },
-      };
-
-    case 'signature':
-      return {
-        margin: [0, 22, 0, 0],
-        columnGap: 24,
-        columns: block.items.map((item) => ({
-          width: '*',
-          stack: [
-            { text: item.name ?? ' ', style: 'fieldValue', margin: [0, 0, 0, 3] },
-            rule(MUTED, 0.6, (CONTENT_WIDTH - 24 * (block.items.length - 1)) / block.items.length),
-            { text: item.label, style: 'fieldLabel', margin: [0, 3, 0, 0] },
-          ],
-        })),
-      };
-
-    case 'divider':
-      return { margin: [0, 8, 0, 12], stack: [rule(BORDER, 0.6)] };
-  }
+/** Each signature column loses its share of the gutters between them. */
+function signatureRuleWidth(columns: number): number {
+  return (CONTENT_WIDTH - SIGNATURE_GUTTER * (columns - 1)) / columns;
 }
 
 function renderTable(table: RenderTable): Content {
+  const grid = tableGrid(table);
+
+  // Directly under the rows it describes, not in a page footer: a reader who
+  // acts on the table has already passed this line by the time it matters.
+  const stack: Content[] = [
+    ...(table.caption ? [{ text: table.caption, style: 'h3', margin: [0, 6, 0, 5] } as Content] : []),
+    grid,
+    ...(table.scope ? [{ text: table.scope, style: 'scope', margin: [0, 0, 0, 10] } as Content] : []),
+  ];
+
+  return stack.length === 1 ? grid : { stack };
+}
+
+/** The ruled grid itself, without the caption or provenance line around it. */
+function tableGrid(table: RenderTable): Content {
   const numeric = numericColumns(table);
   const lastRowIndex = table.rows.length - 1;
 
@@ -262,7 +315,7 @@ function renderTable(table: RenderTable): Content {
     })),
   );
 
-  const grid: Content = {
+  return {
     margin: [0, 0, 0, table.scope ? 4 : 10],
     table: {
       headerRows: 1,
@@ -274,16 +327,6 @@ function renderTable(table: RenderTable): Content {
     },
     layout: TABLE_LAYOUT,
   };
-
-  // Directly under the rows it describes, not in a page footer: a reader who
-  // acts on the table has already passed this line by the time it matters.
-  const stack: Content[] = [
-    ...(table.caption ? [{ text: table.caption, style: 'h3', margin: [0, 6, 0, 5] } as Content] : []),
-    grid,
-    ...(table.scope ? [{ text: table.scope, style: 'scope', margin: [0, 0, 0, 10] } as Content] : []),
-  ];
-
-  return stack.length === 1 ? grid : { stack };
 }
 
 /** Alignment is decided per column upstream; this reads it back for the header. */
@@ -351,13 +394,4 @@ function longestCell(table: RenderTable, index: number): number {
 
 function rule(color: string, lineWidth: number, width = CONTENT_WIDTH): Content {
   return { canvas: [{ type: 'line', x1: 0, y1: 0, x2: width, y2: 0, lineWidth, lineColor: color }] };
-}
-
-/** Manila time — the only clock the people reading this are on. */
-function formatStamp(date: Date): string {
-  return new Intl.DateTimeFormat('en-PH', {
-    timeZone: 'Asia/Manila',
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(date);
 }

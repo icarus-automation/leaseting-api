@@ -1,4 +1,5 @@
-import type { GridReferences } from './grid-query.types';
+import type { GridReferences, GridTranslation } from './grid-query.types';
+import { applyFilter } from './grid-translation.util';
 
 export interface PropertyMatch {
   id: string;
@@ -52,22 +53,23 @@ export function resolveProperty(
  * because the "could not resolve" path has to read identically wherever it
  * happens — a manager should not learn two different failure messages for the
  * same mistake.
+ *
+ * Takes the whole translation rather than its three parts: filters, chips and
+ * unresolved always travel together, and passing them separately let a caller
+ * hand over two of the three.
  */
 export function applyProperty(
+  translation: GridTranslation,
   phrase: string | undefined,
   references: GridReferences,
-  filters: Record<string, string | number | boolean>,
-  chips: { key: string; label: string; value: string }[],
-  unresolved: string[],
 ): void {
   if (!phrase) return;
 
   const match = resolveProperty(phrase, references);
   if (!match) {
-    unresolved.push(`no property matching "${phrase}"`);
+    translation.unresolved.push(`no property matching "${phrase}"`);
     return;
   }
 
-  filters.propertyId = match.id;
-  chips.push({ key: 'propertyId', label: 'Property', value: match.name });
+  applyFilter(translation, 'propertyId', match.id, 'Property', match.name);
 }

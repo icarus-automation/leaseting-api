@@ -1,16 +1,14 @@
 import { z } from 'zod';
 
 import {
-  FilterChip,
-  GridFilters,
-  defineGrid,
   GridTranslation,
   dateFilter,
   dayCountFilter,
+  defineGrid,
   flagFilter,
-  formatDate,
   textFilter,
 } from '../grid-query.types';
+import { applyDateWindow, applyFilter, createTranslation } from '../grid-translation.util';
 import { applyProperty } from '../property-match.util';
 
 const schema = z.object({
@@ -22,7 +20,18 @@ const schema = z.object({
   endTo: dateFilter,
 });
 
-type Parsed = z.infer<typeof schema>;
+/** How an end-date window reads on this grid, as against a bill's due date. */
+const END_WINDOW_LABELS = {
+  fromKey: 'endFrom',
+  toKey: 'endTo',
+  range: 'Ends',
+  from: 'Ends from',
+  to: 'Ends up to',
+} as const;
+
+/** Past this many days a horizon reads better in months than in days. */
+const MONTHS_READ_BETTER_FROM_DAYS = 60;
+const DAYS_PER_MONTH = 30;
 
 export const leasesGrid = defineGrid({
   id: 'leases',
@@ -45,66 +54,36 @@ export const leasesGrid = defineGrid({
   ].join('\n'),
 
   translate(parsed, references): GridTranslation {
-    const filters: GridFilters = {};
-    const chips: FilterChip[] = [];
-    const unresolved: string[] = [];
+    const translation = createTranslation();
 
-    if (parsed.tenant) {
-      filters.q = parsed.tenant;
-      chips.push({ key: 'q', label: 'Tenant', value: parsed.tenant });
-    }
-
-    applyProperty(parsed.property, references, filters, chips, unresolved);
+    if (parsed.tenant) applyFilter(translation, 'q', parsed.tenant, 'Tenant');
+    applyProperty(translation, parsed.property, references);
 
     // An expiry horizon already excludes terminated leases and everything that
     // has ended, so pairing it with `active` would be two filters saying one
     // thing — and would let the user switch off half of it from a chip.
     if (parsed.expiringInDays !== undefined) {
-      filters.expiringInDays = parsed.expiringInDays;
-      chips.push({
-        key: 'expiringInDays',
-        label: 'Ending within',
-        value: expiryLabel(parsed.expiringInDays),
-      });
-    } else {
-      applyEndWindow(parsed, filters, chips);
-      if (parsed.active !== undefined) {
-        filters.active = parsed.active;
-        chips.push({
-          key: 'active',
-          label: 'Leases',
-          value: parsed.active ? 'In force now' : 'Past or ended',
-        });
-      }
+      const horizon = parsed.expiringInDays;
+      applyFilter(translation, 'expiringInDays', horizon, 'Ending within', expiryLabel(horizon));
+      return translation;
     }
 
-    return { filters, chips, unresolved };
+    applyDateWindow(translation, { from: parsed.endFrom, to: parsed.endTo }, END_WINDOW_LABELS);
+
+    if (parsed.active !== undefined) {
+      const label = parsed.active ? 'In force now' : 'Past or ended';
+      applyFilter(translation, 'active', parsed.active, 'Leases', label);
+    }
+
+    return translation;
   },
 });
 
 /** "60 days" reads worse than "2 months" once a horizon gets long. */
 function expiryLabel(days: number): string {
   if (days === 0) return 'Today';
-  if (days % 30 === 0 && days >= 60) return `${days / 30} months`;
+  if (days % DAYS_PER_MONTH === 0 && days >= MONTHS_READ_BETTER_FROM_DAYS) {
+    return `${days / DAYS_PER_MONTH} months`;
+  }
   return `${days} day${days === 1 ? '' : 's'}`;
-}
-
-function applyEndWindow(parsed: Parsed, filters: GridFilters, chips: FilterChip[]): void {
-  if (parsed.endFrom) filters.endFrom = parsed.endFrom;
-  if (parsed.endTo) filters.endTo = parsed.endTo;
-
-  if (parsed.endFrom && parsed.endTo) {
-    chips.push({
-      key: 'endFrom,endTo',
-      label: 'Ends',
-      value: `${formatDate(parsed.endFrom)} – ${formatDate(parsed.endTo)}`,
-    });
-    return;
-  }
-  if (parsed.endFrom) {
-    chips.push({ key: 'endFrom', label: 'Ends from', value: formatDate(parsed.endFrom) });
-  }
-  if (parsed.endTo) {
-    chips.push({ key: 'endTo', label: 'Ends up to', value: formatDate(parsed.endTo) });
-  }
 }

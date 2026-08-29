@@ -60,7 +60,7 @@ export class KitController {
   @Post('kit/grid-query')
   @HttpCode(200)
   async parseGridQuery(@Body() body: GridQueryDTO): Promise<GridQueryResult> {
-    return this.kitQuery.parse(body.grid, body.text);
+    return this.kitQuery.parseGridQuery(body.grid, body.text);
   }
 
   @Get('kit/events')

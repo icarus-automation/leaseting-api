@@ -3,17 +3,15 @@ import { z } from 'zod';
 
 import { billTypeLabel } from '../../../reports/report-format.util';
 import {
-  FilterChip,
-  GridFilters,
-  defineGrid,
   GridTranslation,
   dateFilter,
+  defineGrid,
   flagFilter,
-  formatDate,
   formatPeso,
   moneyFilter,
   textFilter,
 } from '../grid-query.types';
+import { applyDateWindow, applyFilter, createTranslation } from '../grid-translation.util';
 import { applyProperty } from '../property-match.util';
 
 const schema = z.object({
@@ -31,6 +29,15 @@ const schema = z.object({
 });
 
 type Parsed = z.infer<typeof schema>;
+
+/** How a due-date window reads on this grid, as against a lease's end date. */
+const DUE_WINDOW_LABELS = {
+  fromKey: 'dueFrom',
+  toKey: 'dueTo',
+  range: 'Due',
+  from: 'Due from',
+  to: 'Due up to',
+} as const;
 
 export const billsGrid = defineGrid({
   id: 'bills',
@@ -58,84 +65,58 @@ export const billsGrid = defineGrid({
   ].join('\n'),
 
   translate(parsed, references): GridTranslation {
-    const filters: GridFilters = {};
-    const chips: FilterChip[] = [];
-    const unresolved: string[] = [];
+    const translation = createTranslation();
 
-    if (parsed.tenant) {
-      filters.q = parsed.tenant;
-      chips.push({ key: 'q', label: 'Tenant', value: parsed.tenant });
-    }
-
-    applyProperty(parsed.property, references, filters, chips, unresolved);
+    if (parsed.tenant) applyFilter(translation, 'q', parsed.tenant, 'Tenant');
+    applyProperty(translation, parsed.property, references);
 
     if (parsed.type) {
-      filters.type = parsed.type;
-      chips.push({ key: 'type', label: 'Type', value: billTypeLabel(parsed.type) });
+      applyFilter(translation, 'type', parsed.type, 'Type', billTypeLabel(parsed.type));
     }
 
-    // Overdue and dueToday are both narrower than UNPAID and both already say
-    // the bill is open, so the status chip would only repeat them.
-    if (parsed.overdue) {
-      filters.overdue = true;
-      chips.push({ key: 'overdue', label: 'Status', value: 'Overdue' });
-    } else if (parsed.dueToday) {
-      filters.dueToday = true;
-      chips.push({ key: 'dueToday', label: 'Status', value: 'Due today' });
-    } else if (parsed.status) {
-      filters.status = parsed.status;
-      chips.push({
-        key: 'status',
-        label: 'Status',
-        value: parsed.status === BillStatus.PAID ? 'Paid' : 'Unpaid',
-      });
-    }
+    applyStatus(parsed, translation);
 
     // The server ignores a date window whenever overdue/dueToday is set, so
     // offering a chip for one here would let the user remove a filter that was
     // never applied.
     if (!parsed.overdue && !parsed.dueToday) {
-      applyDueWindow(parsed, filters, chips);
+      applyDateWindow(translation, { from: parsed.dueFrom, to: parsed.dueTo }, DUE_WINDOW_LABELS);
     }
 
-    if (parsed.amountMin !== undefined && parsed.amountMin > 0) {
-      filters.amountMin = parsed.amountMin;
-      chips.push({ key: 'amountMin', label: 'Amount from', value: formatPeso(parsed.amountMin) });
-    }
-    if (parsed.amountMax !== undefined && parsed.amountMax > 0) {
-      filters.amountMax = parsed.amountMax;
-      chips.push({ key: 'amountMax', label: 'Amount up to', value: formatPeso(parsed.amountMax) });
-    }
+    applyAmounts(parsed, translation);
 
     if (parsed.hasReading) {
-      filters.hasReading = true;
-      chips.push({ key: 'hasReading', label: 'Detail', value: 'Has meter reading' });
+      applyFilter(translation, 'hasReading', true, 'Detail', 'Has meter reading');
     }
 
-    return { filters, chips, unresolved };
+    return translation;
   },
 });
 
-function applyDueWindow(parsed: Parsed, filters: GridFilters, chips: FilterChip[]): void {
-  if (parsed.dueFrom) {
-    filters.dueFrom = parsed.dueFrom;
-  }
-  if (parsed.dueTo) {
-    filters.dueTo = parsed.dueTo;
-  }
-
-  if (parsed.dueFrom && parsed.dueTo) {
-    chips.push({
-      key: 'dueFrom,dueTo',
-      label: 'Due',
-      value: `${formatDate(parsed.dueFrom)} – ${formatDate(parsed.dueTo)}`,
-    });
+/**
+ * Overdue and dueToday are both narrower than UNPAID and both already say the
+ * bill is open, so the status chip would only repeat them.
+ */
+function applyStatus(parsed: Parsed, translation: GridTranslation): void {
+  if (parsed.overdue) {
+    applyFilter(translation, 'overdue', true, 'Status', 'Overdue');
     return;
   }
-  if (parsed.dueFrom) {
-    chips.push({ key: 'dueFrom', label: 'Due from', value: formatDate(parsed.dueFrom) });
+  if (parsed.dueToday) {
+    applyFilter(translation, 'dueToday', true, 'Status', 'Due today');
+    return;
   }
-  if (parsed.dueTo) {
-    chips.push({ key: 'dueTo', label: 'Due up to', value: formatDate(parsed.dueTo) });
+  if (parsed.status) {
+    const label = parsed.status === BillStatus.PAID ? 'Paid' : 'Unpaid';
+    applyFilter(translation, 'status', parsed.status, 'Status', label);
+  }
+}
+
+function applyAmounts(parsed: Parsed, translation: GridTranslation): void {
+  if (parsed.amountMin !== undefined && parsed.amountMin > 0) {
+    applyFilter(translation, 'amountMin', parsed.amountMin, 'Amount from', formatPeso(parsed.amountMin));
+  }
+  if (parsed.amountMax !== undefined && parsed.amountMax > 0) {
+    applyFilter(translation, 'amountMax', parsed.amountMax, 'Amount up to', formatPeso(parsed.amountMax));
   }
 }

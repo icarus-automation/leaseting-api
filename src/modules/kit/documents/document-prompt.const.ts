@@ -1,3 +1,5 @@
+import { KitDocumentFormat } from '@prisma/client';
+
 import { columnsPrompt } from '../data/dataset-catalog';
 import type { DatasetResult } from '../data/dataset.types';
 import { buildDigest } from '../data/dataset-digest.util';
@@ -136,8 +138,8 @@ export const DOCUMENT_SYSTEM_PROMPT = [
  * for. A spreadsheet full of paragraphs and a page holding a fourteen-column
  * grid are both bad documents, and neither is recoverable afterwards.
  */
-export function formatDirective(format: 'PDF' | 'XLSX'): string {
-  return format === 'XLSX'
+export function formatDirective(format: KitDocumentFormat): string {
+  return format === KitDocumentFormat.XLSX
     ? [
         '',
         '',
