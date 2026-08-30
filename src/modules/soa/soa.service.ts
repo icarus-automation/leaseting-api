@@ -3,6 +3,7 @@ import { BillStatus, BillType, Prisma, SmsLogStatus, SoaSmsStatus, SoaStatement 
 import { Readable } from 'node:stream';
 
 import { BILL_TYPE_LABELS } from '../../common/constants/bill-type-labels.const';
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../common/constants/confirmed-payment.const';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { toRentCharges } from '../../common/utils/lease-rent-charges.util';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -92,7 +93,7 @@ export class SoaService {
     const bills = await this.tenantPrisma.client.bill.findMany({
       where: { id: { in: body.billIds }, leaseId, status: BillStatus.UNPAID },
       orderBy: { dueDate: 'asc' },
-      include: { payments: { select: { amount: true } } },
+      include: { payments: CONFIRMED_PAYMENT_AMOUNT_SELECT },
     });
     if (bills.length !== body.billIds.length) {
       throw new BadRequestException('Every selected bill must be an unpaid bill of this lease');

@@ -2,6 +2,7 @@ import { Controller, Get, Param, NotFoundException, Res, Logger } from '@nestjs/
 import { AllowAnonymous } from '@thallesp/nestjs-better-auth';
 import type { Response } from 'express';
 
+import { isPrivateMediaKey } from '../../common/utils/private-object.util';
 import { R2StorageService } from '../storage/r2-storage.service';
 
 @Controller()
@@ -17,6 +18,7 @@ export class MediaController {
   async serveMedia(@Param('key') key: string | string[], @Res() res: Response): Promise<void> {
     // Express 5 binds wildcard params as an array of path segments.
     const objectKey = Array.isArray(key) ? key.join('/') : key;
+    if (isPrivateMediaKey(objectKey)) throw new NotFoundException('File not found');
     const obj = await this.storage.getObject(objectKey);
     if (!obj) throw new NotFoundException('File not found');
 

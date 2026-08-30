@@ -168,3 +168,34 @@ DROP POLICY IF EXISTS "tenant_isolation" ON "kit_ai_calls";
 CREATE POLICY "tenant_isolation" ON "kit_ai_calls"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "tenant_accounts" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "tenant_accounts" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "tenant_accounts";
+CREATE POLICY "tenant_isolation" ON "tenant_accounts"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "payment_destinations" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "payment_destinations" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "payment_destinations";
+CREATE POLICY "tenant_isolation" ON "payment_destinations"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "payment_submissions" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "payment_submissions" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "payment_submissions";
+CREATE POLICY "tenant_isolation" ON "payment_submissions"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+-- One pending claim per bill, enforced at write time (not only a pre-check).
+-- Multiple rejected/cancelled rows for the same bill remain allowed.
+DROP INDEX IF EXISTS "payment_submissions_one_pending_per_bill";
+CREATE UNIQUE INDEX "payment_submissions_one_pending_per_bill"
+  ON "payment_submissions" ("bill_id")
+  WHERE "status" = 'PENDING_REVIEW';

@@ -11,6 +11,7 @@ import {
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
+import { OrgRoles } from '@thallesp/nestjs-better-auth';
 import { FileInterceptor } from '@nestjs/platform-express';
 
 import { PaginationQueryDTO } from '../../common/dto/pagination-query.dto';
@@ -21,6 +22,7 @@ import { UpdatePropertyDTO } from './dto/update-property.dto';
 import { PropertiesService, PropertyDetail, PropertyListItem, PropertyResponse } from './properties.service';
 
 @Controller('properties')
+@OrgRoles(['owner', 'admin', 'member'])
 export class PropertiesController {
   constructor(private readonly propertiesService: PropertiesService) {}
 

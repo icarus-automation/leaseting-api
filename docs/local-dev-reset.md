@@ -13,7 +13,7 @@ Scope: **local dev only.** Never run these commands against a non-local
 1. `bun install` — only if `node_modules` is missing or `package.json` changed.
 2. `bun x prisma migrate reset --force` — drops the local DB, reapplies all
    migrations, auto-seeds the base accounts (`prisma/seeds/index.ts`); add
-   `bun run db:seed:demo` for the demo portfolio. `--force` skips the
+   `bun run db:seed:prod` for the opening portfolio. `--force` skips the
    interactive confirmation;
    this is pre-authorized for local dev by this doc, so don't ask before
    running it.

@@ -1,5 +1,7 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 
+import { OrgRoles } from '@thallesp/nestjs-better-auth';
+
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
 import { CreateLeaseDTO } from './dto/create-lease.dto';
 import { FilterLeasesDTO } from './dto/filter-leases.dto';
@@ -8,6 +10,7 @@ import { LeaseDetail, LeaseListItem, LeaseResponse, LeasesService } from './leas
 
 // No DELETE: leases are financial history. Early exits go through terminate.
 @Controller('leases')
+@OrgRoles(['owner', 'admin', 'member'])
 export class LeasesController {
   constructor(private readonly leasesService: LeasesService) {}
 

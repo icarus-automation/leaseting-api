@@ -255,6 +255,11 @@ describe('OnboardingsService', () => {
       expect(bills.map((bill) => Number(bill.amount))).toEqual([8000, 16000]);
       expect(bills.every((bill) => bill.status === BillStatus.PAID)).toBe(true);
       expect(client.payment.create).toHaveBeenCalledTimes(2);
+      expect(client.payment.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ source: 'ONBOARDING' }) as object,
+        }),
+      );
       expect(client.tenantOnboarding.update).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({ status: OnboardingStatus.COMPLETED, leaseId: 'lease-1' }) as object,

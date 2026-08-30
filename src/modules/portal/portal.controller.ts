@@ -1,0 +1,148 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  Res,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { Session } from '@thallesp/nestjs-better-auth';
+import type { UserSession } from '@thallesp/nestjs-better-auth';
+import type { Response } from 'express';
+
+import { PaginatedResponse } from '../../common/responses/paginated-api.response';
+import { buildProofImageUploadPipe } from '../../common/pipes/proof-image-upload.pipe';
+import { streamPrivateObject } from '../../common/utils/private-object.util';
+import { AllowTenantAccess } from '../../core/auth/allow-tenant.decorator';
+import { R2StorageService } from '../../core/storage/r2-storage.service';
+import { PaymentResponse } from '../bills/payments.service';
+import { PaymentDestinationResponse } from '../payment-destinations/payment-destinations.service';
+import { CreatePaymentSubmissionDTO } from '../payment-submissions/dto/create-payment-submission.dto';
+import { PaymentSubmissionResponse } from '../payment-submissions/payment-submissions.service';
+import { ChangePortalPasswordDTO } from './dto/change-portal-password.dto';
+import { FilterPortalBillsDTO } from './dto/filter-portal-bills.dto';
+import {
+  PortalDashboardResponse,
+  PortalMeResponse,
+  PortalService,
+} from './portal.service';
+import { PortalSessionService } from './portal-session.service';
+
+@Controller('portal')
+@AllowTenantAccess()
+export class PortalController {
+  constructor(
+    private readonly portal: PortalService,
+    private readonly portalSession: PortalSessionService,
+    private readonly storage: R2StorageService,
+  ) {}
+
+  @Get('me')
+  async getMe(): Promise<PortalMeResponse> {
+    const ctx = await this.portalSession.requireAccount({ allowPasswordPending: true });
+    return this.portal.getMe(ctx);
+  }
+
+  @Post('password')
+  async changePassword(
+    @Body() body: ChangePortalPasswordDTO,
+    @Session() session: UserSession,
+  ): Promise<{ ok: true }> {
+    const ctx = await this.portalSession.requireAccount({ allowPasswordPending: true });
+    return this.portal.changePassword(ctx, body.currentPassword, body.newPassword, session.session.id);
+  }
+
+  @Get('dashboard')
+  async getDashboard(): Promise<PortalDashboardResponse> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.portal.getDashboard(ctx);
+  }
+
+  @Get('bills')
+  async getBills(@Query() query: FilterPortalBillsDTO): Promise<PaginatedResponse<unknown>> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.portal.getBills(ctx, query);
+  }
+
+  @Get('bills/:billId/destinations')
+  async getBillDestinations(
+    @Param('billId', ParseUUIDPipe) billId: string,
+  ): Promise<PaymentDestinationResponse[]> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.portal.getDestinationsForBill(ctx, billId);
+  }
+
+  @Get('bills/:id')
+  async getBill(@Param('id', ParseUUIDPipe) id: string) {
+    const ctx = await this.portalSession.requireAccount();
+    return this.portal.getBill(ctx, id);
+  }
+
+  @Post('submissions')
+  @UseInterceptors(FileInterceptor('proof'))
+  async createSubmission(
+    @Body() body: CreatePaymentSubmissionDTO,
+    @UploadedFile(buildProofImageUploadPipe()) proof: Express.Multer.File,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ): Promise<PaymentSubmissionResponse> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.portal.createSubmission(ctx.tenantId, body, proof, idempotencyKey);
+  }
+
+  @Get('submissions')
+  async getSubmissions(): Promise<PaymentSubmissionResponse[]> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.portal.getSubmissions(ctx);
+  }
+
+  @Get('submissions/:id/proof')
+  async getSubmissionProof(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response): Promise<void> {
+    const ctx = await this.portalSession.requireAccount();
+    const key = await this.portal.streamSubmissionProof(ctx, id);
+    await streamPrivateObject(this.storage, key, res);
+  }
+
+  @Get('submissions/:id')
+  async getSubmission(@Param('id', ParseUUIDPipe) id: string): Promise<PaymentSubmissionResponse> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.portal.getSubmission(ctx, id);
+  }
+
+  @Post('submissions/:id/cancel')
+  async cancelSubmission(@Param('id', ParseUUIDPipe) id: string): Promise<PaymentSubmissionResponse> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.portal.cancelSubmission(ctx.tenantId, id);
+  }
+
+  @Get('payments')
+  async getPayments(): Promise<(PaymentResponse & { bill: { id: string; type: string } })[]> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.portal.getPayments(ctx);
+  }
+
+  @Get('payments/:id/proof')
+  async getPaymentProof(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response): Promise<void> {
+    const ctx = await this.portalSession.requireAccount();
+    const key = await this.portal.streamPaymentProof(ctx, id);
+    await streamPrivateObject(this.storage, key, res);
+  }
+
+  @Get('payments/:id')
+  async getPayment(@Param('id', ParseUUIDPipe) id: string): Promise<PaymentResponse> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.portal.getPayment(ctx, id);
+  }
+
+  @Get('destinations/:id/qr')
+  async getDestinationQr(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response): Promise<void> {
+    const ctx = await this.portalSession.requireAccount();
+    const key = await this.portal.streamDestinationQr(ctx, id);
+    await streamPrivateObject(this.storage, key, res);
+  }
+}

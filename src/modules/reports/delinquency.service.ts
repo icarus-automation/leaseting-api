@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
+import { CONFIRMED_PAYMENT_WHERE } from '../../common/constants/confirmed-payment.const';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { SmsService } from '../../core/sms/sms.service';
 import {
@@ -70,7 +71,7 @@ export class DelinquencyService {
         dueDate: true,
         notes: true,
         billingPeriod: true,
-        payments: { select: { amount: true, paidOn: true } },
+        payments: { where: CONFIRMED_PAYMENT_WHERE, select: { amount: true, paidOn: true } },
         lease: {
           select: {
             tenant: { select: { id: true, firstName: true, lastName: true, contactNo: true } },

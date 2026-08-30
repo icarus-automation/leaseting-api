@@ -34,6 +34,9 @@ const schema = z.object({
     .default('http://localhost:4200')
     .transform((s) => s.split(',').map((o) => o.trim()).filter(Boolean)),
 
+  /** Native app scheme (app.json). Added to Better Auth trustedOrigins. */
+  MOBILE_APP_SCHEME: z.string().min(1).default('residencecare'),
+
   // Optional integrations — features gate off cleanly when unset.
   /** Semaphore (semaphore.co) — PH SMS gateway for SOA summaries. */
   SEMAPHORE_API_KEY: optionalSecret,

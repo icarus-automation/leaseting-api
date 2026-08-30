@@ -1,10 +1,13 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 
+import { OrgRoles } from '@thallesp/nestjs-better-auth';
+
 import { CreatePropertyTypeDTO } from './dto/create-property-type.dto';
 import { UpdatePropertyTypeDTO } from './dto/update-property-type.dto';
 import { PropertyTypeResponse, PropertyTypesService } from './property-types.service';
 
 @Controller('property-types')
+@OrgRoles(['owner', 'admin', 'member'])
 export class PropertyTypesController {
   constructor(private readonly propertyTypesService: PropertyTypesService) {}
 

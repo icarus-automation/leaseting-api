@@ -396,6 +396,7 @@ export class OnboardingsService {
           method: posting.moveIn.method,
           referenceNo: posting.moveIn.referenceNo?.trim() || null,
           notes: posting.moveIn.notes?.trim() || null,
+          source: 'ONBOARDING',
         },
       });
     }

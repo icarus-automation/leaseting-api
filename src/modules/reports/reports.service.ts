@@ -1,6 +1,8 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { BillStatus, Prisma } from '@prisma/client';
 
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT, CONFIRMED_PAYMENT_WHERE } from '../../common/constants/confirmed-payment.const';
+
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { activeLeaseFilter } from '../../common/utils/lease-filters.util';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -62,7 +64,7 @@ export class ReportsService {
     const from = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - (query.months - 1), 1));
 
     const payments = await this.tenantPrisma.client.payment.findMany({
-      where: { paidOn: { gte: from } },
+      where: { paidOn: { gte: from }, ...CONFIRMED_PAYMENT_WHERE },
       select: { amount: true, paidOn: true },
     });
 
@@ -90,7 +92,7 @@ export class ReportsService {
     const today = dateOnlyToday();
     const bills = await this.tenantPrisma.client.bill.findMany({
       where: { status: BillStatus.UNPAID, dueDate: { lt: today } },
-      select: { amount: true, dueDate: true, payments: { select: { amount: true } } },
+      select: { amount: true, dueDate: true, payments: CONFIRMED_PAYMENT_AMOUNT_SELECT },
     });
 
     const buckets = AGING_BUCKETS.map((bucket) => ({
@@ -178,7 +180,7 @@ export class ReportsService {
         dueDate: true,
         notes: true,
         billingPeriod: true,
-        payments: { select: { amount: true } },
+        payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
         lease: {
           select: {
             tenant: { select: { id: true, firstName: true, lastName: true } },
@@ -213,6 +215,7 @@ export class ReportsService {
     const payments = await this.tenantPrisma.client.payment.findMany({
       where: {
         paidOn: { gte: from, lte: to },
+        ...CONFIRMED_PAYMENT_WHERE,
         ...(propertyId ? { bill: { lease: { unit: { propertyId } } } } : {}),
       },
       select: {

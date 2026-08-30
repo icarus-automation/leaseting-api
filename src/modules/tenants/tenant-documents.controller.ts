@@ -8,6 +8,7 @@ import {
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
+import { OrgRoles } from '@thallesp/nestjs-better-auth';
 import { FileInterceptor } from '@nestjs/platform-express';
 
 import { buildDocumentUploadPipe } from '../../common/pipes/document-upload.pipe';
@@ -16,6 +17,7 @@ import { TenantDocumentResponse, TenantDocumentsService } from './tenant-documen
 
 // Nested create under the owning tenant, flat delete — same URL shape as floors.
 @Controller()
+@OrgRoles(['owner', 'admin', 'member'])
 export class TenantDocumentsController {
   constructor(private readonly tenantDocumentsService: TenantDocumentsService) {}
 

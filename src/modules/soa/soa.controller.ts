@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Res } from '@nestjs/common';
-import { Session } from '@thallesp/nestjs-better-auth';
+import { OrgRoles, Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Response } from 'express';
 
@@ -11,6 +11,7 @@ import { SoaResponse, SoaService } from './soa.service';
 // Generation nests under the owning lease; statement operations are flat
 // (org scoping + RLS already bound the rows to the caller's tenant).
 @Controller()
+@OrgRoles(['owner', 'admin', 'member'])
 export class SoaController {
   constructor(private readonly soaService: SoaService) {}
 

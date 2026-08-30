@@ -1,5 +1,8 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
-import { BillStatus, Prisma } from '@prisma/client';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BillStatus, PaymentSource, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -9,10 +12,8 @@ import { PaymentsService } from './payments.service';
 describe('PaymentsService', () => {
   const tx = {
     $executeRaw: jest.fn(),
-    payment: { create: jest.fn(), delete: jest.fn(), aggregate: jest.fn() },
+    payment: { create: jest.fn(), update: jest.fn(), findFirst: jest.fn(), aggregate: jest.fn() },
     bill: { update: jest.fn(), findFirstOrThrow: jest.fn() },
-    // Settling a bill also retires Kit's overdue notice for it, in the same
-    // transaction, so the mock needs the delegate that write goes through.
     kitEvent: { updateMany: jest.fn() },
   };
   const prisma = { $transaction: jest.fn((fn: (t: unknown) => unknown) => fn(tx)) };
@@ -21,7 +22,6 @@ describe('PaymentsService', () => {
     payment: { findFirst: jest.fn(), findMany: jest.fn() },
   };
   const storage = {
-    publicUrl: jest.fn((key: string) => `/media/${key}`),
     uploadObject: jest.fn(),
     deleteObject: jest.fn(),
   };
@@ -32,11 +32,10 @@ describe('PaymentsService', () => {
     storage as unknown as R2StorageService,
   );
 
-  const bill = (paid: number) => ({
+  const bill = () => ({
     id: 'bill-1',
     status: BillStatus.UNPAID,
     amount: new Prisma.Decimal(100),
-    paidAmount: new Prisma.Decimal(paid),
   });
   const payment = {
     id: 'pay-1',
@@ -44,9 +43,14 @@ describe('PaymentsService', () => {
     paidOn: new Date('2026-07-01'),
     method: 'CASH',
     referenceNo: null,
-    notes: null,
+    notes: 'Office collection',
     receiptKey: null,
+    source: PaymentSource.STAFF,
+    voidedAt: null,
+    voidReason: null,
+    createdByUserId: 'user-1',
     billId: 'bill-1',
+    submissionId: null,
     createdAt: new Date(),
   };
 
@@ -54,64 +58,53 @@ describe('PaymentsService', () => {
 
   beforeEach(() => jest.clearAllMocks());
 
+  it('locks bills by text id, not uuid', () => {
+    const source = readFileSync(join(__dirname, 'payments.service.ts'), 'utf8');
+    expect(source).toContain('WHERE id = ${billId} FOR UPDATE');
+    expect(source).not.toMatch(/::uuid/);
+  });
+
   describe('recordPayment', () => {
-    const body = { amount: 60, paidOn: '2026-07-01', method: 'CASH' } as never;
+    const body = { amount: 60, paidOn: '2026-07-01', method: 'CASH', notes: 'Office collection' } as never;
+
+    it('requires a collection memo', async () => {
+      await expect(
+        service.recordPayment('bill-1', { ...body, notes: '   ' } as never, 'user-1'),
+      ).rejects.toBeInstanceOf(UnprocessableEntityException);
+      expect(client.bill.findFirst).not.toHaveBeenCalled();
+    });
 
     it('throws NotFound for a missing bill', async () => {
       client.bill.findFirst.mockResolvedValue(null);
 
-      await expect(service.recordPayment('missing', body)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.recordPayment('missing', body, 'user-1')).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('rejects payments on settled bills', async () => {
-      client.bill.findFirst.mockResolvedValue({ ...bill(0), status: BillStatus.PAID });
+      client.bill.findFirst.mockResolvedValue({ ...bill(), status: BillStatus.PAID });
 
-      await expect(service.recordPayment('bill-1', body)).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.recordPayment('bill-1', body, 'user-1')).rejects.toBeInstanceOf(ConflictException);
     });
 
     it('rejects overpayment beyond the open balance', async () => {
-      client.bill.findFirst.mockResolvedValue(bill(0));
+      client.bill.findFirst.mockResolvedValue(bill());
       tx.payment.aggregate.mockResolvedValue(sumOf(50));
 
-      await expect(service.recordPayment('bill-1', body)).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.recordPayment('bill-1', body, 'user-1')).rejects.toBeInstanceOf(ConflictException);
       expect(tx.payment.create).not.toHaveBeenCalled();
     });
 
     it('flips the bill to PAID when payments cover the amount', async () => {
-      client.bill.findFirst.mockResolvedValue(bill(0));
-      tx.payment.aggregate.mockResolvedValue(sumOf(40));
+      client.bill.findFirst.mockResolvedValue(bill());
+      tx.payment.aggregate.mockResolvedValueOnce(sumOf(40)).mockResolvedValueOnce(sumOf(100));
       tx.payment.create.mockResolvedValue(payment);
+      tx.bill.findFirstOrThrow.mockResolvedValue(bill());
 
-      await service.recordPayment('bill-1', body);
-
-      expect(tx.bill.update).toHaveBeenCalledWith({
-        where: { id: 'bill-1' },
-        data: { status: BillStatus.PAID, paidAt: expect.any(Date) as Date },
-      });
-    });
-
-    it('keeps the bill open on a partial payment', async () => {
-      client.bill.findFirst.mockResolvedValue(bill(0));
-      tx.payment.aggregate.mockResolvedValue(sumOf(0));
-      tx.payment.create.mockResolvedValue({ ...payment, amount: new Prisma.Decimal(30) });
-
-      await service.recordPayment('bill-1', { ...(body as object), amount: 30 } as never);
-
-      expect(tx.bill.update).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('settleBill', () => {
-    it('records the open balance as a cash payment and settles the bill', async () => {
-      client.bill.findFirst.mockResolvedValue(bill(0));
-      tx.payment.aggregate.mockResolvedValue(sumOf(40));
-      tx.payment.create.mockResolvedValue(payment);
-
-      await service.settleBill('bill-1');
+      await service.recordPayment('bill-1', body, 'user-1');
 
       expect(tx.payment.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({ amount: new Prisma.Decimal(60), method: 'CASH' }) as object,
+          data: expect.objectContaining({ source: PaymentSource.STAFF, createdByUserId: 'user-1' }) as object,
         }),
       );
       expect(tx.bill.update).toHaveBeenCalledWith({
@@ -120,35 +113,58 @@ describe('PaymentsService', () => {
       });
     });
 
-    it('rejects settling an already-paid bill', async () => {
-      client.bill.findFirst.mockResolvedValue({ ...bill(100), status: BillStatus.PAID });
+    it('keeps the bill open on a partial payment', async () => {
+      client.bill.findFirst.mockResolvedValue(bill());
+      tx.payment.aggregate.mockResolvedValueOnce(sumOf(0)).mockResolvedValueOnce(sumOf(30));
+      tx.payment.create.mockResolvedValue({ ...payment, amount: new Prisma.Decimal(30) });
+      tx.bill.findFirstOrThrow.mockResolvedValue(bill());
 
-      await expect(service.settleBill('bill-1')).rejects.toBeInstanceOf(ConflictException);
+      await service.recordPayment('bill-1', { ...(body as object), amount: 30 } as never, 'user-1');
+
+      expect(tx.bill.update).not.toHaveBeenCalled();
     });
   });
 
-  describe('deletePayment', () => {
+  describe('voidPayment', () => {
     it('reopens a paid bill when remaining payments no longer cover it', async () => {
       client.payment.findFirst.mockResolvedValue(payment);
-      tx.bill.findFirstOrThrow.mockResolvedValue({ ...bill(0), status: BillStatus.PAID });
+      tx.payment.findFirst.mockResolvedValue(payment);
+      tx.payment.update.mockResolvedValue({
+        ...payment,
+        voidedAt: new Date(),
+        voidReason: 'Wrong bill',
+        voidedByUserId: 'user-1',
+      });
+      tx.bill.findFirstOrThrow.mockResolvedValue({ ...bill(), status: BillStatus.PAID });
       tx.payment.aggregate.mockResolvedValue(sumOf(40));
 
-      await service.deletePayment('pay-1');
+      await service.voidPayment('pay-1', { reason: 'Wrong bill' }, 'user-1');
 
+      expect(tx.payment.update).toHaveBeenCalledWith({
+        where: { id: 'pay-1' },
+        data: expect.objectContaining({ voidReason: 'Wrong bill', voidedByUserId: 'user-1' }) as object,
+      });
       expect(tx.bill.update).toHaveBeenCalledWith({
         where: { id: 'bill-1' },
         data: { status: BillStatus.UNPAID, paidAt: null },
       });
+      expect(storage.deleteObject).not.toHaveBeenCalled();
     });
 
-    it('removes the stored receipt after deletion', async () => {
-      client.payment.findFirst.mockResolvedValue({ ...payment, receiptKey: 'payment-receipts/r.pdf' });
-      tx.bill.findFirstOrThrow.mockResolvedValue(bill(0));
-      tx.payment.aggregate.mockResolvedValue(sumOf(0));
+    it('rejects a second void', async () => {
+      client.payment.findFirst.mockResolvedValue({ ...payment, voidedAt: new Date() });
 
-      await service.deletePayment('pay-1');
+      await expect(service.voidPayment('pay-1', { reason: 'again' }, 'user-1')).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+    });
 
-      expect(storage.deleteObject).toHaveBeenCalledWith('payment-receipts/r.pdf');
+    it('requires a void reason', async () => {
+      client.payment.findFirst.mockResolvedValue(payment);
+
+      await expect(service.voidPayment('pay-1', { reason: '   ' }, 'user-1')).rejects.toBeInstanceOf(
+        UnprocessableEntityException,
+      );
     });
   });
 });

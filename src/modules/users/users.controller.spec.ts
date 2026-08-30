@@ -9,7 +9,10 @@ describe('UsersController', () => {
     findUserById: jest.fn(),
   };
 
-  const controller = new UsersController(usersService as unknown as UsersService);
+  const controller = new UsersController(
+    usersService as unknown as UsersService,
+    { member: { findFirst: jest.fn() } } as never,
+  );
 
   beforeEach(() => jest.clearAllMocks());
 
@@ -24,5 +27,16 @@ describe('UsersController', () => {
     usersService.findUserById.mockResolvedValue(null);
 
     await expect(controller.findUserById('missing')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('labels a tenant membership as the tenant audience', async () => {
+    const prisma = { member: { findFirst: jest.fn().mockResolvedValue({ role: 'tenant' }) } };
+    const users = new UsersController(usersService as unknown as UsersService, prisma as never);
+    const session = { user: { id: 'u1', name: 'Ada', email: 'ada@example.com', image: null, role: 'user' }, session: { activeOrganizationId: 'org-1' } };
+
+    await expect(users.getCurrentUser(session as never)).resolves.toMatchObject({
+      audience: 'tenant',
+      organizationRole: 'tenant',
+    });
   });
 });

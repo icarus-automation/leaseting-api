@@ -10,6 +10,7 @@ import {
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
+import { OrgRoles } from '@thallesp/nestjs-better-auth';
 import { FileInterceptor } from '@nestjs/platform-express';
 
 import { buildImageUploadPipe } from '../../common/pipes/image-upload.pipe';
@@ -20,6 +21,7 @@ import { FloorDetail, FloorResponse, FloorsService } from './floors.service';
 // Creation nests under the owning property; single-floor operations are flat
 // (org scoping + RLS already bound the rows to the caller's tenant).
 @Controller()
+@OrgRoles(['owner', 'admin', 'member'])
 export class FloorsController {
   constructor(private readonly floorsService: FloorsService) {}
 

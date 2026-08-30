@@ -1,0 +1,276 @@
+import { ConflictException, ForbiddenException, UnprocessableEntityException } from '@nestjs/common';
+import { PaymentSubmissionStatus, Prisma } from '@prisma/client';
+
+import { PrismaService } from '../../core/database/prisma.service';
+import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { R2StorageService } from '../../core/storage/r2-storage.service';
+import { PaymentSubmissionsService } from './payment-submissions.service';
+
+describe('PaymentSubmissionsService', () => {
+  const tx = {
+    $executeRaw: jest.fn(),
+    payment: { create: jest.fn(), aggregate: jest.fn() },
+    paymentSubmission: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
+    paymentDestination: { findFirst: jest.fn() },
+    bill: { findFirstOrThrow: jest.fn(), update: jest.fn() },
+    kitEvent: { updateMany: jest.fn() },
+  };
+  const prisma = { $transaction: jest.fn((fn: (t: unknown) => unknown) => fn(tx)) };
+  const client = {
+    bill: { findFirst: jest.fn() },
+    paymentDestination: { findMany: jest.fn() },
+    paymentSubmission: {
+      findFirst: jest.fn(),
+      findMany: jest.fn(),
+      count: jest.fn(),
+      update: jest.fn(),
+    },
+  };
+  const storage = { uploadObject: jest.fn(), deleteObject: jest.fn() };
+
+  const service = new PaymentSubmissionsService(
+    prisma as unknown as PrismaService,
+    { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
+    storage as unknown as R2StorageService,
+  );
+
+  const submission = {
+    id: 'sub-1',
+    status: PaymentSubmissionStatus.PENDING_REVIEW,
+    amount: new Prisma.Decimal(40),
+    paidOn: new Date('2026-08-01'),
+    referenceNo: null,
+    tenantNote: null,
+    destinationName: 'GCash',
+    accountName: 'Ada',
+    accountNumber: '0917',
+    destinationId: 'dest-1',
+    rejectionReason: null,
+    reviewedAt: null,
+    reviewedByUserId: null,
+    cancelledAt: null,
+    billId: 'bill-1',
+    leaseId: 'lease-1',
+    tenantId: 'tenant-1',
+    proofKey: 'payment-proofs/a.png',
+    proofMime: 'image/png',
+    proofBytes: 12,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    tenant: { id: 'tenant-1', firstName: 'Ada', lastName: 'Lovelace' },
+    bill: {
+      id: 'bill-1',
+      type: 'RENT',
+      amount: new Prisma.Decimal(100),
+      dueDate: new Date(),
+      status: 'UNPAID',
+      lease: { unit: { unitNo: '1A', property: { id: 'p1', name: 'Home' } } },
+    },
+    payment: null,
+  };
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('rejects cancellation by a different tenant', async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue(submission);
+
+    await expect(service.cancelTenantSubmission('other-tenant', 'sub-1')).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+  });
+
+  it('cancels a pending submission without deleting history', async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue(submission);
+    client.paymentSubmission.update.mockResolvedValue({
+      ...submission,
+      status: PaymentSubmissionStatus.CANCELLED,
+      cancelledAt: new Date(),
+    });
+
+    const result = await service.cancelTenantSubmission('tenant-1', 'sub-1');
+
+    expect(result.status).toBe(PaymentSubmissionStatus.CANCELLED);
+    expect(storage.deleteObject).not.toHaveBeenCalled();
+  });
+
+  it('requires a rejection reason and creates no payment', async () => {
+    await expect(service.rejectSubmission('sub-1', '   ', 'admin-1')).rejects.toBeInstanceOf(
+      UnprocessableEntityException,
+    );
+    expect(tx.payment.create).not.toHaveBeenCalled();
+  });
+
+  it('maps a unique-pending conflict to a conflict error', async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue(null);
+    client.bill.findFirst.mockResolvedValue({
+      id: 'bill-1',
+      amount: new Prisma.Decimal(100),
+      leaseId: 'lease-1',
+      lease: { id: 'lease-1', unit: { propertyId: 'prop-1' } },
+    });
+    client.paymentDestination.findMany
+      .mockResolvedValueOnce([{ id: 'dest-1', displayName: 'GCash', accountName: 'Ada', accountNumber: '0917' }])
+      .mockResolvedValueOnce([]);
+    storage.uploadObject.mockResolvedValue('payment-proofs/a.png');
+    tx.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(0) } });
+    const unique = Object.assign(new Error('unique'), {
+      code: 'P2002',
+    }) as Prisma.PrismaClientKnownRequestError;
+    Object.setPrototypeOf(unique, Prisma.PrismaClientKnownRequestError.prototype);
+    tx.paymentSubmission.create.mockRejectedValue(unique);
+
+    await expect(
+      service.createTenantSubmission(
+        'tenant-1',
+        {
+          billId: 'bill-1',
+          destinationId: 'dest-1',
+          amount: 40,
+          paidOn: '2026-08-01',
+        },
+        { mimetype: 'image/png', size: 12 } as Express.Multer.File,
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('does not create a Payment while a submission is pending', async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue(null);
+    client.bill.findFirst.mockResolvedValue({
+      id: 'bill-1',
+      amount: new Prisma.Decimal(100),
+      leaseId: 'lease-1',
+      lease: { id: 'lease-1', unit: { propertyId: 'prop-1' } },
+    });
+    client.paymentDestination.findMany
+      .mockResolvedValueOnce([{ id: 'dest-1', displayName: 'GCash', accountName: 'Ada', accountNumber: '0917' }])
+      .mockResolvedValueOnce([]);
+    storage.uploadObject.mockResolvedValue('payment-proofs/a.png');
+    tx.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(0) } });
+    tx.paymentSubmission.create.mockResolvedValue(submission);
+
+    await service.createTenantSubmission(
+      'tenant-1',
+      { billId: 'bill-1', destinationId: 'dest-1', amount: 40, paidOn: '2026-08-01' },
+      { mimetype: 'image/png', size: 12 } as Express.Multer.File,
+    );
+
+    expect(tx.payment.create).not.toHaveBeenCalled();
+  });
+
+  it('creates exactly one Payment on approval', async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.bill.findFirstOrThrow.mockResolvedValue({ id: 'bill-1', amount: new Prisma.Decimal(100), status: 'UNPAID' });
+    tx.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(0) } });
+    tx.paymentDestination.findFirst.mockResolvedValue({ method: 'GCASH' });
+    tx.payment.create.mockResolvedValue({ id: 'pay-1' });
+    tx.paymentSubmission.update.mockResolvedValue({
+      ...submission,
+      status: PaymentSubmissionStatus.APPROVED,
+      payment: { id: 'pay-1' },
+    });
+    tx.kitEvent.updateMany.mockResolvedValue({ count: 0 });
+
+    const result = await service.approveSubmission('sub-1', 'admin-1');
+
+    expect(tx.payment.create).toHaveBeenCalledTimes(1);
+    expect(tx.payment.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          source: 'SUBMISSION',
+          submissionId: 'sub-1',
+          amount: submission.amount,
+        }) as object,
+      }),
+    );
+    expect(result.status).toBe(PaymentSubmissionStatus.APPROVED);
+  });
+
+  it('leaves the submission pending when the confirmed balance no longer covers it', async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.bill.findFirstOrThrow.mockResolvedValue({ id: 'bill-1', amount: new Prisma.Decimal(100) });
+    tx.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(80) } });
+
+    await expect(service.approveSubmission('sub-1', 'admin-1')).rejects.toBeInstanceOf(ConflictException);
+    expect(tx.payment.create).not.toHaveBeenCalled();
+    expect(tx.paymentSubmission.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects a second approval of the same submission', async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue({
+      ...submission,
+      status: PaymentSubmissionStatus.APPROVED,
+    });
+
+    await expect(service.approveSubmission('sub-1', 'admin-1')).rejects.toBeInstanceOf(ConflictException);
+    expect(tx.payment.create).not.toHaveBeenCalled();
+  });
+
+  it('locks the bill before creating the confirmed payment', async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.bill.findFirstOrThrow.mockResolvedValue({ id: 'bill-1', amount: new Prisma.Decimal(100), status: 'UNPAID' });
+    tx.payment.aggregate
+      .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(0) } })
+      .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(40) } });
+    tx.paymentDestination.findFirst.mockResolvedValue({ method: 'GCASH' });
+    tx.payment.create.mockResolvedValue({ id: 'pay-1' });
+    tx.paymentSubmission.update.mockResolvedValue({
+      ...submission,
+      status: PaymentSubmissionStatus.APPROVED,
+      payment: { id: 'pay-1' },
+    });
+    tx.kitEvent.updateMany.mockResolvedValue({ count: 0 });
+
+    await service.approveSubmission('sub-1', 'admin-1');
+
+    expect(tx.$executeRaw).toHaveBeenCalled();
+  });
+
+  it('leaves the bill open after a partial approval', async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.bill.findFirstOrThrow.mockResolvedValue({ id: 'bill-1', amount: new Prisma.Decimal(100), status: 'UNPAID' });
+    tx.payment.aggregate
+      .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(0) } })
+      .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(40) } });
+    tx.paymentDestination.findFirst.mockResolvedValue({ method: 'GCASH' });
+    tx.payment.create.mockResolvedValue({ id: 'pay-1' });
+    tx.paymentSubmission.update.mockResolvedValue({
+      ...submission,
+      status: PaymentSubmissionStatus.APPROVED,
+      payment: { id: 'pay-1' },
+    });
+    tx.kitEvent.updateMany.mockResolvedValue({ count: 0 });
+
+    await service.approveSubmission('sub-1', 'admin-1');
+
+    expect(tx.bill.update).not.toHaveBeenCalled();
+  });
+
+  it('settles the bill when approval covers the remaining balance', async () => {
+    const full = { ...submission, amount: new Prisma.Decimal(100) };
+    client.paymentSubmission.findFirst.mockResolvedValue(full);
+    tx.paymentSubmission.findFirst.mockResolvedValue(full);
+    tx.bill.findFirstOrThrow.mockResolvedValue({ id: 'bill-1', amount: new Prisma.Decimal(100), status: 'UNPAID' });
+    tx.payment.aggregate
+      .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(0) } })
+      .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(100) } });
+    tx.paymentDestination.findFirst.mockResolvedValue({ method: 'GCASH' });
+    tx.payment.create.mockResolvedValue({ id: 'pay-1' });
+    tx.paymentSubmission.update.mockResolvedValue({
+      ...full,
+      status: PaymentSubmissionStatus.APPROVED,
+      payment: { id: 'pay-1' },
+    });
+    tx.kitEvent.updateMany.mockResolvedValue({ count: 0 });
+
+    await service.approveSubmission('sub-1', 'admin-1');
+
+    expect(tx.bill.update).toHaveBeenCalledWith({
+      where: { id: 'bill-1' },
+      data: { status: 'PAID', paidAt: expect.any(Date) as Date },
+    });
+  });
+});

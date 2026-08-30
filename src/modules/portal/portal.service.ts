@@ -1,0 +1,395 @@
+import {
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { BillStatus, PaymentSubmissionStatus, Prisma } from '@prisma/client';
+import { hashPassword, verifyPassword } from 'better-auth/crypto';
+
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../common/constants/confirmed-payment.const';
+import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
+import { dateOnlyToday } from '../../common/utils/date.util';
+import { PrismaService } from '../../core/database/prisma.service';
+import { runInTenantTransaction } from '../../core/database/tenant-context';
+import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { toPaymentResponse, type PaymentResponse } from '../bills/payments.service';
+import {
+  PaymentDestinationResponse,
+  PaymentDestinationsService,
+} from '../payment-destinations/payment-destinations.service';
+import {
+  PaymentSubmissionResponse,
+  PaymentSubmissionsService,
+  toSubmissionResponse,
+} from '../payment-submissions/payment-submissions.service';
+import { FilterPortalBillsDTO } from './dto/filter-portal-bills.dto';
+import { PortalAccountContext } from './portal-session.service';
+
+export interface PortalMeResponse {
+  tenantId: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  role: 'tenant';
+  mustChangePassword: boolean;
+  organization: { id: string; name: string; logo: string | null };
+  residence: {
+    leaseId: string;
+    propertyId: string;
+    propertyName: string;
+    unitId: string;
+    unitNo: string;
+  } | null;
+}
+
+export interface PortalDashboardResponse {
+  totalBalance: string;
+  overdueCount: number;
+  pendingSubmissionCount: number;
+  nextDue: {
+    billId: string;
+    type: string;
+    dueDate: Date;
+    balance: string;
+  } | null;
+}
+
+@Injectable()
+export class PortalService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly submissions: PaymentSubmissionsService,
+    private readonly destinations: PaymentDestinationsService,
+  ) {}
+
+  async getMe(ctx: PortalAccountContext): Promise<PortalMeResponse> {
+    const organization = await this.prisma.organization.findUnique({
+      where: { id: ctx.organizationId },
+      select: { id: true, name: true, logo: true },
+    });
+    if (!organization) throw new NotFoundException('Organization not found');
+
+    const today = dateOnlyToday();
+    const lease = await this.tenantPrisma.client.lease.findFirst({
+      where: {
+        tenantId: ctx.tenantId,
+        terminatedAt: null,
+        startDate: { lte: today },
+        endDate: { gte: today },
+      },
+      orderBy: { startDate: 'desc' },
+      select: {
+        id: true,
+        unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
+      },
+    });
+
+    return {
+      tenantId: ctx.tenantId,
+      firstName: ctx.firstName,
+      lastName: ctx.lastName,
+      email: ctx.email,
+      role: 'tenant',
+      mustChangePassword: ctx.mustChangePassword,
+      organization,
+      residence: lease
+        ? {
+            leaseId: lease.id,
+            propertyId: lease.unit.property.id,
+            propertyName: lease.unit.property.name,
+            unitId: lease.unit.id,
+            unitNo: lease.unit.unitNo,
+          }
+        : null,
+    };
+  }
+
+  async changePassword(
+    ctx: PortalAccountContext,
+    currentPassword: string,
+    newPassword: string,
+    currentSessionId: string,
+  ): Promise<{ ok: true }> {
+    const account = await this.prisma.account.findFirst({
+      where: { userId: ctx.userId, providerId: 'credential' },
+    });
+    if (!account?.password) throw new UnauthorizedException('Password sign-in is not available');
+
+    const valid = await verifyPassword({ hash: account.password, password: currentPassword });
+    if (!valid) throw new UnauthorizedException('Current password is incorrect');
+
+    await runInTenantTransaction(this.prisma, ctx.organizationId, async (tx) => {
+      await tx.account.update({
+        where: { id: account.id },
+        data: { password: await hashPassword(newPassword) },
+      });
+      await tx.tenantAccount.update({
+        where: { tenantId: ctx.tenantId },
+        data: { mustChangePassword: false },
+      });
+      await tx.session.deleteMany({
+        where: { userId: ctx.userId, id: { not: currentSessionId } },
+      });
+    });
+
+    return { ok: true };
+  }
+
+  async getDashboard(ctx: PortalAccountContext): Promise<PortalDashboardResponse> {
+    const today = dateOnlyToday();
+    const bills = await this.tenantPrisma.client.bill.findMany({
+      where: { lease: { tenantId: ctx.tenantId }, status: BillStatus.UNPAID },
+      select: {
+        id: true,
+        type: true,
+        amount: true,
+        dueDate: true,
+        payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
+      },
+      orderBy: { dueDate: 'asc' },
+    });
+
+    let total = new Prisma.Decimal(0);
+    let overdueCount = 0;
+    let nextDue: PortalDashboardResponse['nextDue'] = null;
+
+    for (const bill of bills) {
+      const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
+      const balance = bill.amount.minus(paid);
+      if (balance.lte(0)) continue;
+      total = total.plus(balance);
+      if (bill.dueDate < today) overdueCount += 1;
+      if (!nextDue) {
+        nextDue = { billId: bill.id, type: bill.type, dueDate: bill.dueDate, balance: balance.toFixed(2) };
+      }
+    }
+
+    const pendingSubmissionCount = await this.tenantPrisma.client.paymentSubmission.count({
+      where: { tenantId: ctx.tenantId, status: PaymentSubmissionStatus.PENDING_REVIEW },
+    });
+
+    return {
+      totalBalance: total.toFixed(2),
+      overdueCount,
+      pendingSubmissionCount,
+      nextDue,
+    };
+  }
+
+  async getBills(ctx: PortalAccountContext, query: FilterPortalBillsDTO): Promise<PaginatedResponse<unknown>> {
+    const where: Prisma.BillWhereInput = {
+      lease: { tenantId: ctx.tenantId },
+      ...(query.status && { status: query.status }),
+      ...(query.type && { type: query.type }),
+    };
+
+    const [bills, total] = await Promise.all([
+      this.tenantPrisma.client.bill.findMany({
+        where,
+        orderBy: { dueDate: 'desc' },
+        skip: (query.page - 1) * query.limit,
+        take: query.limit,
+        include: {
+          payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
+          submissions: {
+            orderBy: { createdAt: 'desc' },
+            select: { id: true, status: true, amount: true },
+            take: 1,
+          },
+        },
+      }),
+      this.tenantPrisma.client.bill.count({ where }),
+    ]);
+
+    return toPaginated(
+      bills.map((bill) => {
+        const paidAmount = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
+        const remaining = bill.amount.minus(paidAmount);
+        const latestSubmission = bill.submissions[0] ?? null;
+        return {
+          id: bill.id,
+          type: bill.type,
+          amount: bill.amount,
+          paidAmount,
+          balance: remaining.lessThan(0) ? new Prisma.Decimal(0) : remaining,
+          dueDate: bill.dueDate,
+          status: bill.status,
+          paidAt: bill.paidAt,
+          latestSubmission,
+          pendingSubmission:
+            latestSubmission?.status === PaymentSubmissionStatus.PENDING_REVIEW ? latestSubmission : null,
+        };
+      }),
+      total,
+      query,
+    );
+  }
+
+  async getBill(ctx: PortalAccountContext, billId: string) {
+    const bill = await this.tenantPrisma.client.bill.findFirst({
+      where: { id: billId, lease: { tenantId: ctx.tenantId } },
+      include: {
+        payments: { orderBy: { paidOn: 'desc' } },
+        submissions: { orderBy: { createdAt: 'desc' }, include: { payment: true } },
+        lease: {
+          select: {
+            id: true,
+            rentCharges: true,
+            unit: { select: { unitNo: true, property: { select: { id: true, name: true } } } },
+          },
+        },
+      },
+    });
+    if (!bill) throw new NotFoundException('Bill not found');
+
+    const confirmed = bill.payments.filter((payment) => payment.voidedAt === null);
+    const paidAmount = confirmed.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
+    const remaining = bill.amount.minus(paidAmount);
+
+    return {
+      id: bill.id,
+      type: bill.type,
+      amount: bill.amount,
+      paidAmount,
+      balance: remaining.lessThan(0) ? new Prisma.Decimal(0) : remaining,
+      dueDate: bill.dueDate,
+      status: bill.status,
+      paidAt: bill.paidAt,
+      notes: bill.notes,
+      utilityDetail: bill.utilityDetail,
+      lease: bill.lease,
+      payments: bill.payments.filter((payment) => payment.voidedAt === null).map(toPaymentResponse),
+      submissions: bill.submissions.map((row) => toSubmissionResponse(row)),
+    };
+  }
+
+  async getDestinationsForBill(ctx: PortalAccountContext, billId: string): Promise<PaymentDestinationResponse[]> {
+    const bill = await this.tenantPrisma.client.bill.findFirst({
+      where: { id: billId, lease: { tenantId: ctx.tenantId } },
+      select: { lease: { select: { unit: { select: { propertyId: true } } } } },
+    });
+    if (!bill) throw new NotFoundException('Bill not found');
+    return this.destinations.getEffectiveDestinations(bill.lease.unit.propertyId);
+  }
+
+  async getSubmissions(ctx: PortalAccountContext): Promise<PaymentSubmissionResponse[]> {
+    const rows = await this.tenantPrisma.client.paymentSubmission.findMany({
+      where: { tenantId: ctx.tenantId },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        tenant: { select: { id: true, firstName: true, lastName: true } },
+        bill: {
+          select: {
+            id: true,
+            type: true,
+            amount: true,
+            dueDate: true,
+            status: true,
+            lease: {
+              select: {
+                unit: { select: { unitNo: true, property: { select: { id: true, name: true } } } },
+              },
+            },
+          },
+        },
+        payment: true,
+      },
+    });
+    return rows.map((row) => toSubmissionResponse(row));
+  }
+
+  async getSubmission(ctx: PortalAccountContext, id: string): Promise<PaymentSubmissionResponse> {
+    const row = await this.tenantPrisma.client.paymentSubmission.findFirst({
+      where: { id, tenantId: ctx.tenantId },
+      include: {
+        tenant: { select: { id: true, firstName: true, lastName: true } },
+        bill: {
+          select: {
+            id: true,
+            type: true,
+            amount: true,
+            dueDate: true,
+            status: true,
+            lease: {
+              select: {
+                unit: { select: { unitNo: true, property: { select: { id: true, name: true } } } },
+              },
+            },
+          },
+        },
+        payment: true,
+      },
+    });
+    if (!row) throw new NotFoundException('Payment submission not found');
+    return toSubmissionResponse(row);
+  }
+
+  async getPayments(ctx: PortalAccountContext): Promise<(PaymentResponse & { bill: { id: string; type: string } })[]> {
+    const payments = await this.tenantPrisma.client.payment.findMany({
+      where: { bill: { lease: { tenantId: ctx.tenantId } }, voidedAt: null },
+      include: { bill: { select: { id: true, type: true } } },
+      orderBy: { paidOn: 'desc' },
+    });
+    return payments.map((payment) => ({ ...toPaymentResponse(payment), bill: payment.bill }));
+  }
+
+  async getPayment(ctx: PortalAccountContext, id: string): Promise<PaymentResponse> {
+    const payment = await this.tenantPrisma.client.payment.findFirst({
+      where: { id, bill: { lease: { tenantId: ctx.tenantId } }, voidedAt: null },
+    });
+    if (!payment) throw new NotFoundException('Payment not found');
+    return toPaymentResponse(payment);
+  }
+
+  async createSubmission(
+    tenantId: string,
+    body: Parameters<PaymentSubmissionsService['createTenantSubmission']>[1],
+    proof: Express.Multer.File,
+    idempotencyKey?: string,
+  ) {
+    return this.submissions.createTenantSubmission(tenantId, body, proof, idempotencyKey);
+  }
+
+  async cancelSubmission(tenantId: string, id: string) {
+    return this.submissions.cancelTenantSubmission(tenantId, id);
+  }
+
+  async streamSubmissionProof(ctx: PortalAccountContext, id: string): Promise<string> {
+    const row = await this.tenantPrisma.client.paymentSubmission.findFirst({
+      where: { id, tenantId: ctx.tenantId },
+      select: { proofKey: true },
+    });
+    if (!row) throw new NotFoundException('Proof not found');
+    return row.proofKey;
+  }
+
+  async streamPaymentProof(ctx: PortalAccountContext, id: string): Promise<string> {
+    const row = await this.tenantPrisma.client.payment.findFirst({
+      where: { id, bill: { lease: { tenantId: ctx.tenantId } }, voidedAt: null },
+      select: { receiptKey: true },
+    });
+    if (!row?.receiptKey) throw new NotFoundException('Proof not found');
+    return row.receiptKey;
+  }
+
+  async streamDestinationQr(ctx: PortalAccountContext, id: string): Promise<string> {
+    const destination = await this.tenantPrisma.client.paymentDestination.findFirst({
+      where: { id, isEnabled: true, organizationId: ctx.organizationId },
+    });
+    if (!destination) throw new NotFoundException('Payment destination not found');
+
+    const leases = await this.tenantPrisma.client.lease.findMany({
+      where: { tenantId: ctx.tenantId, terminatedAt: null },
+      select: { unit: { select: { propertyId: true } } },
+    });
+    const propertyIds = [...new Set(leases.map((lease) => lease.unit.propertyId))];
+    const effective = (
+      await Promise.all(propertyIds.map((propertyId) => this.destinations.getEffectiveDestinations(propertyId)))
+    ).flat();
+    if (!effective.some((row) => row.id === id)) {
+      throw new NotFoundException('Payment destination not found');
+    }
+    return destination.qrImageKey;
+  }
+}

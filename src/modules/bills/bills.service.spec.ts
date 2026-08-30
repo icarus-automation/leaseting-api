@@ -9,6 +9,7 @@ describe('BillsService', () => {
   const client = {
     lease: { findFirst: jest.fn() },
     bill: { create: jest.fn(), findFirst: jest.fn(), update: jest.fn(), delete: jest.fn() },
+    payment: { count: jest.fn() },
   };
   const storage = { publicUrl: jest.fn((key: string) => `/media/${key}`) };
 
@@ -24,6 +25,22 @@ describe('BillsService', () => {
     status: BillStatus.UNPAID,
     amount,
     payments: [{ amount: new Prisma.Decimal(40) }],
+  };
+  const paymentRow = {
+    id: 'pay-1',
+    amount: new Prisma.Decimal(40),
+    paidOn: new Date('2026-07-01'),
+    method: 'CASH',
+    referenceNo: null,
+    notes: 'Office collection',
+    receiptKey: null,
+    source: 'STAFF',
+    voidedAt: null,
+    voidReason: null,
+    createdByUserId: 'user-1',
+    billId: 'bill-1',
+    submissionId: null,
+    createdAt: new Date(),
   };
 
   beforeEach(() => jest.clearAllMocks());
@@ -46,6 +63,7 @@ describe('BillsService', () => {
 
     it('rejects deleting bills with recorded payments', async () => {
       client.bill.findFirst.mockResolvedValue(partiallyPaidBill);
+      client.payment.count.mockResolvedValue(1);
 
       await expect(service.deleteBill('bill-1')).rejects.toBeInstanceOf(ConflictException);
       expect(client.bill.delete).not.toHaveBeenCalled();
@@ -64,7 +82,7 @@ describe('BillsService', () => {
 
   describe('payment totals', () => {
     it('exposes paidAmount and balance on list items', async () => {
-      client.bill.findFirst.mockResolvedValue({ ...partiallyPaidBill, lease: {} });
+      client.bill.findFirst.mockResolvedValue({ ...partiallyPaidBill, lease: {}, payments: [paymentRow] });
 
       const detail = await service.getBill('bill-1');
 
@@ -73,7 +91,7 @@ describe('BillsService', () => {
     });
 
     it('treats legacy paid bills without payments as settled', async () => {
-      client.bill.findFirst.mockResolvedValue({ ...paidBill, lease: {} });
+      client.bill.findFirst.mockResolvedValue({ ...paidBill, lease: {}, payments: [] });
 
       const detail = await service.getBill('bill-1');
 

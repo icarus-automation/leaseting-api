@@ -12,6 +12,7 @@ import {
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
+import { OrgRoles } from '@thallesp/nestjs-better-auth';
 import { FileInterceptor } from '@nestjs/platform-express';
 
 import { buildImageUploadPipe } from '../../common/pipes/image-upload.pipe';
@@ -24,17 +25,16 @@ import { FilterBillsDTO } from './dto/filter-bills.dto';
 import { UpdateBillDTO } from './dto/update-bill.dto';
 import { CreateUtilityRunDTO, PreviewUtilityRunDTO } from './dto/utility-run.dto';
 import { ManualReminderResult, PaymentRemindersService } from './payment-reminders.service';
-import { PaymentResponse, PaymentsService } from './payments.service';
 import { RentBillingService, RentRunResult } from './rent-billing.service';
 import { UtilityRunPreviewRow, UtilityRunResult, UtilityRunsService } from './utility-runs.service';
 
 // Creation nests under the owning lease; single-bill operations are flat
 // (org scoping + RLS already bound the rows to the caller's tenant).
 @Controller()
+@OrgRoles(['owner', 'admin', 'member'])
 export class BillsController {
   constructor(
     private readonly billsService: BillsService,
-    private readonly paymentsService: PaymentsService,
     private readonly rentBilling: RentBillingService,
     private readonly paymentReminders: PaymentRemindersService,
     private readonly utilityRuns: UtilityRunsService,
@@ -101,18 +101,6 @@ export class BillsController {
     return this.billsService.updateBill(id, body);
   }
 
-  // One-click settle kept for the dashboard: records a cash payment for the
-  // remaining balance instead of blindly flipping the status.
-  @Post('bills/:id/pay')
-  async markBillPaid(@Param('id', ParseUUIDPipe) id: string): Promise<PaymentResponse> {
-    return this.paymentsService.settleBill(id);
-  }
-
-  /**
-   * Text this bill's tenant now, from a collections report, instead of waiting
-   * for the 09:00 ladder. Costs a real SMS credit and reaches a real person —
-   * the caller is expected to have confirmed with the operator first.
-   */
   @Post('bills/:id/remind')
   async remindBill(@Param('id', ParseUUIDPipe) id: string): Promise<ManualReminderResult> {
     return this.paymentReminders.sendManualReminder(this.tenantPrisma.organizationId, id);

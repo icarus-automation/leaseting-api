@@ -21,13 +21,13 @@
     "db:ensure-owner-role": "bun scripts/ensure-owner-role.ts",
     "db:migrate:deploy": "prisma migrate deploy",
     "db:seed": "bun prisma/seeds/index.ts",
-    "db:seed:demo": "bun prisma/seeds/demo.ts",
     "db:seed:prod": "bun prisma/seeds/prod.ts"
   },
   "dependencies": {
     "@ai-sdk/deepseek": "^3.0.28",
     "@ai-sdk/openai-compatible": "^3.0.30",
     "@aws-sdk/client-s3": "^3.1079.0",
+    "@better-auth/expo": "1.6.23",
     "@nestjs/common": "^11.0.1",
     "@nestjs/core": "^11.0.1",
     "@nestjs/mapped-types": "^2.1.1",

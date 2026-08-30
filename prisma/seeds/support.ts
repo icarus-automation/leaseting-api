@@ -12,8 +12,7 @@ import { DEFAULT_CHARGE_ITEMS } from '../../src/modules/charge-items/charge-item
 import { DEFAULT_PROPERTY_TYPE_NAMES } from '../../src/modules/property-types/property-type.defaults';
 
 /**
- * Fixture machinery shared by the demo seed (prisma/seeds/demo.ts) and the
- * production one (prisma/seeds/prod-data.ts).
+ * Fixture machinery for the production opening seed (prisma/seeds/prod-data.ts).
  *
  * Bills, payments and reminder texts are built through the same utilities the
  * app itself uses — `rentDueDate`, `computeUtilityBreakdown`,
@@ -72,7 +71,7 @@ const TRACED_OFFSET_X = (1 - TRACED_SCALE_X) / 2;
  * normalized against the framed image, so leaving x alone would smear every
  * room across the full width of the new plan.
  *
- * Neither seed writes a plan image — the real one is uploaded through the app —
+ * The seed does not write a plan image — the real one is uploaded through the app —
  * so this holds only if that upload is the same drawing fitted (padded left and
  * right) to 16:9. A tighter crop, or a different drawing, means re-mapping the
  * units in the app, which is the authority on its own geometry anyway.

@@ -1,12 +1,25 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { BillStatus, KitEventStatus, Payment, PaymentMethod, Prisma } from '@prisma/client';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import {
+  BillStatus,
+  KitEventStatus,
+  Payment,
+  PaymentSource,
+  Prisma,
+} from '@prisma/client';
 
+import { CONFIRMED_PAYMENT_WHERE } from '../../common/constants/confirmed-payment.const';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { rentOverdueKey } from '../kit/kit-event.util';
 import { CreatePaymentDTO } from './dto/create-payment.dto';
+import { VoidPaymentDTO } from './dto/void-payment.dto';
 
 /**
  * Retires Kit's overdue notice for a bill that has just been settled.
@@ -16,27 +29,73 @@ import { CreatePaymentDTO } from './dto/create-payment.dto';
  * A pure key builder is imported rather than the Kit service, so bills gain no
  * dependency on the Kit module.
  */
-async function retireOverdueNotice(tx: Prisma.TransactionClient, billId: string): Promise<void> {
+export async function retireOverdueNotice(tx: Prisma.TransactionClient, billId: string): Promise<void> {
   await tx.kitEvent.updateMany({
     where: { dedupeKey: rentOverdueKey(billId), status: KitEventStatus.ACTIVE },
     data: { status: KitEventStatus.RESOLVED, resolvedAt: new Date() },
   });
 }
 
+export async function sumConfirmedPayments(
+  tx: Prisma.TransactionClient,
+  billId: string,
+): Promise<Prisma.Decimal> {
+  const { _sum } = await tx.payment.aggregate({
+    where: { billId, ...CONFIRMED_PAYMENT_WHERE },
+    _sum: { amount: true },
+  });
+  return _sum.amount ?? new Prisma.Decimal(0);
+}
+
+export async function lockBill(tx: Prisma.TransactionClient, billId: string): Promise<void> {
+  // ids are TEXT (Prisma String @default(uuid())), not Postgres uuid.
+  await tx.$executeRaw`SELECT 1 FROM bills WHERE id = ${billId} FOR UPDATE`;
+}
+
+export async function recomputeBillSettlement(
+  tx: Prisma.TransactionClient,
+  billId: string,
+): Promise<void> {
+  const bill = await tx.bill.findFirstOrThrow({ where: { id: billId } });
+  const paid = await sumConfirmedPayments(tx, billId);
+  if (paid.gte(bill.amount)) {
+    if (bill.status !== BillStatus.PAID) {
+      await tx.bill.update({
+        where: { id: billId },
+        data: { status: BillStatus.PAID, paidAt: new Date() },
+      });
+    }
+    await retireOverdueNotice(tx, billId);
+    return;
+  }
+
+  if (bill.status === BillStatus.PAID) {
+    await tx.bill.update({
+      where: { id: billId },
+      data: { status: BillStatus.UNPAID, paidAt: null },
+    });
+  }
+}
+
 export interface PaymentResponse {
   id: string;
   amount: Prisma.Decimal;
   paidOn: Date;
-  method: PaymentMethod;
+  method: Payment['method'];
   referenceNo: string | null;
   notes: string | null;
-  /** Proof of payment served through the media proxy; null when none uploaded. */
-  receiptUrl: string | null;
+  hasReceipt: boolean;
+  source: PaymentSource;
+  isVoided: boolean;
+  voidedAt: Date | null;
+  voidReason: string | null;
+  createdByUserId: string | null;
   billId: string;
+  submissionId: string | null;
   createdAt: Date;
 }
 
-export function toPaymentResponse(payment: Payment, storage: R2StorageService): PaymentResponse {
+export function toPaymentResponse(payment: Payment): PaymentResponse {
   return {
     id: payment.id,
     amount: payment.amount,
@@ -44,8 +103,14 @@ export function toPaymentResponse(payment: Payment, storage: R2StorageService): 
     method: payment.method,
     referenceNo: payment.referenceNo,
     notes: payment.notes,
-    receiptUrl: payment.receiptKey ? storage.publicUrl(payment.receiptKey) : null,
+    hasReceipt: Boolean(payment.receiptKey),
+    source: payment.source,
+    isVoided: payment.voidedAt !== null,
+    voidedAt: payment.voidedAt,
+    voidReason: payment.voidReason,
+    createdByUserId: payment.createdByUserId,
     billId: payment.billId,
+    submissionId: payment.submissionId,
     createdAt: payment.createdAt,
   };
 }
@@ -58,13 +123,15 @@ export class PaymentsService {
     private readonly storage: R2StorageService,
   ) {}
 
-  // Partial payments accumulate until they cover the bill; overpaying is
-  // rejected so the books never show negative balances.
   async recordPayment(
     billId: string,
     body: CreatePaymentDTO,
+    actorUserId: string,
     receipt?: Express.Multer.File,
   ): Promise<PaymentResponse> {
+    const memo = body.notes.trim();
+    if (!memo) throw new UnprocessableEntityException('A collection memo is required');
+
     const bill = await this.tenantPrisma.client.bill.findFirst({ where: { id: billId } });
     if (!bill) throw new NotFoundException('Bill not found');
     if (bill.status === BillStatus.PAID) {
@@ -74,7 +141,8 @@ export class PaymentsService {
     const receiptKey = receipt ? await this.storage.uploadObject(receipt, 'payment-receipts') : null;
     try {
       const payment = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
-        const paid = await this.sumPayments(tx, billId);
+        await lockBill(tx, billId);
+        const paid = await sumConfirmedPayments(tx, billId);
         const amount = new Prisma.Decimal(body.amount);
         if (paid.plus(amount).greaterThan(bill.amount)) {
           const balance = bill.amount.minus(paid);
@@ -89,21 +157,17 @@ export class PaymentsService {
             paidOn: new Date(body.paidOn),
             method: body.method,
             referenceNo: body.referenceNo?.trim() || null,
-            notes: body.notes?.trim() || null,
+            notes: memo,
             receiptKey,
+            source: PaymentSource.STAFF,
+            createdByUserId: actorUserId,
           },
         });
 
-        if (paid.plus(amount).gte(bill.amount)) {
-          await tx.bill.update({
-            where: { id: billId },
-            data: { status: BillStatus.PAID, paidAt: new Date() },
-          });
-          await retireOverdueNotice(tx, billId);
-        }
+        await recomputeBillSettlement(tx, billId);
         return created;
       });
-      return toPaymentResponse(payment, this.storage);
+      return toPaymentResponse(payment);
     } catch (error) {
       if (receiptKey) await this.storage.deleteObject(receiptKey);
       throw error;
@@ -118,66 +182,43 @@ export class PaymentsService {
       where: { billId },
       orderBy: { paidOn: 'desc' },
     });
-    return payments.map((payment) => toPaymentResponse(payment, this.storage));
+    return payments.map(toPaymentResponse);
   }
 
-  // Removing a payment reopens the bill when what's left no longer covers it.
-  async deletePayment(id: string): Promise<PaymentResponse> {
+  async getPayment(id: string): Promise<Payment> {
+    const payment = await this.tenantPrisma.client.payment.findFirst({ where: { id } });
+    if (!payment) throw new NotFoundException('Payment not found');
+    return payment;
+  }
+
+  async voidPayment(id: string, body: VoidPaymentDTO, actorUserId: string): Promise<PaymentResponse> {
     const existing = await this.tenantPrisma.client.payment.findFirst({ where: { id } });
     if (!existing) throw new NotFoundException('Payment not found');
-
-    await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
-      await tx.payment.delete({ where: { id } });
-      const bill = await tx.bill.findFirstOrThrow({ where: { id: existing.billId } });
-      const paid = await this.sumPayments(tx, existing.billId);
-      if (bill.status === BillStatus.PAID && paid.lessThan(bill.amount)) {
-        await tx.bill.update({
-          where: { id: bill.id },
-          data: { status: BillStatus.UNPAID, paidAt: null },
-        });
-      }
-    });
-
-    // Row is gone; a leaked object is not worth failing the request over.
-    if (existing.receiptKey) await this.storage.deleteObject(existing.receiptKey);
-    return toPaymentResponse(existing, this.storage);
-  }
-
-  /** One-click "mark as paid": records a cash payment for the open balance. */
-  async settleBill(billId: string): Promise<PaymentResponse> {
-    const bill = await this.tenantPrisma.client.bill.findFirst({ where: { id: billId } });
-    if (!bill) throw new NotFoundException('Bill not found');
-    if (bill.status === BillStatus.PAID) {
-      throw new ConflictException('Bill is already paid');
+    if (existing.voidedAt) {
+      throw new ConflictException('Payment is already voided');
     }
 
-    const payment = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
-      const paid = await this.sumPayments(tx, billId);
-      const balance = bill.amount.minus(paid);
-      if (balance.lte(0)) throw new ConflictException('Bill is already paid');
+    const reason = body.reason.trim();
+    if (!reason) throw new UnprocessableEntityException('A void reason is required');
 
-      const created = await tx.payment.create({
+    const payment = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      await lockBill(tx, existing.billId);
+      const current = await tx.payment.findFirst({ where: { id } });
+      if (!current) throw new NotFoundException('Payment not found');
+      if (current.voidedAt) throw new ConflictException('Payment is already voided');
+
+      const updated = await tx.payment.update({
+        where: { id },
         data: {
-          organizationId: this.tenantPrisma.organizationId,
-          billId,
-          amount: balance,
-          paidOn: new Date(),
-          method: PaymentMethod.CASH,
-          notes: 'Marked as paid',
+          voidedAt: new Date(),
+          voidedByUserId: actorUserId,
+          voidReason: reason,
         },
       });
-      await tx.bill.update({
-        where: { id: billId },
-        data: { status: BillStatus.PAID, paidAt: new Date() },
-      });
-      await retireOverdueNotice(tx, billId);
-      return created;
+      await recomputeBillSettlement(tx, existing.billId);
+      return updated;
     });
-    return toPaymentResponse(payment, this.storage);
-  }
 
-  private async sumPayments(tx: Prisma.TransactionClient, billId: string): Promise<Prisma.Decimal> {
-    const { _sum } = await tx.payment.aggregate({ where: { billId }, _sum: { amount: true } });
-    return _sum.amount ?? new Prisma.Decimal(0);
+    return toPaymentResponse(payment);
   }
 }

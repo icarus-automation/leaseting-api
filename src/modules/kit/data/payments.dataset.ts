@@ -60,6 +60,7 @@ export const paymentsDataset = defineDataset({
     const payments = await client.payment.findMany({
       where: {
         paidOn: { gte: from, lte: to },
+        voidedAt: null,
         ...(filters.method ? { method: filters.method } : {}),
         ...(filters.propertyId ? { bill: { lease: { unit: { propertyId: filters.propertyId } } } } : {}),
         ...(filters.tenantId ? { bill: { lease: { tenantId: filters.tenantId } } } : {}),

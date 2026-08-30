@@ -11,6 +11,7 @@ import {
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
+import { OrgRoles } from '@thallesp/nestjs-better-auth';
 import { FileInterceptor } from '@nestjs/platform-express';
 
 import { buildImageUploadPipe } from '../../common/pipes/image-upload.pipe';
@@ -22,6 +23,7 @@ import { UpdateTenantDTO } from './dto/update-tenant.dto';
 import { TenantDetail, TenantListItem, TenantResponse, TenantsService } from './tenants.service';
 
 @Controller('tenants')
+@OrgRoles(['owner', 'admin', 'member'])
 export class TenantsController {
   constructor(
     private readonly tenantsService: TenantsService,

@@ -11,7 +11,7 @@ import {
   Query,
   Res,
 } from '@nestjs/common';
-import { Session } from '@thallesp/nestjs-better-auth';
+import { OrgRoles, Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Response } from 'express';
 
@@ -38,6 +38,7 @@ import { GridQueryResult, KitQueryService } from './query/kit-query.service';
  * user, because a transcript is private to whoever held it.
  */
 @Controller()
+@OrgRoles(['owner', 'admin', 'member'])
 export class KitController {
   constructor(
     private readonly kitService: KitService,

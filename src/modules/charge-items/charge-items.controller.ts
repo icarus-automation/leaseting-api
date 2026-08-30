@@ -1,10 +1,13 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 
+import { OrgRoles } from '@thallesp/nestjs-better-auth';
+
 import { ChargeItemResponse, ChargeItemsService } from './charge-items.service';
 import { CreateChargeItemDTO } from './dto/create-charge-item.dto';
 import { UpdateChargeItemDTO } from './dto/update-charge-item.dto';
 
 @Controller('charge-items')
+@OrgRoles(['owner', 'admin', 'member'])
 export class ChargeItemsController {
   constructor(private readonly chargeItemsService: ChargeItemsService) {}
 

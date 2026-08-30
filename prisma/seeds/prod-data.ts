@@ -1,7 +1,12 @@
-import { BillType, PaymentMethod, Prisma } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+
+import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { BillType, PaymentMethod, Prisma, TenantAccountStatus } from '@prisma/client';
 import { addDays, addMonths, addYears, subDays, subMonths } from 'date-fns';
 
 import { rentDueDate } from '../../src/modules/bills/billing-period.util';
+import { createCredentialUser } from '../../src/core/auth/provisioning';
+import { env } from '../../src/core/config/env.config';
 import { prisma } from '../../src/core/database/prisma.client';
 import {
   DEMO_RENT_PATTERNS,
@@ -23,16 +28,15 @@ import {
 /**
  * Production opening data for the organization created by prisma/seeds/index.ts.
  *
- * One boarding house — Brickstone, its eight units already carrying the
- * outlines traced in the app — with two months of trading: rent settled, one
- * tenant overdue and chased by SMS, one part payment, one lease running out,
- * and three vacancies. Five tenancies is enough to make every screen
- * (dashboard, receivables, delinquency, SOA, Kit) show real numbers on day one
- * instead of an empty state.
+ * One boarding house — Brickstone, eight mapped units — with seven months of
+ * trading: rent settled, one tenant overdue and chased by SMS, one part
+ * payment, one lease running out, Ace on Residence Care with open bills, and
+ * two vacancies. Bills, an organization GCash destination, and portal logins
+ * are included so the admin app and Residence Care can be used on day one.
  *
- * Seeds no files. R2 starts empty on a fresh install, so the floor plan is
- * uploaded through the app at go-live — the same drawing the outlines below
- * were mapped against.
+ * The floor plan is still uploaded through the app at go-live — the outlines
+ * below were mapped against that drawing. A placeholder GCash QR is uploaded
+ * to R2 when credentials are present; replace it in Settings with the real one.
  *
  * Idempotent: it skips if the property already exists, so re-running after a
  * redeploy adds nothing.
@@ -129,6 +133,64 @@ const UNIT_OUTLINES: Record<string, Prisma.InputJsonValue> = {
   },
 };
 
+/** 1×1 PNG — replace with the real GCash QR in Settings after go-live. */
+const SEED_QR_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+async function uploadSeedGcashQr(): Promise<string> {
+  const key = `payment-destination-qr/${randomUUID()}.png`;
+  const s3 = new S3Client({
+    region: 'auto',
+    endpoint: `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+    credentials: {
+      accessKeyId: env.R2_ACCESS_KEY_ID,
+      secretAccessKey: env.R2_SECRET_ACCESS_KEY,
+    },
+  });
+  await s3.send(
+    new PutObjectCommand({
+      Bucket: env.R2_BUCKET,
+      Key: key,
+      Body: SEED_QR_PNG,
+      ContentType: 'image/png',
+    }),
+  );
+  return key;
+}
+
+async function provisionResidenceCare(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  tenant: { id: string; firstName: string; lastName: string },
+  email: string,
+  password: string,
+): Promise<void> {
+  const normalized = email.trim().toLowerCase();
+  const user = await createCredentialUser(tx, {
+    name: `${tenant.firstName} ${tenant.lastName}`.trim(),
+    email: normalized,
+    password,
+  });
+  await tx.member.create({
+    data: { organizationId, userId: user.id, role: 'tenant' },
+  });
+  await tx.tenantAccount.create({
+    data: {
+      organizationId,
+      tenantId: tenant.id,
+      userId: user.id,
+      status: TenantAccountStatus.ACTIVE,
+      mustChangePassword: false,
+    },
+  });
+  await tx.tenant.update({
+    where: { id: tenant.id },
+    data: { email: normalized },
+  });
+}
+
 export async function seedProdData(): Promise<void> {
   const organization = await prisma.organization.findUnique({ where: { slug: ORG_SLUG } });
   if (!organization) {
@@ -163,6 +225,16 @@ export async function seedProdData(): Promise<void> {
   const periods = Array.from({ length: MONTHS_TRADING + 1 }, (_, month) =>
     periodOf(addMonths(opened, month)),
   );
+
+  let qrImageKey = 'payment-destination-qr/seed-gcash.png';
+  try {
+    qrImageKey = await uploadSeedGcashQr();
+  } catch (error) {
+    console.warn(
+      'Could not upload the seed GCash QR to R2. Replace it in Settings after go-live.',
+      error instanceof Error ? error.message : error,
+    );
+  }
 
   await prisma.$transaction(async (tx) => {
     const ctx: SeedContext = { tx, organizationId: organization.id };
@@ -218,6 +290,22 @@ export async function seedProdData(): Promise<void> {
         },
       });
     }
+
+    await tx.paymentDestination.create({
+      data: {
+        organizationId: organization.id,
+        displayName: 'Brickstone GCash',
+        method: PaymentMethod.GCASH,
+        accountName: 'Brickstone Boarding House',
+        accountNumber: '09178000001',
+        instructions: 'Send via GCash. Put your unit number in the message.',
+        isEnabled: true,
+        displayOrder: 0,
+        propertyId: null,
+        qrImageKey,
+        createdAt: opened,
+      },
+    });
 
     const createTenant = (data: {
       firstName: string;
@@ -302,6 +390,7 @@ export async function seedProdData(): Promise<void> {
       juanKwh = nextKwh;
       juanCubic = nextCubic;
     }
+    await provisionResidenceCare(tx, organization.id, juan, 'juan.delacruz@gmail.com', 'juan101rent');
 
     // ── 102 · Maria Santos — high default risk, and chased ─────────────────
     // Paid for five months, slipping a little further each time, then stopped
@@ -370,6 +459,7 @@ export async function seedProdData(): Promise<void> {
         'OVERDUE_2',
       );
     }
+    await provisionResidenceCare(tx, organization.id, maria, 'maria.santos@gmail.com', 'maria102rent');
 
     // ── 103 · Jose Ramirez — paid up, next month already raised ────────────
     // Rent is generated ahead of its due date, so an unpaid future bill is a
@@ -399,6 +489,7 @@ export async function seedProdData(): Promise<void> {
       ['auto', 'auto', 'auto', 'unpaid'],
       { method: PaymentMethod.BANK_TRANSFER, referenceNo: 'BPI-449021' },
     );
+    await provisionResidenceCare(tx, organization.id, jose, 'jose.ramirez@gmail.com', 'jose103rent');
 
     // ── 104 · Ana Reyes — lease running out ────────────────────────────────
     // A three-month contract signed at opening, so it expires inside two
@@ -427,6 +518,7 @@ export async function seedProdData(): Promise<void> {
       method: PaymentMethod.GCASH,
       referenceNo: 'GC-9120744',
     });
+    await provisionResidenceCare(tx, organization.id, ana, 'ana.reyes@gmail.com', 'ana104rent');
 
     // ── 105 · Mark Anthony Bello — payment drift ───────────────────────────
     // The case the delinquency read exists for. Every one of these months was
@@ -470,34 +562,38 @@ export async function seedProdData(): Promise<void> {
       thisPeriod,
       electricity(subDays(today, 33), subDays(today, 3), 880, 968),
     );
+    await provisionResidenceCare(tx, organization.id, mark, 'ma.bello@gmail.com', 'mark105rent');
 
-    // ── 106 · Benedicto Ocampo — moved out ─────────────────────────
-    // A finished tenancy: the lease ran its term, rent settled, tenant
-    // archived. Without one, "my former tenants" and "leases that have ended"
-    // both come back empty on a fresh install, so neither the scope filter nor
-    // the status filter has anything to prove itself on.
-    const benStart = dateOnly(subMonths(today, 14));
-    const ben = await createTenant({
-      firstName: 'Benedicto',
-      lastName: 'Ocampo',
-      email: 'b.ocampo@gmail.com',
-      contactNo: '09225551234',
-      notes: 'Moved out at the end of his term. Deposit returned in full.',
-      createdAt: benStart,
+    // ── 106 · Ace Pasiliao — Residence Care ────────────────────────────────
+    // Replaces the former-tenant fixture so the mobile app has a live unpaid
+    // bill and a real login (acegabriel0809@gmail.com). Two open rent months
+    // so Pay is not an empty state the first time someone opens the app.
+    const aceStart = dateOnly(subMonths(today, 3));
+    const ace = await createTenant({
+      firstName: 'Ace Gabriel',
+      lastName: 'Pasiliao',
+      email: 'acegabriel0809@gmail.com',
+      contactNo: '09178090809',
+      notes: 'Residence Care tester. Pays via GCash.',
+      createdAt: aceStart,
     });
-    const benLease = await createLease({
+    const aceLease = await createLease({
       unitId: units['106'].id,
-      tenantId: ben.id,
-      startDate: benStart,
-      endDate: dateOnly(subDays(today, 21)),
+      tenantId: ace.id,
+      startDate: aceStart,
+      endDate: dateOnly(addYears(aceStart, 1)),
       dueDay: 5,
-      notes: 'Completed a one-year term. Not renewed — relocated for work.',
     });
-    // Every trading month; billRent skips the ones past his end date.
-    await billMonths(ctx, benLease, MONTHLY_RENT, periods, today, [], {
-      method: PaymentMethod.CASH,
-    });
-    await tx.tenant.update({ where: { id: ben.id }, data: { isArchived: true } });
+    await billMonths(
+      ctx,
+      aceLease,
+      MONTHLY_RENT,
+      periods,
+      today,
+      periods.map((_, index) => (index >= periods.length - 2 ? 'unpaid' : 'auto')),
+      { method: PaymentMethod.GCASH, referenceNo: 'GC-ACE001' },
+    );
+    await provisionResidenceCare(tx, organization.id, ace, 'acegabriel0809@gmail.com', 'pogingace');
 
     // ── 107, 108 · vacant ──────────────────────────────────────
     // Two rooms still to let, mapped on the plan and ready to lease from the
@@ -508,8 +604,12 @@ export async function seedProdData(): Promise<void> {
   console.log(`Opening data seeded for "${ORG_SLUG}".`);
   console.log(`  ${BOARDING_HOUSE} · 8 units on a mapped ground floor, 6 tenancies`);
   console.log('  101 settled · 102 overdue (chased by SMS) · 103 next month not yet due');
-  console.log('  104 lease ending · 105 part-paid · 106 former tenant · 107/108 vacant');
+  console.log('  104 lease ending · 105 part-paid · 106 Ace (Residence Care) · 107/108 vacant');
   console.log('  Delinquency read: 101 Stable · 105 Payment drift · 102 High default risk');
+  console.log('  Organization GCash destination seeded (replace the placeholder QR in Settings).');
+  console.log('  Staff login: admin@leaseting.com / admin123');
+  console.log('  Residence Care: acegabriel0809@gmail.com / pogingace');
+  console.log('  Other portal logins: juan101rent · maria102rent · jose103rent · ana104rent · mark105rent');
   console.log('  Charge catalogue seeded; every lease carries an itemised rent breakdown.');
   console.log(
     '  No floor plan image — upload the Ground Floor plan in the app. Outlines are already mapped',

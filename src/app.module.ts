@@ -3,6 +3,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { AuthModule } from '@thallesp/nestjs-better-auth';
+import { TenantAudienceGuard } from './core/auth/tenant-audience.guard';
 
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { ResponseInterceptor } from './common/interceptors/response.interceptors';
@@ -19,6 +20,9 @@ import { InternalModule } from './modules/internal/internal.module';
 import { KitModule } from './modules/kit/kit.module';
 import { LeasesModule } from './modules/leases/leases.module';
 import { OnboardingsModule } from './modules/onboardings/onboardings.module';
+import { PaymentDestinationsModule } from './modules/payment-destinations/payment-destinations.module';
+import { PaymentSubmissionsModule } from './modules/payment-submissions/payment-submissions.module';
+import { PortalModule } from './modules/portal/portal.module';
 import { PropertiesModule } from './modules/properties/properties.module';
 import { PropertyTypesModule } from './modules/property-types/property-types.module';
 import { ReportsModule } from './modules/reports/reports.module';
@@ -45,6 +49,9 @@ import { UsersModule } from './modules/users/users.module';
     BillsModule,
     SoaModule,
     OnboardingsModule,
+    PaymentDestinationsModule,
+    PaymentSubmissionsModule,
+    PortalModule,
     ReportsModule,
     KitModule,
   ],
@@ -64,6 +71,10 @@ import { UsersModule } from './modules/users/users.module';
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: TenantAudienceGuard,
     },
     {
       provide: APP_INTERCEPTOR,

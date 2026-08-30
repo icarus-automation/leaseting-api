@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { BillType, KitEventStatus, KitEventType, KitSeverity, Prisma } from '@prisma/client';
 
 import { activeLeaseFilter, overdueBillFilter } from '../../common/utils/lease-filters.util';
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../common/constants/confirmed-payment.const';
 import { AiService } from '../../core/ai/ai.service';
 import { FLAVOR_PROMPT, MAX_FLAVOR_CHARS, flavorSchema } from './kit-flavor.prompt';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -210,7 +211,7 @@ export class KitRulesService implements OnApplicationBootstrap {
         id: true,
         amount: true,
         dueDate: true,
-        payments: { select: { amount: true } },
+        payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
         lease: {
           select: {
             tenant: { select: { id: true, firstName: true, lastName: true } },

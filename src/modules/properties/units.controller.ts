@@ -1,5 +1,7 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 
+import { OrgRoles } from '@thallesp/nestjs-better-auth';
+
 import { CreateUnitDTO } from './dto/create-unit.dto';
 import { FilterUnitsDTO } from './dto/filter-units.dto';
 import { UpdateUnitDTO } from './dto/update-unit.dto';
@@ -8,6 +10,7 @@ import { UnitDetail, UnitPickerItem, UnitResponse, UnitsService } from './units.
 // Creation nests under the owning floor; single-unit operations are flat
 // (org scoping + RLS already bound the rows to the caller's tenant).
 @Controller()
+@OrgRoles(['owner', 'admin', 'member'])
 export class UnitsController {
   constructor(private readonly unitsService: UnitsService) {}
 

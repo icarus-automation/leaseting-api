@@ -1,5 +1,7 @@
 import { BillStatus, Prisma } from '@prisma/client';
 
+import { CONFIRMED_PAYMENT_WHERE } from '../../common/constants/confirmed-payment.const';
+
 import type { TenantClient } from '../../core/database/tenant-context';
 import { fullName } from './report-format.util';
 import type { OutstandingBill } from './receivables.util';
@@ -56,7 +58,7 @@ export async function fetchOutstandingBills(
   const bills = await client.bill.findMany({
     where: {
       createdAt: { lt: nextDay(asOf) },
-      OR: [{ status: BillStatus.UNPAID }, { payments: { some: { paidOn: { gt: asOf } } } }],
+      OR: [{ status: BillStatus.UNPAID }, { payments: { some: { paidOn: { gt: asOf }, ...CONFIRMED_PAYMENT_WHERE } } }],
       ...(Object.keys(lease).length > 0 ? { lease } : {}),
     },
     select: {
@@ -66,7 +68,7 @@ export async function fetchOutstandingBills(
       dueDate: true,
       notes: true,
       billingPeriod: true,
-      payments: { where: { paidOn: { lte: asOf } }, select: { amount: true } },
+      payments: { where: { paidOn: { lte: asOf }, ...CONFIRMED_PAYMENT_WHERE }, select: { amount: true } },
       lease: {
         select: {
           id: true,

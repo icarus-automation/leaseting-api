@@ -9,6 +9,7 @@ import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { CreateBillDTO } from './dto/create-bill.dto';
 import { FilterBillsDTO } from './dto/filter-bills.dto';
 import { UpdateBillDTO } from './dto/update-bill.dto';
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../common/constants/confirmed-payment.const';
 import { PaymentResponse, toPaymentResponse } from './payments.service';
 import {
   UTILITY_BILL_TYPES,
@@ -72,7 +73,7 @@ const billLeaseSelect = {
 
 const billListInclude = {
   ...billLeaseSelect,
-  payments: { select: { amount: true } },
+  payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
 } as const;
 
 type BillWithPaymentAmounts = Prisma.BillGetPayload<{ include: typeof billListInclude }>;
@@ -201,7 +202,7 @@ export class BillsService {
     const today = dateOnlyToday();
     const bills = await this.tenantPrisma.client.bill.findMany({
       where: { status: BillStatus.UNPAID },
-      select: { amount: true, dueDate: true, payments: { select: { amount: true } } },
+      select: { amount: true, dueDate: true, payments: CONFIRMED_PAYMENT_AMOUNT_SELECT },
     });
 
     const empty = (): BillsSummaryBucket => ({ count: 0, amountDue: new Prisma.Decimal(0) });
@@ -230,10 +231,11 @@ export class BillsService {
     if (!bill) throw new NotFoundException('Bill not found');
 
     const { payments, ...rest } = bill;
+    const confirmed = payments.filter((payment) => payment.voidedAt === null);
     return {
-      ...withPaymentTotals({ ...rest, payments: payments.map(({ amount }) => ({ amount })) }),
+      ...withPaymentTotals({ ...rest, payments: confirmed.map(({ amount }) => ({ amount })) }),
       lease: bill.lease,
-      payments: payments.map((payment) => toPaymentResponse(payment, this.storage)),
+      payments: payments.map(toPaymentResponse),
     };
   }
 
@@ -277,9 +279,8 @@ export class BillsService {
     return withPaymentTotals(bill);
   }
 
-  // Hard delete is for wrongly-entered bills only; paid bills are financial
-  // history, and recorded payments must be removed explicitly first so their
-  // receipts never vanish with a silent cascade.
+  // Hard delete is for wrongly-entered bills only; paid bills and bills with
+  // any payment history (including voided) stay as financial record.
   async deleteBill(id: string): Promise<BillResponse> {
     const existing = await this.tenantPrisma.client.bill.findFirst({
       where: { id },
@@ -289,8 +290,9 @@ export class BillsService {
     if (existing.status === BillStatus.PAID) {
       throw new ConflictException('Cannot delete a paid bill');
     }
-    if (existing.payments.length > 0) {
-      throw new ConflictException('Remove the recorded payments first');
+    const paymentCount = await this.tenantPrisma.client.payment.count({ where: { billId: id } });
+    if (paymentCount > 0) {
+      throw new ConflictException('This bill has payment history and cannot be deleted');
     }
 
     await this.tenantPrisma.client.bill.delete({ where: { id } });

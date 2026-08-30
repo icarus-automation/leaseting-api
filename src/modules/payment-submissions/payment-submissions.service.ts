@@ -1,0 +1,363 @@
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import {
+  Payment,
+  PaymentSource,
+  PaymentSubmission,
+  PaymentSubmissionStatus,
+  Prisma,
+} from '@prisma/client';
+
+import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
+import { PrismaService } from '../../core/database/prisma.service';
+import { runInTenantTransaction } from '../../core/database/tenant-context';
+import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { R2StorageService } from '../../core/storage/r2-storage.service';
+import {
+  lockBill,
+  recomputeBillSettlement,
+  sumConfirmedPayments,
+  toPaymentResponse,
+  type PaymentResponse,
+} from '../bills/payments.service';
+import { CreatePaymentSubmissionDTO } from './dto/create-payment-submission.dto';
+import { FilterPaymentSubmissionsDTO } from './dto/filter-payment-submissions.dto';
+
+export interface PaymentSubmissionResponse {
+  id: string;
+  status: PaymentSubmissionStatus;
+  amount: Prisma.Decimal;
+  paidOn: Date;
+  referenceNo: string | null;
+  tenantNote: string | null;
+  destinationName: string;
+  accountName: string;
+  accountNumber: string;
+  destinationId: string | null;
+  rejectionReason: string | null;
+  reviewedAt: Date | null;
+  reviewedByUserId: string | null;
+  cancelledAt: Date | null;
+  billId: string;
+  leaseId: string;
+  tenantId: string;
+  paymentId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  tenant?: { id: string; firstName: string; lastName: string };
+  bill?: {
+    id: string;
+    type: string;
+    amount: Prisma.Decimal;
+    dueDate: Date;
+    status: string;
+    lease: {
+      unit: { unitNo: string; property: { id: string; name: string } };
+    };
+  };
+  payment?: PaymentResponse | null;
+}
+
+type SubmissionWithRelations = PaymentSubmission & {
+  tenant?: { id: string; firstName: string; lastName: string };
+  bill?: {
+    id: string;
+    type: string;
+    amount: Prisma.Decimal;
+    dueDate: Date;
+    status: string;
+    lease: { unit: { unitNo: string; property: { id: string; name: string } } };
+  };
+  payment?: Payment | null;
+};
+
+const reviewInclude = {
+  tenant: { select: { id: true, firstName: true, lastName: true } },
+  bill: {
+    select: {
+      id: true,
+      type: true,
+      amount: true,
+      dueDate: true,
+      status: true,
+      lease: {
+        select: {
+          unit: { select: { unitNo: true, property: { select: { id: true, name: true } } } },
+        },
+      },
+    },
+  },
+  payment: true,
+} as const;
+
+export function toSubmissionResponse(row: SubmissionWithRelations): PaymentSubmissionResponse {
+  return {
+    id: row.id,
+    status: row.status,
+    amount: row.amount,
+    paidOn: row.paidOn,
+    referenceNo: row.referenceNo,
+    tenantNote: row.tenantNote,
+    destinationName: row.destinationName,
+    accountName: row.accountName,
+    accountNumber: row.accountNumber,
+    destinationId: row.destinationId,
+    rejectionReason: row.rejectionReason,
+    reviewedAt: row.reviewedAt,
+    reviewedByUserId: row.reviewedByUserId,
+    cancelledAt: row.cancelledAt,
+    billId: row.billId,
+    leaseId: row.leaseId,
+    tenantId: row.tenantId,
+    paymentId: row.payment?.id ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    tenant: row.tenant,
+    bill: row.bill,
+    payment: row.payment ? toPaymentResponse(row.payment) : null,
+  };
+}
+
+@Injectable()
+export class PaymentSubmissionsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly storage: R2StorageService,
+  ) {}
+
+  async getAllSubmissions(query: FilterPaymentSubmissionsDTO): Promise<PaginatedResponse<PaymentSubmissionResponse>> {
+    const where: Prisma.PaymentSubmissionWhereInput = {
+      ...(query.status && { status: query.status }),
+      ...(query.tenantId && { tenantId: query.tenantId }),
+      ...(query.billId && { billId: query.billId }),
+      ...(query.propertyId && { bill: { lease: { unit: { propertyId: query.propertyId } } } }),
+    };
+
+    const [rows, total] = await Promise.all([
+      this.tenantPrisma.client.paymentSubmission.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (query.page - 1) * query.limit,
+        take: query.limit,
+        include: reviewInclude,
+      }),
+      this.tenantPrisma.client.paymentSubmission.count({ where }),
+    ]);
+
+    return toPaginated(rows.map(toSubmissionResponse), total, query);
+  }
+
+  async getPendingCount(): Promise<{ pendingCount: number }> {
+    const pendingCount = await this.tenantPrisma.client.paymentSubmission.count({
+      where: { status: PaymentSubmissionStatus.PENDING_REVIEW },
+    });
+    return { pendingCount };
+  }
+
+  async getSubmission(id: string): Promise<SubmissionWithRelations> {
+    const submission = await this.tenantPrisma.client.paymentSubmission.findFirst({
+      where: { id },
+      include: reviewInclude,
+    });
+    if (!submission) throw new NotFoundException('Payment submission not found');
+    return submission;
+  }
+
+  async getSubmissionDetail(id: string): Promise<PaymentSubmissionResponse> {
+    return toSubmissionResponse(await this.getSubmission(id));
+  }
+
+  async createTenantSubmission(
+    tenantId: string,
+    body: CreatePaymentSubmissionDTO,
+    proof: Express.Multer.File,
+    idempotencyKey?: string,
+  ): Promise<PaymentSubmissionResponse> {
+    if (idempotencyKey) {
+      const replay = await this.tenantPrisma.client.paymentSubmission.findFirst({
+        where: { tenantId, idempotencyKey },
+        include: reviewInclude,
+      });
+      if (replay) return toSubmissionResponse(replay);
+    }
+
+    const bill = await this.tenantPrisma.client.bill.findFirst({
+      where: { id: body.billId, lease: { tenantId } },
+      include: { lease: { select: { id: true, unit: { select: { propertyId: true } } } } },
+    });
+    if (!bill) throw new NotFoundException('Bill not found');
+
+    const propertyDestinations = await this.tenantPrisma.client.paymentDestination.findMany({
+      where: { propertyId: bill.lease.unit.propertyId, isEnabled: true },
+    });
+    const fallback = await this.tenantPrisma.client.paymentDestination.findMany({
+      where: { propertyId: null, isEnabled: true },
+    });
+    const effective = propertyDestinations.length > 0 ? propertyDestinations : fallback;
+    const destination = effective.find((row) => row.id === body.destinationId);
+    if (!destination) throw new NotFoundException('Payment destination not found');
+
+    const proofKey = await this.storage.uploadObject(proof, 'payment-proofs');
+    try {
+      const created = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+        await lockBill(tx, bill.id);
+        const paid = await sumConfirmedPayments(tx, bill.id);
+        const amount = new Prisma.Decimal(body.amount);
+        const remaining = bill.amount.minus(paid);
+        if (amount.greaterThan(remaining) || remaining.lte(0)) {
+          throw new ConflictException(`Amount exceeds the remaining balance of ${remaining.toFixed(2)}`);
+        }
+
+        try {
+          return await tx.paymentSubmission.create({
+            data: {
+              organizationId: this.tenantPrisma.organizationId,
+              tenantId,
+              leaseId: bill.leaseId,
+              billId: bill.id,
+              destinationId: destination.id,
+              amount,
+              paidOn: new Date(body.paidOn),
+              referenceNo: body.referenceNo?.trim() || null,
+              tenantNote: body.tenantNote?.trim() || null,
+              proofKey,
+              proofMime: proof.mimetype,
+              proofBytes: proof.size,
+              destinationName: destination.displayName,
+              accountName: destination.accountName,
+              accountNumber: destination.accountNumber,
+              idempotencyKey: idempotencyKey || null,
+            },
+            include: reviewInclude,
+          });
+        } catch (error) {
+          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+            if (idempotencyKey) {
+              const replay = await tx.paymentSubmission.findFirst({
+                where: { tenantId, idempotencyKey },
+                include: reviewInclude,
+              });
+              if (replay) return replay;
+            }
+            throw new ConflictException('This bill already has a payment submission awaiting review');
+          }
+          throw error;
+        }
+      });
+      if (created.proofKey !== proofKey) await this.storage.deleteObject(proofKey);
+      return toSubmissionResponse(created);
+    } catch (error) {
+      await this.storage.deleteObject(proofKey);
+      throw error;
+    }
+  }
+
+  async cancelTenantSubmission(tenantId: string, id: string): Promise<PaymentSubmissionResponse> {
+    const submission = await this.tenantPrisma.client.paymentSubmission.findFirst({ where: { id } });
+    if (!submission) throw new NotFoundException('Payment submission not found');
+    if (submission.tenantId !== tenantId) {
+      throw new ForbiddenException('You can only cancel your own submission');
+    }
+    if (submission.status !== PaymentSubmissionStatus.PENDING_REVIEW) {
+      throw new ConflictException('Only a pending submission can be cancelled');
+    }
+
+    const updated = await this.tenantPrisma.client.paymentSubmission.update({
+      where: { id },
+      data: { status: PaymentSubmissionStatus.CANCELLED, cancelledAt: new Date() },
+      include: reviewInclude,
+    });
+    return toSubmissionResponse(updated);
+  }
+
+  async approveSubmission(id: string, reviewerUserId: string): Promise<PaymentSubmissionResponse> {
+    const submission = await this.getSubmission(id);
+    if (submission.status !== PaymentSubmissionStatus.PENDING_REVIEW) {
+      throw new ConflictException('Submission is not awaiting review');
+    }
+
+    const updated = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      await lockBill(tx, submission.billId);
+      const current = await tx.paymentSubmission.findFirst({ where: { id } });
+      if (!current || current.status !== PaymentSubmissionStatus.PENDING_REVIEW) {
+        throw new ConflictException('Submission is not awaiting review');
+      }
+
+      const bill = await tx.bill.findFirstOrThrow({ where: { id: submission.billId } });
+      const paid = await sumConfirmedPayments(tx, submission.billId);
+      if (paid.plus(current.amount).greaterThan(bill.amount)) {
+        const remaining = bill.amount.minus(paid);
+        throw new ConflictException(
+          `Submitted amount exceeds the remaining balance of ${remaining.toFixed(2)}. Reject the submission or wait until the balance can cover it.`,
+        );
+      }
+
+      const destination = current.destinationId
+        ? await tx.paymentDestination.findFirst({ where: { id: current.destinationId } })
+        : null;
+
+      const payment = await tx.payment.create({
+        data: {
+          organizationId: this.tenantPrisma.organizationId,
+          billId: current.billId,
+          amount: current.amount,
+          paidOn: current.paidOn,
+          method: destination?.method ?? 'OTHER',
+          referenceNo: current.referenceNo,
+          notes: current.tenantNote,
+          receiptKey: current.proofKey,
+          source: PaymentSource.SUBMISSION,
+          createdByUserId: reviewerUserId,
+          submissionId: current.id,
+        },
+      });
+
+      const approved = await tx.paymentSubmission.update({
+        where: { id },
+        data: {
+          status: PaymentSubmissionStatus.APPROVED,
+          reviewedAt: new Date(),
+          reviewedByUserId: reviewerUserId,
+        },
+        include: reviewInclude,
+      });
+
+      await recomputeBillSettlement(tx, submission.billId);
+      return { ...approved, payment };
+    });
+
+    return toSubmissionResponse(updated);
+  }
+
+  async rejectSubmission(id: string, reason: string, reviewerUserId: string): Promise<PaymentSubmissionResponse> {
+    const trimmed = reason.trim();
+    if (!trimmed) throw new UnprocessableEntityException('A rejection reason is required');
+
+    const updated = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const current = await tx.paymentSubmission.findFirst({ where: { id } });
+      if (!current) throw new NotFoundException('Payment submission not found');
+      if (current.status !== PaymentSubmissionStatus.PENDING_REVIEW) {
+        throw new ConflictException('Submission is not awaiting review');
+      }
+
+      return tx.paymentSubmission.update({
+        where: { id },
+        data: {
+          status: PaymentSubmissionStatus.REJECTED,
+          rejectionReason: trimmed,
+          reviewedAt: new Date(),
+          reviewedByUserId: reviewerUserId,
+        },
+        include: reviewInclude,
+      });
+    });
+
+    return toSubmissionResponse(updated);
+  }
+}

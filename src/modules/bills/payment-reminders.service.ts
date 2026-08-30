@@ -9,6 +9,7 @@ import { Cron } from '@nestjs/schedule';
 import { BillStatus, Prisma, SmsLogOrigin, SmsLogStatus } from '@prisma/client';
 
 import { BILL_TYPE_LABELS } from '../../common/constants/bill-type-labels.const';
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../common/constants/confirmed-payment.const';
 import { PrismaService } from '../../core/database/prisma.service';
 import { withTenantContext } from '../../core/database/tenant-context';
 import { normalizePhMobile } from '../../core/sms/ph-mobile.util';
@@ -64,7 +65,7 @@ export type ReminderBill = Prisma.BillGetPayload<{
     type: true;
     amount: true;
     dueDate: true;
-    payments: { select: { amount: true } };
+    payments: typeof CONFIRMED_PAYMENT_AMOUNT_SELECT;
     lease: {
       select: {
         tenant: { select: { firstName: true; contactNo: true } };
@@ -149,7 +150,7 @@ export class PaymentRemindersService {
         type: true,
         amount: true,
         dueDate: true,
-        payments: { select: { amount: true } },
+        payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
         lease: {
           select: {
             tenant: { select: { firstName: true, contactNo: true } },
@@ -209,7 +210,7 @@ export class PaymentRemindersService {
         type: true,
         amount: true,
         dueDate: true,
-        payments: { select: { amount: true } },
+        payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
         lease: {
           select: {
             tenant: { select: { firstName: true, contactNo: true } },

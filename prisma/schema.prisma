@@ -38,6 +38,10 @@ model User {
   invitations        Invitation[]
   dismissedKitEvents KitEvent[]
   kitConversations   KitConversation[]
+  tenantAccount      TenantAccount?
+  recordedPayments    Payment[]            @relation("PaymentRecordedBy")
+  voidedPayments      Payment[]            @relation("PaymentVoidedBy")
+  reviewedSubmissions PaymentSubmission[]  @relation("SubmissionReviewedBy")
 
   @@map("users")
 }
@@ -122,8 +126,11 @@ model Organization {
   kitEvents        KitEvent[]
   kitConversations KitConversation[]
   kitMessages      KitMessage[]
-  kitDocuments     KitDocument[]
-  kitAiCalls       KitAiCall[]
+  kitDocuments         KitDocument[]
+  kitAiCalls           KitAiCall[]
+  tenantAccounts       TenantAccount[]
+  paymentDestinations  PaymentDestination[]
+  paymentSubmissions   PaymentSubmission[]
 
   @@map("organizations")
 }
@@ -188,6 +195,27 @@ enum PaymentMethod {
   GCASH
   CHECK
   OTHER
+}
+
+enum TenantAccountStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum PaymentSubmissionStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+// How a confirmed Payment entered the ledger. LEGACY covers rows that existed
+// before Residence Care; never infer staff vs tenant from a missing source.
+enum PaymentSource {
+  STAFF
+  SUBMISSION
+  ONBOARDING
+  LEGACY
 }
 
 enum SoaSmsStatus {
@@ -321,8 +349,9 @@ model Property {
   propertyTypeId String       @map("property_type_id")
   propertyType   PropertyType @relation(fields: [propertyTypeId], references: [id], onDelete: Restrict)
 
-  floors Floor[]
-  units  Unit[]
+  floors       Floor[]
+  units        Unit[]
+  destinations PaymentDestination[]
 
   @@unique([organizationId, name])
   @@index([organizationId])
@@ -400,6 +429,8 @@ model Tenant {
   leases      Lease[]
   documents   TenantDocument[]
   onboardings TenantOnboarding[]
+  account     TenantAccount?
+  submissions PaymentSubmission[]
 
   @@index([organizationId])
   @@map("tenants")
@@ -457,6 +488,7 @@ model Lease {
   bills         Bill[]
   soaStatements SoaStatement[]
   onboardings   TenantOnboarding[]
+  submissions   PaymentSubmission[]
 
   @@index([organizationId])
   @@index([unitId])
@@ -492,8 +524,9 @@ model Bill {
   leaseId        String       @map("lease_id")
   lease          Lease        @relation(fields: [leaseId], references: [id], onDelete: Cascade)
 
-  payments Payment[]
-  smsLogs  SmsLog[]
+  payments    Payment[]
+  smsLogs     SmsLog[]
+  submissions PaymentSubmission[]
 
   @@unique([leaseId, type, billingPeriod])
   @@index([organizationId])
@@ -502,18 +535,21 @@ model Bill {
 }
 
 // Money received against a bill. Partial payments are allowed; the bill flips
-// to PAID once recorded payments cover its amount (recomputed on every payment
-// create/delete). Deleting a wrongly-entered bill requires removing payments
-// first, so receipts never vanish silently with a cascade.
+// to PAID once confirmed (non-voided) payments cover its amount. Incorrect
+// entries are voided with an audit trail — rows are never hard-deleted.
 model Payment {
   id          String        @id @default(uuid())
   amount      Decimal       @db.Decimal(12, 2)
   paidOn      DateTime      @map("paid_on") @db.Date
   method      PaymentMethod
-  referenceNo String?       @map("reference_no")
+  referenceNo String?      @map("reference_no")
   notes       String?
-  // Proof of payment (receipt/deposit slip photo or pdf) in R2.
-  receiptKey  String?       @map("receipt_key")
+  // Proof of payment (receipt/deposit slip photo) in R2. Served only through
+  // authenticated endpoints — never the anonymous media proxy.
+  receiptKey  String?      @map("receipt_key")
+  source      PaymentSource @default(LEGACY)
+  voidedAt    DateTime?    @map("voided_at")
+  voidReason  String?     @map("void_reason")
 
   createdAt DateTime @default(now()) @map("created_at")
 
@@ -521,10 +557,114 @@ model Payment {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   billId         String       @map("bill_id")
   bill           Bill         @relation(fields: [billId], references: [id], onDelete: Cascade)
+  createdByUserId String?    @map("created_by_user_id")
+  createdBy      User?       @relation("PaymentRecordedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  voidedByUserId String?     @map("voided_by_user_id")
+  voidedBy       User?        @relation("PaymentVoidedBy", fields: [voidedByUserId], references: [id], onDelete: SetNull)
+  submissionId   String?     @unique @map("submission_id")
+  submission     PaymentSubmission? @relation(fields: [submissionId], references: [id], onDelete: SetNull)
 
   @@index([organizationId])
   @@index([billId])
+  @@index([createdByUserId])
+  @@index([voidedByUserId])
   @@map("payments")
+}
+
+// One-to-one Better Auth user linked to exactly one Tenant for Residence Care.
+model TenantAccount {
+  id                  String              @id @default(uuid())
+  status              TenantAccountStatus @default(ACTIVE)
+  mustChangePassword  Boolean             @default(true) @map("must_change_password")
+  activatedAt         DateTime            @default(now()) @map("activated_at")
+  disabledAt          DateTime?          @map("disabled_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  tenantId       String       @unique @map("tenant_id")
+  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  userId         String       @unique @map("user_id")
+  user           User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId])
+  @@map("tenant_accounts")
+}
+
+// Configured QR/account destination a tenant is instructed to pay. Property
+// ownership is optional: null is the organization-level fallback.
+model PaymentDestination {
+  id            String        @id @default(uuid())
+  displayName   String         @map("display_name")
+  method        PaymentMethod
+  accountName   String         @map("account_name")
+  accountNumber String         @map("account_number")
+  qrImageKey    String         @map("qr_image_key")
+  instructions  String?
+  isEnabled     Boolean        @default(true) @map("is_enabled")
+  displayOrder  Int           @default(0) @map("display_order")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  propertyId     String?      @map("property_id")
+  property       Property?    @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+
+  submissions PaymentSubmission[]
+
+  @@index([organizationId, isEnabled, displayOrder])
+  @@index([propertyId])
+  @@map("payment_destinations")
+}
+
+// A tenant's claim that money was sent for one bill. Pending rows never
+// change balances. Approval creates exactly one Payment.
+model PaymentSubmission {
+  id     String                   @id @default(uuid())
+  status PaymentSubmissionStatus @default(PENDING_REVIEW)
+  amount Decimal                  @db.Decimal(12, 2)
+  paidOn DateTime                 @map("paid_on") @db.Date
+  referenceNo String?           @map("reference_no")
+  tenantNote  String?           @map("tenant_note")
+  proofKey    String             @map("proof_key")
+  proofMime   String             @map("proof_mime")
+  proofBytes  Int               @map("proof_bytes")
+  // Snapshot of the destination at submit time so later edits do not rewrite
+  // where the tenant says they paid.
+  destinationName String        @map("destination_name")
+  accountName     String        @map("account_name")
+  accountNumber   String        @map("account_number")
+  rejectionReason String?      @map("rejection_reason")
+  reviewedAt      DateTime?    @map("reviewed_at")
+  cancelledAt     DateTime?    @map("cancelled_at")
+  idempotencyKey  String?       @map("idempotency_key")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  tenantId       String       @map("tenant_id")
+  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  leaseId        String       @map("lease_id")
+  lease          Lease        @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  billId         String       @map("bill_id")
+  bill           Bill         @relation(fields: [billId], references: [id], onDelete: Restrict)
+  destinationId String?      @map("destination_id")
+  destination    PaymentDestination? @relation(fields: [destinationId], references: [id], onDelete: SetNull)
+  reviewedByUserId String?   @map("reviewed_by_user_id")
+  reviewedBy     User?       @relation("SubmissionReviewedBy", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
+  payment        Payment?
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([organizationId, status])
+  @@index([billId, status])
+  @@index([tenantId, createdAt])
+  @@map("payment_submissions")
 }
 
 // On-demand Statement of Account: a frozen snapshot of selected unpaid bills

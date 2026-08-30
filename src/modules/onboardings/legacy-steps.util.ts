@@ -37,7 +37,7 @@ function isLegacyLeaseTerms(data: Record<string, unknown>): boolean {
 }
 
 function line(name: string, billType: BillType, amount: number): ChargeLineDTO {
-  return { name, billType, amount } as ChargeLineDTO;
+  return { name, billType, amount };
 }
 
 /** Months of rent a fixed amount represents, rounded up so nothing is lost. */

@@ -1,5 +1,7 @@
 import { Controller, Get, Query } from '@nestjs/common';
 
+import { OrgRoles } from '@thallesp/nestjs-better-auth';
+
 import { DelinquencyService } from './delinquency.service';
 import { DelinquencyReport } from './delinquency.util';
 import { ArAgingQueryDTO } from './dto/ar-aging-query.dto';
@@ -12,6 +14,7 @@ import { AgingBucket, CollectionsMonth, PropertyOccupancy, ReportsService } from
 import { RevenueByTenantReport } from './revenue-by-tenant.util';
 
 @Controller('reports')
+@OrgRoles(['owner', 'admin', 'member'])
 export class ReportsController {
   constructor(
     private readonly reportsService: ReportsService,

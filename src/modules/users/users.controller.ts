@@ -1,20 +1,55 @@
 import { Controller, Get, NotFoundException, Param, ParseUUIDPipe } from '@nestjs/common';
-import { Session } from '@thallesp/nestjs-better-auth';
+import { OrgRoles, Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import { User } from '@prisma/client';
 
+import { AllowTenantAccess } from '../../core/auth/allow-tenant.decorator';
 import { env } from '../../core/config/env.config';
+import { PrismaService } from '../../core/database/prisma.service';
 import { UsersService } from './users.service';
+
+export interface CurrentUserResponse {
+  id: string;
+  name: string;
+  email: string;
+  image?: string | null;
+  role?: string | null;
+  organizationRole: string | null;
+  audience: 'staff' | 'tenant';
+  features: { sms: boolean };
+}
 
 @Controller('users')
 export class UsersController {
-  constructor(private readonly usersService: UsersService) {}
+  constructor(
+    private readonly usersService: UsersService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   @Get('me')
-  getCurrentUser(@Session() session: UserSession) {
+  @AllowTenantAccess()
+  async getCurrentUser(@Session() session: UserSession): Promise<CurrentUserResponse> {
+    const organizationId = session.session.activeOrganizationId;
+    const membership = organizationId
+      ? await this.prisma.member.findFirst({
+          where: { userId: session.user.id, organizationId },
+          select: { role: true },
+        })
+      : await this.prisma.member.findFirst({
+          where: { userId: session.user.id },
+          select: { role: true },
+        });
+
+    const organizationRole = membership?.role ?? null;
+    const systemRole = session.user.role;
     return {
-      ...session.user,
-      // Optional integrations the UI should show or hide up front.
+      id: session.user.id,
+      name: session.user.name,
+      email: session.user.email,
+      image: session.user.image,
+      role: Array.isArray(systemRole) ? systemRole[0] : systemRole,
+      organizationRole,
+      audience: organizationRole === 'tenant' ? 'tenant' : 'staff',
       features: {
         sms: Boolean(env.SEMAPHORE_API_KEY),
       },
@@ -22,11 +57,13 @@ export class UsersController {
   }
 
   @Get()
+  @OrgRoles(['owner', 'admin', 'member'])
   getAllUsers(): Promise<User[]> {
     return this.usersService.getAllUsers();
   }
 
   @Get(':id')
+  @OrgRoles(['owner', 'admin', 'member'])
   async findUserById(@Param('id', ParseUUIDPipe) id: string): Promise<User> {
     const user = await this.usersService.findUserById(id);
     if (!user) throw new NotFoundException('User not found');

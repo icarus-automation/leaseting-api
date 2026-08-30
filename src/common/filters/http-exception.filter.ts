@@ -74,6 +74,14 @@ export class HttpExceptionFilter implements ExceptionFilter {
       };
     }
 
+    if (exception instanceof Prisma.PrismaClientUnknownRequestError) {
+      return {
+        status: HttpStatus.INTERNAL_SERVER_ERROR,
+        message: 'Could not complete this request. Try again.',
+        error: 'Internal Server Error',
+      };
+    }
+
     return {
       status: HttpStatus.INTERNAL_SERVER_ERROR,
       message: 'Internal server error',
@@ -102,10 +110,16 @@ export class HttpExceptionFilter implements ExceptionFilter {
           message: 'Foreign key constraint failed',
           error: 'Bad Request',
         };
+      case 'P2010':
+        return {
+          status: HttpStatus.INTERNAL_SERVER_ERROR,
+          message: 'Could not complete this request. Try again.',
+          error: 'Internal Server Error',
+        };
       default:
         return {
           status: HttpStatus.INTERNAL_SERVER_ERROR,
-          message: 'Database error',
+          message: 'Could not complete this request. Try again.',
           error: 'Internal Server Error',
         };
     }

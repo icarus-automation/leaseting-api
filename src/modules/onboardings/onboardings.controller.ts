@@ -1,11 +1,14 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 
+import { OrgRoles } from '@thallesp/nestjs-better-auth';
+
 import { CreateOnboardingDTO } from './dto/create-onboarding.dto';
 import { FilterOnboardingsDTO } from './dto/filter-onboardings.dto';
 import { UpdateOnboardingStepDTO } from './dto/onboarding-step.dto';
 import { OnboardingDetail, OnboardingListItem, OnboardingsService } from './onboardings.service';
 
 @Controller('onboardings')
+@OrgRoles(['owner', 'admin', 'member'])
 export class OnboardingsController {
   constructor(private readonly onboardingsService: OnboardingsService) {}
 

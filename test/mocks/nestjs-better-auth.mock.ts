@@ -6,7 +6,9 @@ export const Session = (): ParameterDecorator => () => undefined;
 
 export const Roles = (): ClassDecorator & MethodDecorator => () => undefined;
 
-export const Public = (): ClassDecorator & MethodDecorator => () => undefined;
+export const AllowAnonymous = (): ClassDecorator & MethodDecorator => () => undefined;
+
+export const OrgRoles = (): ClassDecorator & MethodDecorator => () => undefined;
 
 export interface UserSession {
   user: unknown;

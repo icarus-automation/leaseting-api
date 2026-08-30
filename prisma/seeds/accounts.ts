@@ -2,28 +2,29 @@ import { createCredentialUser } from '../../src/core/auth/provisioning';
 import { prisma } from '../../src/core/database/prisma.client';
 
 /**
- * The two accounts every environment starts with: a platform super admin and
- * the Icarus.Automation organization with its owner.
+ * The two staff accounts every environment starts with: a platform super admin
+ * and the Icarus.Automation organization with its owner.
  *
  * Identity tables only — no RLS involved — and idempotent, so it is safe to
  * re-run after a redeploy. Shared by prisma/seeds/index.ts (local) and
- * prisma/seeds/prod.ts (production).
+ * prisma/seeds/prod.ts (production). Residence Care tenant logins are created
+ * with the portfolio in prisma/seeds/prod-data.ts.
  */
 const SUPER_ADMIN_NAME = 'Super Admin';
 const SUPER_ADMIN_EMAIL = 'admin@icarusautomation.com';
 
 const ORG_NAME = 'Icarus.Automation';
 const ORG_SLUG = 'icarus-automation';
-const OWNER_NAME = 'Ace Gabriel P. Pasiliao';
-const OWNER_EMAIL = 'acegabriel0809@gmail.com';
+const OWNER_NAME = 'Leaseting Admin';
+const OWNER_EMAIL = 'admin@leaseting.com';
 
 /**
- * Both accounts take SEED_PASSWORD when it is set — that is how production gets
- * seeded without the throwaway local defaults ever reaching a real server.
+ * Staff accounts take SEED_PASSWORD when it is set — that is how production
+ * gets seeded without the throwaway local defaults ever reaching a real server.
  * Change it through the running app after first login either way.
  */
 const SUPER_ADMIN_PASSWORD = process.env.SEED_PASSWORD || 'admin123';
-const OWNER_PASSWORD = process.env.SEED_PASSWORD || 'pogingace';
+const OWNER_PASSWORD = process.env.SEED_PASSWORD || 'admin123';
 
 async function seedSuperAdmin(): Promise<void> {
   const email = SUPER_ADMIN_EMAIL.trim().toLowerCase();

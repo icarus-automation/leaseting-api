@@ -1,34 +1,45 @@
 import {
   Body,
   Controller,
-  Delete,
   Get,
+  NotFoundException,
   Param,
   ParseUUIDPipe,
   Post,
+  Res,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { OrgRoles, Session } from '@thallesp/nestjs-better-auth';
+import type { UserSession } from '@thallesp/nestjs-better-auth';
+import type { Response } from 'express';
 
-import { buildOptionalDocumentUploadPipe } from '../../common/pipes/document-upload.pipe';
+import { buildOptionalProofImageUploadPipe } from '../../common/pipes/proof-image-upload.pipe';
+import { streamPrivateObject } from '../../common/utils/private-object.util';
+import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { CreatePaymentDTO } from './dto/create-payment.dto';
+import { VoidPaymentDTO } from './dto/void-payment.dto';
 import { PaymentResponse, PaymentsService } from './payments.service';
 
-// Creation/listing nest under the owning bill; deletion is flat (RLS already
-// bound the row to the caller's tenant).
 @Controller()
+@OrgRoles(['owner', 'admin', 'member'])
 export class PaymentsController {
-  constructor(private readonly paymentsService: PaymentsService) {}
+  constructor(
+    private readonly paymentsService: PaymentsService,
+    private readonly storage: R2StorageService,
+  ) {}
 
   @Post('bills/:billId/payments')
+  @OrgRoles(['owner', 'admin'])
   @UseInterceptors(FileInterceptor('receipt'))
   async recordPayment(
     @Param('billId', ParseUUIDPipe) billId: string,
     @Body() body: CreatePaymentDTO,
-    @UploadedFile(buildOptionalDocumentUploadPipe()) receipt?: Express.Multer.File,
+    @Session() session: UserSession,
+    @UploadedFile(buildOptionalProofImageUploadPipe()) receipt?: Express.Multer.File,
   ): Promise<PaymentResponse> {
-    return this.paymentsService.recordPayment(billId, body, receipt);
+    return this.paymentsService.recordPayment(billId, body, session.user.id, receipt);
   }
 
   @Get('bills/:billId/payments')
@@ -36,8 +47,23 @@ export class PaymentsController {
     return this.paymentsService.getBillPayments(billId);
   }
 
-  @Delete('payments/:id')
-  async deletePayment(@Param('id', ParseUUIDPipe) id: string): Promise<PaymentResponse> {
-    return this.paymentsService.deletePayment(id);
+  @Get('payments/:id/proof')
+  async getPaymentProof(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    const payment = await this.paymentsService.getPayment(id);
+    if (!payment.receiptKey) throw new NotFoundException('Proof not found');
+    await streamPrivateObject(this.storage, payment.receiptKey, res);
+  }
+
+  @Post('payments/:id/void')
+  @OrgRoles(['owner', 'admin'])
+  async voidPayment(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: VoidPaymentDTO,
+    @Session() session: UserSession,
+  ): Promise<PaymentResponse> {
+    return this.paymentsService.voidPayment(id, body, session.user.id);
   }
 }

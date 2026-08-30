@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { BillStatus, BillType, Prisma } from '@prisma/client';
 
+import { CONFIRMED_PAYMENT_WHERE } from '../../../common/constants/confirmed-payment.const';
 import { dateOnlyToday, daysBetweenUtc } from '../../../common/utils/date.util';
 import { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
 import { fetchTenantArrears } from '../../reports/tenant-arrears.query';
@@ -171,7 +172,7 @@ export class LeaseRiskService {
       select: {
         dueDate: true,
         status: true,
-        payments: { orderBy: { paidOn: 'desc' }, take: 1, select: { paidOn: true } },
+        payments: { where: CONFIRMED_PAYMENT_WHERE, orderBy: { paidOn: 'desc' }, take: 1, select: { paidOn: true } },
       },
     });
 
