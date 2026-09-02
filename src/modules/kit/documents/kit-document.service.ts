@@ -63,7 +63,7 @@ const PROVISIONAL_TITLE_MAX = 60;
  * a download button, which reads as something the app endorses.
  */
 const OFF_TOPIC_DOCUMENT =
-  'I only build documents about property management — notices, statements, rent rolls, ' +
+  'I only build documents about property management: notices, statements, rent rolls, ' +
   'checklists and the like, from your own records. That one is outside what I cover.';
 
 /**
@@ -89,7 +89,7 @@ const RECORDS_UNAVAILABLE =
  */
 function noMatch(search: string): string {
   return (
-    `I could not find "${search}" in your records, so I did not build this — a notice ` +
+    `I could not find "${search}" in your records, so I did not build this. A notice ` +
     'addressed to the wrong name is worse than none. Check the spelling on the Tenants ' +
     'screen and ask again.'
   );

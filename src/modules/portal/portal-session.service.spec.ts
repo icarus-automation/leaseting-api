@@ -1,7 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { TenantAccountStatus } from '@prisma/client';
 
-import { STAFF_MOBILE_REJECTION } from '../../core/auth/tenant-audience.guard';
+import { STAFF_MOBILE_REJECTION } from '../../core/auth/organization-roles';
 import { PrismaService } from '../../core/database/prisma.service';
 import { PASSWORD_CHANGE_REQUIRED, PortalSessionService } from './portal-session.service';
 

@@ -30,8 +30,8 @@ describe('formatValue', () => {
   });
 
   it('marks nothing-recorded rather than leaving a cell that looks forgotten', () => {
-    expect(formatValue(null, 'money')).toBe('—');
-    expect(formatValue('', 'text')).toBe('—');
+    expect(formatValue(null, 'money')).toBe('-');
+    expect(formatValue('', 'text')).toBe('-');
   });
 });
 

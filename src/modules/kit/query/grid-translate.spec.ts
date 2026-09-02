@@ -99,7 +99,7 @@ describe('bills grammar', () => {
   it('carries a date range as one removable chip', () => {
     const result = grammar.translate({ dueFrom: '2026-08-01', dueTo: '2026-08-31' }, references);
     expect(result.chips).toEqual([
-      { key: 'dueFrom,dueTo', label: 'Due', value: '1 Aug 2026 – 31 Aug 2026' },
+      { key: 'dueFrom,dueTo', label: 'Due', value: '1 Aug 2026 to 31 Aug 2026' },
     ]);
   });
 });

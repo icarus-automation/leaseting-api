@@ -1,3 +1,4 @@
+import { dateOnlyToday } from '../../../common/utils/date.util';
 import { flagSchema, idSchema, resolveAsOf, scopeSchema } from './dataset.types';
 
 describe('flagSchema', () => {
@@ -53,8 +54,9 @@ describe('idSchema', () => {
 
 describe('resolveAsOf', () => {
   it('never dates a statement in the future', () => {
-    const asOf = resolveAsOf('2999-01-01');
-    expect(asOf.getTime()).toBeLessThanOrEqual(Date.now());
+    // Clamped to the app's own today, which is the Manila calendar day rather
+    // than whatever day it currently is in UTC.
+    expect(resolveAsOf('2999-01-01')).toEqual(dateOnlyToday());
   });
 
   it('accepts a date that has happened', () => {

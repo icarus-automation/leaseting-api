@@ -57,7 +57,7 @@ export function applyDateWindow(
     translation.chips.push({
       key: `${labels.fromKey},${labels.toKey}`,
       label: labels.range,
-      value: `${formatDate(from)} – ${formatDate(to)}`,
+      value: `${formatDate(from)} to ${formatDate(to)}`,
     });
     return;
   }

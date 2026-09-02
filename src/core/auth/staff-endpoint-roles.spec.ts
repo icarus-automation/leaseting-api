@@ -1,6 +1,8 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { PARKING_ATTENDANT_ROLE, TENANT_ROLE, audienceOf } from './organization-roles';
+
 function controllerFiles(dir: string, acc: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
@@ -10,26 +12,37 @@ function controllerFiles(dir: string, acc: string[] = []): string[] {
   return acc;
 }
 
-describe('staff and tenant authorization matrix', () => {
-  it('gives the tenant organization role no staff permissions', () => {
-    const source = readFileSync(join(__dirname, 'organization-access.ts'), 'utf8');
-    expect(source).toMatch(/export const tenantRole[\s\S]*organization:\s*\[\]/);
-    expect(source).toMatch(/member:\s*\[\]/);
-    expect(source).toMatch(/invitation:\s*\[\]/);
+const DEDICATED_APP_ROLES = [TENANT_ROLE, PARKING_ATTENDANT_ROLE];
+
+describe('staff and dedicated app authorization matrix', () => {
+  it('gives every dedicated app role a non-staff audience', () => {
+    for (const role of DEDICATED_APP_ROLES) expect(audienceOf(role)).not.toBe('staff');
+    for (const role of ['owner', 'admin', 'member']) expect(audienceOf(role)).toBe('staff');
   });
 
-  it('does not grant tenant OrgRoles on staff controllers', () => {
+  it('gives the dedicated app roles no organization permissions', () => {
+    const source = readFileSync(join(__dirname, 'organization-access.ts'), 'utf8');
+    expect(source).toMatch(/const noStaffPermissions[\s\S]*?organization:\s*\[\][\s\S]*?member:\s*\[\][\s\S]*?invitation:\s*\[\]/);
+    expect(source).toMatch(/export const tenantRole = organizationAc\.newRole\(\{ \.\.\.noStaffPermissions \}\)/);
+    expect(source).toMatch(
+      /export const parkingAttendantRole = organizationAc\.newRole\(\{ \.\.\.noStaffPermissions \}\)/,
+    );
+  });
+
+  it('does not grant a dedicated app role OrgRoles on staff controllers', () => {
     const files = controllerFiles(join(__dirname, '../../modules'));
     for (const file of files) {
       if (file.replaceAll('\\', '/').endsWith('portal/portal.controller.ts')) continue;
       const source = readFileSync(file, 'utf8');
-      expect(source).not.toMatch(/@OrgRoles\(\[[^\]]*['"]tenant['"]/);
+      for (const role of DEDICATED_APP_ROLES) {
+        expect(source).not.toMatch(new RegExp(`@OrgRoles\\(\\[[^\\]]*['"]${role}['"]`));
+      }
     }
   });
 
   it('lets portal session service reject staff instead of a tenant OrgRoles grant', () => {
     const source = readFileSync(join(__dirname, '../../modules/portal/portal.controller.ts'), 'utf8');
-    expect(source).toMatch(/@AllowTenantAccess\(\)/);
+    expect(source).toMatch(/@AllowAudience\('tenant'\)/);
     expect(source).not.toMatch(/@OrgRoles/);
   });
 
@@ -42,7 +55,7 @@ describe('staff and tenant authorization matrix', () => {
     expect(source).toMatch(/@OrgRoles\(\['owner', 'admin'\]\)\s*\r?\n\s*async rejectSubmission/);
   });
 
-  it('default-denies tenant from sampled staff endpoints', () => {
+  it('default-denies dedicated app sessions from sampled staff endpoints', () => {
     const samples = [
       '../../modules/bills/bills.controller.ts',
       '../../modules/bills/payments.controller.ts',
@@ -57,7 +70,7 @@ describe('staff and tenant authorization matrix', () => {
     for (const relative of samples) {
       const source = readFileSync(join(__dirname, relative), 'utf8');
       expect(source).toMatch(/@OrgRoles\(\['owner', 'admin', 'member'\]\)/);
-      expect(source).not.toMatch(/AllowTenantAccess/);
+      expect(source).not.toMatch(/AllowAudience/);
     }
   });
 });

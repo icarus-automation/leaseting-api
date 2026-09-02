@@ -1,7 +1,7 @@
 import {
+  BadRequestException,
   Injectable,
   NotFoundException,
-  UnauthorizedException,
 } from '@nestjs/common';
 import { BillStatus, PaymentSubmissionStatus, Prisma } from '@prisma/client';
 import { hashPassword, verifyPassword } from 'better-auth/crypto';
@@ -114,10 +114,10 @@ export class PortalService {
     const account = await this.prisma.account.findFirst({
       where: { userId: ctx.userId, providerId: 'credential' },
     });
-    if (!account?.password) throw new UnauthorizedException('Password sign-in is not available');
+    if (!account?.password) throw new BadRequestException('Password sign-in is not available');
 
     const valid = await verifyPassword({ hash: account.password, password: currentPassword });
-    if (!valid) throw new UnauthorizedException('Current password is incorrect');
+    if (!valid) throw new BadRequestException('Current password is incorrect');
 
     await runInTenantTransaction(this.prisma, ctx.organizationId, async (tx) => {
       await tx.account.update({
@@ -128,9 +128,11 @@ export class PortalService {
         where: { tenantId: ctx.tenantId },
         data: { mustChangePassword: false },
       });
-      await tx.session.deleteMany({
-        where: { userId: ctx.userId, id: { not: currentSessionId } },
-      });
+      if (currentSessionId) {
+        await tx.session.deleteMany({
+          where: { userId: ctx.userId, id: { not: currentSessionId } },
+        });
+      }
     });
 
     return { ok: true };

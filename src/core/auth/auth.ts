@@ -1,11 +1,24 @@
 import { expo } from '@better-auth/expo';
 import { betterAuth } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
-import { admin, organization } from 'better-auth/plugins';
+import { admin, bearer, organization } from 'better-auth/plugins';
 
 import { env } from '../config/env.config';
 import { prisma } from '../database/prisma.client';
-import { adminRole, memberRole, organizationAc, ownerRole, tenantRole } from './organization-access';
+import {
+  adminRole,
+  memberRole,
+  organizationAc,
+  ownerRole,
+  parkingAttendantRole,
+  tenantRole,
+} from './organization-access';
+import {
+  PARKING_ATTENDANT_ROLE,
+  PARKING_SESSION_LIFETIME_SECONDS,
+  TENANT_ROLE,
+  isDedicatedAppRole,
+} from './organization-roles';
 
 const isProduction = env.NODE_ENV === 'production';
 
@@ -19,7 +32,7 @@ const trustedOrigins = [
 
 // admin plugin        -> system-level role on user.role ('admin' = platform super admin, gates
 //                         the @Roles(['admin']) internal onboarding endpoints).
-// organization plugin  -> membership/roles on `members` (owner/admin/member/tenant).
+// organization plugin  -> membership/roles on `members` (see organization-roles.ts).
 // sign-up disabled     -> accounts are created only via prisma/seeds/index.ts, internal
 //                         onboarding, or Residence Care activation — never through the public API.
 export const auth = betterAuth({
@@ -54,11 +67,28 @@ export const auth = betterAuth({
             where: { userId: session.userId },
             select: { organizationId: true, role: true },
           });
-          const tenantMembership = memberships.find((membership) => membership.role === 'tenant');
+          // Residence Care and the parking terminal never call
+          // organization/set-active, so their one membership pins the session.
+          const dedicatedAppMembership = memberships.find((membership) =>
+            isDedicatedAppRole(membership.role),
+          );
           const activeOrganizationId =
-            tenantMembership?.organizationId ??
+            dedicatedAppMembership?.organizationId ??
             (memberships.length === 1 ? memberships[0].organizationId : session.activeOrganizationId);
-          return { data: { ...session, activeOrganizationId } };
+
+          // Only the terminal overrides the expiry; see the constant for why.
+          // The bearer token carries the session, so the cookie's own maxAge
+          // (still the global default) does not apply to it.
+          const isParkingSession = dedicatedAppMembership?.role === PARKING_ATTENDANT_ROLE;
+          return {
+            data: {
+              ...session,
+              activeOrganizationId,
+              ...(isParkingSession && {
+                expiresAt: new Date(Date.now() + PARKING_SESSION_LIFETIME_SECONDS * 1000),
+              }),
+            },
+          };
         },
       },
     },
@@ -66,6 +96,11 @@ export const auth = betterAuth({
 
   plugins: [
     expo(),
+    // Native clients (the Android parking terminal) cannot hold a browser
+    // cookie jar: sign-in answers with a `set-auth-token` header and every
+    // later request carries it as `Authorization: Bearer`. Browsers keep
+    // using the session cookie exactly as before.
+    bearer(),
     admin(),
     organization({
       ac: organizationAc,
@@ -73,7 +108,8 @@ export const auth = betterAuth({
         owner: ownerRole,
         admin: adminRole,
         member: memberRole,
-        tenant: tenantRole,
+        [TENANT_ROLE]: tenantRole,
+        [PARKING_ATTENDANT_ROLE]: parkingAttendantRole,
       },
       allowUserToCreateOrganization: false,
     }),

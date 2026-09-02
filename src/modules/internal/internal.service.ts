@@ -1,10 +1,12 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Organization, Prisma, User } from '@prisma/client';
 
-import { createCredentialUser, OrganizationMemberRole } from '../../core/auth/provisioning';
+import { OrganizationMemberRole } from '../../core/auth/organization-roles';
+import { createCredentialUser } from '../../core/auth/provisioning';
 import { PrismaService } from '../../core/database/prisma.service';
 import { DEFAULT_CHARGE_ITEMS } from '../charge-items/charge-item.defaults';
 import { DEFAULT_PROPERTY_TYPE_NAMES } from '../property-types/property-type.defaults';
+import { seedOrgParkingCatalog } from '../rate-plans/parking-catalog.seed';
 import { CreateOrganizationDTO } from './dto/create-organization.dto';
 import { CreateOrganizationUserDTO } from './dto/create-organization-user.dto';
 
@@ -43,6 +45,7 @@ export class InternalService {
         await tx.chargeItem.createMany({
           data: DEFAULT_CHARGE_ITEMS.map((item) => ({ organizationId: organization.id, ...item })),
         });
+        await seedOrgParkingCatalog(tx, organization.id);
 
         return { organization, admin };
       });

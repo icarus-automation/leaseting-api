@@ -31,25 +31,25 @@ export interface UnitVacantFacts {
 
 const RENT_OVERDUE_TEMPLATES: readonly ((facts: RentOverdueFacts) => string)[] = [
   (f) =>
-    `Unit ${f.unitNo} rent is ${dayCount(f.daysOverdue)} overdue — ${money(f.outstanding)} outstanding from ${f.tenantName}.`,
+    `Unit ${f.unitNo} rent is ${dayCount(f.daysOverdue)} overdue, ${money(f.outstanding)} outstanding from ${f.tenantName}.`,
   (f) =>
     `${f.tenantName} (Unit ${f.unitNo}) is ${dayCount(f.daysOverdue)} past due on rent, ${money(f.outstanding)} outstanding.`,
   (f) =>
     `${money(f.outstanding)} rent for Unit ${f.unitNo} has been outstanding ${dayCount(f.daysOverdue)}. Tenant: ${f.tenantName}.`,
   (f) =>
-    `Rent for Unit ${f.unitNo} hasn't come in — ${dayCount(f.daysOverdue)} late, ${money(f.outstanding)} from ${f.tenantName}.`,
+    `Rent for Unit ${f.unitNo} hasn't come in. ${dayCount(f.daysOverdue)} late, ${money(f.outstanding)} from ${f.tenantName}.`,
 ];
 
 const LEASE_EXPIRING_TEMPLATES: readonly ((facts: LeaseExpiringFacts) => string)[] = [
   (f) => `${f.tenantName}'s lease on Unit ${f.unitNo} ends ${relativeDay(f.daysLeft)} (${longDate(f.endDate)}).`,
-  (f) => `Unit ${f.unitNo} — ${f.tenantName}'s lease expires ${longDate(f.endDate)}, ${relativeDay(f.daysLeft)}.`,
+  (f) => `Unit ${f.unitNo}: ${f.tenantName}'s lease expires ${longDate(f.endDate)}, ${relativeDay(f.daysLeft)}.`,
   (f) => `Renewal window open: Unit ${f.unitNo} (${f.tenantName}) runs out ${longDate(f.endDate)}.`,
-  (f) => `${f.tenantName} on Unit ${f.unitNo} is up for renewal — lease ends ${relativeDay(f.daysLeft)}.`,
+  (f) => `${f.tenantName} on Unit ${f.unitNo} is up for renewal. The lease ends ${relativeDay(f.daysLeft)}.`,
 ];
 
 const UNIT_VACANT_TEMPLATES: readonly ((facts: UnitVacantFacts) => string)[] = [
   (f) => `Unit ${f.unitNo} at ${f.propertyName} has been vacant ${dayCount(f.daysVacant)}.`,
-  (f) => `${f.propertyName} Unit ${f.unitNo} — ${dayCount(f.daysVacant)} with no tenant.`,
+  (f) => `${f.propertyName} Unit ${f.unitNo}: ${dayCount(f.daysVacant)} with no tenant.`,
   (f) => `No lease on Unit ${f.unitNo} (${f.propertyName}) for ${dayCount(f.daysVacant)} now.`,
   (f) => `Unit ${f.unitNo} at ${f.propertyName} is still empty after ${dayCount(f.daysVacant)}.`,
 ];

@@ -43,14 +43,14 @@ export function billingPeriodLabel(period: Date): string {
 }
 
 /**
- * What the line is *for*. The manager's own note wins when there is one —
- * it's the only text written by a human who knew the context.
+ * What the line is *for*. The manager's own note wins when there is one,
+ * since it is the only text written by a human who knew the context.
  */
 export function billMemo(type: BillType, billingPeriod: Date | null, notes: string | null): string {
   const trimmed = notes?.trim();
   if (trimmed) return trimmed;
   const label = BILL_TYPE_LABELS[type];
-  return billingPeriod ? `${label} — ${billingPeriodLabel(billingPeriod)}` : label;
+  return billingPeriod ? `${label} · ${billingPeriodLabel(billingPeriod)}` : label;
 }
 
 /** Same rule for a payment, falling back to the bill it settles. */

@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { BillType } from '@prisma/client';
 
+import { dateOnlyToday } from '../../common/utils/date.util';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { CreateLeaseDTO } from './dto/create-lease.dto';
@@ -127,8 +128,7 @@ describe('LeasesService', () => {
     });
 
     it('still allows terminating a lease that ends today (@db.Date boundary)', async () => {
-      const todayDateOnly = new Date(new Date().toISOString().slice(0, 10));
-      client.lease.findFirst.mockResolvedValue({ ...baseLease, endDate: todayDateOnly });
+      client.lease.findFirst.mockResolvedValue({ ...baseLease, endDate: dateOnlyToday() });
       client.lease.update.mockResolvedValue({ ...baseLease, terminatedAt: new Date() });
 
       await expect(service.terminateLease('lease-1')).resolves.toBeDefined();

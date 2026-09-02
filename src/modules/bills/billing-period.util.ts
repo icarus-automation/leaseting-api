@@ -1,16 +1,12 @@
 /**
  * Pure date helpers for automated billing. Everything works on date-only
  * values pinned to UTC midnight, matching how Prisma returns @db.Date columns.
+ *
+ * "Today" comes from dateOnlyToday() in common/utils/date.util.ts, which reads
+ * the Manila clock. There is one definition of the current day for the whole
+ * app, so a nightly run and a report served a minute later can never disagree
+ * about which date it is.
  */
-
-/**
- * Date-only "today" in Asia/Manila (fixed UTC+8, no DST). Schedulers use this
- * instead of dateOnlyToday() so a run between 00:00–08:00 Manila doesn't
- * compute yesterday's date from the UTC clock.
- */
-export function manilaToday(): Date {
-  return new Date(new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10));
-}
 
 /** First day of the month containing `date`. */
 export function periodStart(date: Date): Date {

@@ -2,16 +2,11 @@ import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { BillType, Prisma } from '@prisma/client';
 
+import { dateOnlyToday } from '../../common/utils/date.util';
 import { activeLeaseFilter } from '../../common/utils/lease-filters.util';
 import { PrismaService } from '../../core/database/prisma.service';
 import { withTenantContext } from '../../core/database/tenant-context';
-import {
-  addDaysUtc,
-  candidatePeriods,
-  manilaToday,
-  monthKey,
-  rentDueDate,
-} from './billing-period.util';
+import { addDaysUtc, candidatePeriods, monthKey, rentDueDate } from './billing-period.util';
 
 export interface RentRunResult {
   created: number;
@@ -85,7 +80,7 @@ export class RentBillingService implements OnApplicationBootstrap {
 
   async runForOrganization(organizationId: string): Promise<RentRunResult> {
     const db = withTenantContext(this.prisma, organizationId);
-    const today = manilaToday();
+    const today = dateOnlyToday();
     const horizon = addDaysUtc(today, GENERATION_LEAD_DAYS);
     const periods = candidatePeriods(today);
 

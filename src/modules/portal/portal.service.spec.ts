@@ -1,4 +1,5 @@
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { verifyPassword } from 'better-auth/crypto';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -87,5 +88,21 @@ describe('PortalService', () => {
     destinations.getEffectiveDestinations.mockResolvedValue([{ id: 'dest-own' }]);
 
     await expect(service.streamDestinationQr(ctx, 'dest-other')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('rejects a wrong current password as a client error, not an expired session', async () => {
+    const prisma = { account: { findFirst: jest.fn() } };
+    const passwordService = new PortalService(
+      prisma as unknown as PrismaService,
+      { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
+      {} as PaymentSubmissionsService,
+      destinations as unknown as PaymentDestinationsService,
+    );
+    prisma.account.findFirst.mockResolvedValue({ id: 'acc-1', password: 'hash' });
+    jest.mocked(verifyPassword).mockResolvedValue(false);
+
+    await expect(
+      passwordService.changePassword(ctx, 'wrong-temp', 'new-password', 'session-1'),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 });

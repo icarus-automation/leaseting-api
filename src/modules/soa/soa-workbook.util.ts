@@ -6,7 +6,7 @@ const PAYMENT_NOTE =
   '1. Please make your payment on or before the due date. If payment is not received by that date, a penalty of 2% ' +
   'will be added to your bill in your next Statement of Account.';
 const PAYMENT_OPTIONS_NOTE =
-  '2. For payment options: BANK NAME — Account Name: [Company Name] — Account No.: 000-0-00000000-0. ' +
+  '2. For payment options: BANK NAME, Account Name: [Company Name], Account No.: 000-0-00000000-0. ' +
   'For cash payments, pay at the office and request an acknowledgement receipt.';
 const RECEIPT_NOTE = '3. Please send a copy of your payment receipt to our staff or billing email.';
 

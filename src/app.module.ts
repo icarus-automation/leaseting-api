@@ -3,7 +3,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { AuthModule } from '@thallesp/nestjs-better-auth';
-import { TenantAudienceGuard } from './core/auth/tenant-audience.guard';
+import { AudienceModule } from './core/auth/audience.module';
 
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { ResponseInterceptor } from './common/interceptors/response.interceptors';
@@ -20,15 +20,18 @@ import { InternalModule } from './modules/internal/internal.module';
 import { KitModule } from './modules/kit/kit.module';
 import { LeasesModule } from './modules/leases/leases.module';
 import { OnboardingsModule } from './modules/onboardings/onboardings.module';
+import { ParkingAttendantsModule } from './modules/parking-attendants/parking-attendants.module';
 import { PaymentDestinationsModule } from './modules/payment-destinations/payment-destinations.module';
 import { PaymentSubmissionsModule } from './modules/payment-submissions/payment-submissions.module';
 import { PortalModule } from './modules/portal/portal.module';
 import { PropertiesModule } from './modules/properties/properties.module';
 import { PropertyTypesModule } from './modules/property-types/property-types.module';
+import { RatePlansModule } from './modules/rate-plans/rate-plans.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { SoaModule } from './modules/soa/soa.module';
 import { TenantsModule } from './modules/tenants/tenants.module';
 import { UsersModule } from './modules/users/users.module';
+import { VehicleTypesModule } from './modules/vehicle-types/vehicle-types.module';
 
 @Module({
   imports: [
@@ -39,11 +42,16 @@ import { UsersModule } from './modules/users/users.module';
     MediaModule,
     StorageModule,
     AuthModule.forRoot({ auth }),
+    // Must come after AuthModule: see AudienceModule for why the order matters.
+    AudienceModule,
     UsersModule,
     InternalModule,
     PropertiesModule,
     PropertyTypesModule,
     ChargeItemsModule,
+    VehicleTypesModule,
+    RatePlansModule,
+    ParkingAttendantsModule,
     TenantsModule,
     LeasesModule,
     BillsModule,
@@ -71,10 +79,6 @@ import { UsersModule } from './modules/users/users.module';
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
-    },
-    {
-      provide: APP_GUARD,
-      useClass: TenantAudienceGuard,
     },
     {
       provide: APP_INTERCEPTOR,

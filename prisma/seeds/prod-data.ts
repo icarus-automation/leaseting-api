@@ -2,14 +2,14 @@ import { randomUUID } from 'node:crypto';
 
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { BillType, PaymentMethod, Prisma, TenantAccountStatus } from '@prisma/client';
-import { addDays, addMonths, addYears, subDays, subMonths } from 'date-fns';
 
-import { rentDueDate } from '../../src/modules/bills/billing-period.util';
+import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.util';
 import { createCredentialUser } from '../../src/core/auth/provisioning';
 import { env } from '../../src/core/config/env.config';
 import { prisma } from '../../src/core/database/prisma.client';
 import {
   DEMO_RENT_PATTERNS,
+  ProviderCycle,
   RentState,
   SeedContext,
   billMonths,
@@ -17,37 +17,44 @@ import {
   dateOnly,
   electricity,
   ensureChargeItems,
+  ensureParkingCatalog,
   ensurePropertyType,
-  singleRentCharge,
+  monthsBefore,
+  periodAfter,
   periodOf,
   seedReminderLadder,
+  singleRentCharge,
   useOrganizationContext,
   water,
+  yearsAfter,
 } from './support';
 
 /**
  * Production opening data for the organization created by prisma/seeds/index.ts.
  *
- * One boarding house — Brickstone, eight mapped units — with seven months of
- * trading: rent settled, one tenant overdue and chased by SMS, one part
- * payment, one lease running out, Ace on Residence Care with open bills, and
- * two vacancies. Bills, an organization GCash destination, and portal logins
- * are included so the admin app and Residence Care can be used on day one.
+ * One boarding house, Brickstone, eight mapped units, with half a year of
+ * trading behind it: rent settled, one tenant overdue and chased by text, one
+ * part payment, one lease running out, Ace on Residence Care with open bills,
+ * and two vacancies. Bills, an organization GCash destination, and portal
+ * logins are included so the admin app and Residence Care can be used on day
+ * one.
  *
- * The floor plan is still uploaded through the app at go-live — the outlines
+ * The floor plan is still uploaded through the app at go-live. The outlines
  * below were mapped against that drawing. A placeholder GCash QR is uploaded
- * to R2 when credentials are present; replace it in Settings with the real one.
+ * to R2 when credentials are present, to be replaced in Settings with the real
+ * one.
  *
  * Idempotent: it skips if the property already exists, so re-running after a
  * redeploy adds nothing.
  *
  * Run after prisma/seeds/index.ts, or use prisma/seeds/prod.ts which does both.
  */
+
 /**
  * A run of settled months, each paid `lateBy` days after its due date.
  *
  * The patterns themselves live in support.ts beside the spec that asserts they
- * still land in three different bands — see DEMO_RENT_PATTERNS.
+ * still land in three different bands. See DEMO_RENT_PATTERNS.
  */
 function settledLate(pattern: readonly number[]): RentState[] {
   return pattern.map((lateBy) => ({ lateBy }));
@@ -55,16 +62,46 @@ function settledLate(pattern: readonly number[]): RentState[] {
 
 export const ORG_SLUG = 'icarus-automation';
 export const BOARDING_HOUSE = 'Brickstone Boarding House';
-const MONTHLY_RENT = 4500;
 const DEPOSIT_MONTHS = 2;
+
+/**
+ * How far back the opening month sits, which puts six billed months on the
+ * ledger counting the current one.
+ *
+ * Six rather than two, because the delinquency read needs a *pattern* to have
+ * something to say. A tenant whose rent has slipped from the 5th to the 12th
+ * to the 22nd is the case that feature exists for, and three months of ledger
+ * cannot show it. Six is the shortest span that still leaves the trend room to
+ * spare without burying the bills list.
+ */
+const MONTHS_SINCE_OPENING = 5;
+
+/**
+ * Asking rent per room, and why they differ.
+ *
+ * Every room in a boarding house is not the same room, and pricing them all
+ * identically is the tell that a fixture was generated rather than observed.
+ * The spread here is what a corner room with its own window is worth over an
+ * inner one on the same floor.
+ */
+const UNIT_RENTS: Record<string, number> = {
+  '101': 4800,
+  '102': 4500,
+  '103': 4500,
+  '104': 5000,
+  '105': 4200,
+  '106': 4500,
+  '107': 4200,
+  '108': 5000,
+};
 
 /**
  * Unit outlines exactly as mapped in the app against the Ground Floor plan.
  *
  * Traced over the real drawing at its uploaded framing, so these are already in
- * the space the overlay reads — normalized 0-1 against that plan, stored
- * verbatim, and deliberately not perfect rectangles. The app is the authority on
- * its own geometry; nothing here is re-derived or re-framed.
+ * the space the overlay reads: normalized 0-1 against that plan, stored
+ * verbatim, and deliberately not perfect rectangles. The app is the authority
+ * on its own geometry, so nothing here is re-derived or re-framed.
  */
 const UNIT_OUTLINES: Record<string, Prisma.InputJsonValue> = {
   '101': {
@@ -133,7 +170,22 @@ const UNIT_OUTLINES: Record<string, Prisma.InputJsonValue> = {
   },
 };
 
-/** 1×1 PNG — replace with the real GCash QR in Settings after go-live. */
+/**
+ * The house's Meralco bill for the last four months, newest last.
+ *
+ * Rate and total both move month to month, which is what actually happens: the
+ * generation charge is re-set every billing cycle and the house uses more in
+ * the hot months. Around twelve to thirteen pesos a kilowatt-hour is where a
+ * Metro Manila residential bill has been sitting.
+ */
+const ELECTRICITY_CYCLES: ProviderCycle[] = [
+  { rate: 12.03, totalConsumption: 1042 },
+  { rate: 12.14, totalConsumption: 1105 },
+  { rate: 12.58, totalConsumption: 1268 },
+  { rate: 12.91, totalConsumption: 1342 },
+];
+
+/** 1x1 PNG. Replace with the real GCash QR in Settings after go-live. */
 const SEED_QR_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64',
@@ -201,6 +253,16 @@ export async function seedProdData(): Promise<void> {
     where: { organizationId: organization.id, name: BOARDING_HOUSE },
     select: { id: true },
   });
+
+  // Parking catalogue is independent of the Brickstone fixture. Run it even
+  // when that fixture already exists, so a redeploy that adds vehicle types
+  // and rate plans still lands them on an org that was seeded earlier.
+  await prisma.$transaction(async (tx) => {
+    await useOrganizationContext({ tx, organizationId: organization.id });
+    await ensureParkingCatalog(tx, organization.id, dateOnly(new Date()));
+  });
+  console.log('Parking catalogue (vehicle types and rate plans) is in place.');
+
   if (existing) {
     console.log(`"${BOARDING_HOUSE}" is already seeded for "${ORG_SLUG}". Skipping.`);
     return;
@@ -208,23 +270,19 @@ export async function seedProdData(): Promise<void> {
 
   const today = dateOnly(new Date());
   /**
-   * How long the house has been trading.
+   * The month the house opened, and every month it has traded since.
    *
-   * Seven months rather than two, because the delinquency read needs a
-   * *pattern* to have something to say. A tenant whose rent has slipped from
-   * the 5th to the 12th to the 22nd is the case that feature exists for, and
-   * three months of ledger cannot show it — the trend needs at least three
-   * settled charges before it will report at all, and a demo that only ever
-   * reaches "not enough history" demonstrates nothing.
+   * Leases start on the first of a month so a settled pattern lines up with
+   * the months one for one. Starting them mid-month silently drops the first
+   * charge (its due date falls before the lease begins) and shifts every entry
+   * in the pattern by one, which is how a "late on 7 of 7" tenant ends up with
+   * a payment history nobody can reconcile against the report.
    */
-  const MONTHS_TRADING = 7;
-  const opened = dateOnly(subMonths(today, MONTHS_TRADING));
-  const secondPeriod = periodOf(addMonths(opened, 1));
-  const thisPeriod = periodOf(today);
-  /** Every month the house has traded. Leases self-skip the ones they predate. */
-  const periods = Array.from({ length: MONTHS_TRADING + 1 }, (_, month) =>
-    periodOf(addMonths(opened, month)),
+  const opened = periodOf(monthsBefore(today, MONTHS_SINCE_OPENING));
+  const periods = Array.from({ length: MONTHS_SINCE_OPENING + 1 }, (_, month) =>
+    periodAfter(opened, month),
   );
+  const thisPeriod = periods[periods.length - 1];
 
   let qrImageKey = 'payment-destination-qr/seed-gcash.png';
   try {
@@ -243,6 +301,7 @@ export async function seedProdData(): Promise<void> {
     await useOrganizationContext(ctx);
 
     await ensureChargeItems(tx, organization.id, opened);
+    await ensureParkingCatalog(tx, organization.id, opened);
     const boardingHouseTypeId = await ensurePropertyType(
       tx,
       organization.id,
@@ -263,7 +322,7 @@ export async function seedProdData(): Promise<void> {
 
     // No plan image: R2 is empty on a fresh install and the real Brickstone
     // plan is uploaded through the app at go-live. The units below still carry
-    // their outlines, so the overlay lights up the moment that plan lands —
+    // their outlines, so the overlay lights up the moment that plan lands, with
     // nothing to re-map, provided it is framed as described above.
     const floor = await tx.floor.create({
       data: {
@@ -284,7 +343,7 @@ export async function seedProdData(): Promise<void> {
           propertyId: property.id,
           floorId: floor.id,
           unitNo,
-          monthlyRent: MONTHLY_RENT,
+          monthlyRent: UNIT_RENTS[unitNo],
           mapCoordinates,
           createdAt: opened,
         },
@@ -317,28 +376,61 @@ export async function seedProdData(): Promise<void> {
     }) => tx.tenant.create({ data: { organizationId: organization.id, ...data } });
 
     const createLease = (data: {
-      unitId: string;
+      unitNo: string;
       tenantId: string;
       startDate: Date;
       endDate: Date;
       dueDay: number;
       notes?: string;
-    }) =>
-      tx.lease.create({
+    }) => {
+      const { unitNo, ...rest } = data;
+      const monthlyRent = UNIT_RENTS[unitNo];
+      return tx.lease.create({
         data: {
           organizationId: organization.id,
-          monthlyRent: MONTHLY_RENT,
-          rentCharges: singleRentCharge(MONTHLY_RENT),
+          unitId: units[unitNo].id,
+          monthlyRent,
+          rentCharges: singleRentCharge(monthlyRent),
           createdAt: data.startDate,
-          ...data,
+          ...rest,
         },
       });
+    };
 
-    // ── 101 · Juan Dela Cruz — settled, and the Stable badge ───────────────
-    // Seven months paid a day or three *before* the due date, plus metered
-    // utilities across the same span. This is the good-payer half of the
-    // delinquency demo: the panel reads "Pays on or before the due date", the
-    // lateness strip is all green, and the trend is flat.
+    /**
+     * One month of a room's electricity, priced off the house's own bill.
+     *
+     * `monthsBack` counts back from the current billing period, and indexes
+     * ELECTRICITY_CYCLES from the same end, so a room's charge always uses the
+     * rate the provider actually billed that month.
+     */
+    const billElectricity = (
+      lease: { id: string; dueDay: number },
+      monthsBack: number,
+      previousReading: number,
+      presentReading: number,
+      paid: boolean,
+    ) => {
+      const period = periodAfter(thisPeriod, -monthsBack);
+      const cycle = ELECTRICITY_CYCLES[ELECTRICITY_CYCLES.length - 1 - monthsBack];
+      // Settled the day before it fell due, unless that day is still ahead of
+      // us: a receipt dated in the future is not a receipt.
+      const settledOn = addDaysUtc(rentDueDate(period, lease.dueDay), -1);
+      return billUtility(
+        ctx,
+        lease,
+        BillType.ELECTRICITY,
+        period,
+        electricity(period, periodAfter(period, 1), previousReading, presentReading, cycle),
+        paid && settledOn <= today ? settledOn : undefined,
+      );
+    };
+
+    // 101 Juan Dela Cruz, settled, and the Stable badge.
+    // Half a year paid a day or three *before* the due date, plus metered
+    // electricity across the last three months. This is the good-payer half of
+    // the delinquency demo: the panel reads "Pays on or before the due date",
+    // the lateness strip is all green, and the trend is flat.
     const juan = await createTenant({
       firstName: 'Juan',
       lastName: 'Dela Cruz',
@@ -348,57 +440,43 @@ export async function seedProdData(): Promise<void> {
       createdAt: opened,
     });
     const juanLease = await createLease({
-      unitId: units['101'].id,
+      unitNo: '101',
       tenantId: juan.id,
       startDate: opened,
-      endDate: dateOnly(addYears(opened, 1)),
+      endDate: yearsAfter(opened, 1),
       dueDay: 5,
     });
-    // Negative lateBy is an early payer — the words on his tenant card, now
-    // visible as arithmetic on his profile.
-    await billMonths(ctx, juanLease, MONTHLY_RENT, periods, today, [
+    // Negative lateBy is an early payer, which is the words on his tenant card
+    // now visible as arithmetic on his profile.
+    await billMonths(ctx, juanLease, UNIT_RENTS['101'], periods, today, [
       ...settledLate(DEMO_RENT_PATTERNS.stable),
       'auto',
     ]);
 
-    // Six months of readings, climbing gently. Enough history for the panel's
-    // "metered use" line to have a baseline to call normal — which is also
-    // what an abandonment signal would have to fall away from.
-    let juanKwh = 1420;
-    let juanCubic = 210;
-    for (const [index, period] of periods.slice(0, -1).entries()) {
-      const from = addMonths(opened, index);
-      const to = addMonths(opened, index + 1);
-      const nextKwh = juanKwh + 88 + index * 3;
-      const nextCubic = juanCubic + 9;
-      await billUtility(
-        ctx,
-        juanLease,
-        BillType.ELECTRICITY,
-        period,
-        electricity(from, to, juanKwh, nextKwh),
-        dateOnly(addDays(rentDueDate(period, 5), -1)),
-      );
-      await billUtility(
-        ctx,
-        juanLease,
-        BillType.WATER,
-        period,
-        water(from, to, juanCubic, nextCubic),
-        dateOnly(addDays(rentDueDate(period, 5), -1)),
-      );
-      juanKwh = nextKwh;
-      juanCubic = nextCubic;
-    }
+    // Three months of readings on a room with a window aircon: up through the
+    // hot spell, back down when the rains start. Three is the shortest run the
+    // risk panel can call a baseline from, which is also what an abandonment
+    // signal would have to fall away from.
+    await billElectricity(juanLease, 3, 4218, 4382, true);
+    await billElectricity(juanLease, 2, 4382, 4560, true);
+    await billElectricity(juanLease, 1, 4560, 4711, true);
+    await billUtility(
+      ctx,
+      juanLease,
+      BillType.WATER,
+      periodAfter(thisPeriod, -1),
+      water(periodAfter(thisPeriod, -1), thisPeriod, 214, 220),
+      addDaysUtc(rentDueDate(periodAfter(thisPeriod, -1), 5), -1),
+    );
     await provisionResidenceCare(tx, organization.id, juan, 'juan.delacruz@gmail.com', 'juan101rent');
 
-    // ── 102 · Maria Santos — high default risk, and chased ─────────────────
-    // Paid for five months, slipping a little further each time, then stopped
-    // for the last two. The high-risk half of the delinquency demo: two months
-    // of rent outstanding and the oldest bill well past thirty days, so the
-    // badge reads "High default risk" on the arrears rule rather than the
-    // trend. Red on the dashboard, top of delinquency, and the SMS ladder
-    // below is the trail the reminder job would have left behind.
+    // 102 Maria Santos, high default risk, and chased.
+    // Paid for four months, slipping a little further each time, then stopped.
+    // Everything she owes is recent and belongs to one story: two months of
+    // rent and this month's electricity. The badge reads "High default risk"
+    // on the arrears rule rather than on the trend, she is red on the
+    // dashboard and top of delinquency, and the texts below are the trail the
+    // reminder job would have left behind.
     const maria = await createTenant({
       firstName: 'Maria',
       lastName: 'Santos',
@@ -408,48 +486,51 @@ export async function seedProdData(): Promise<void> {
       createdAt: opened,
     });
     const mariaLease = await createLease({
-      unitId: units['102'].id,
+      unitNo: '102',
       tenantId: maria.id,
       startDate: opened,
-      endDate: dateOnly(addYears(opened, 1)),
+      endDate: yearsAfter(opened, 1),
       dueDay: 5,
     });
     await billMonths(
       ctx,
       mariaLease,
-      MONTHLY_RENT,
+      UNIT_RENTS['102'],
       periods,
       today,
       [...settledLate(DEMO_RENT_PATTERNS.highRisk), 'unpaid', 'unpaid'],
       { method: PaymentMethod.GCASH, referenceNo: 'GC-8842013' },
     );
-    await billUtility(
-      ctx,
-      mariaLease,
-      BillType.WATER,
-      secondPeriod,
-      water(opened, addMonths(opened, 1), 198, 213),
-    );
+    // Fan and a rice cooker, no aircon, so a fraction of what 101 draws.
+    await billElectricity(mariaLease, 0, 2864, 2956, false);
 
-    /** The older of her two open months — the one the ladder has been chasing. */
-    const mariaChasedPeriod = periods[periods.length - 2];
-    const overdueRent = await tx.bill.findFirst({
+    /**
+     * The chase log, on this month's rent.
+     *
+     * One bill's ladder, replayed in full and left to run out on its own
+     * rather than truncated: four or five texts, which is a chase a person can
+     * read at a glance. Her older unpaid month carries no log, the state you
+     * get when texts were switched on part-way through, and the point of the
+     * fixture is to show the ladder working, not to fill a panel with two
+     * months of weekly nudges nobody scrolls through.
+     */
+    const chasedRent = await tx.bill.findFirst({
       where: {
         leaseId: mariaLease.id,
         type: BillType.RENT,
-        billingPeriod: mariaChasedPeriod,
+        billingPeriod: thisPeriod,
       },
       select: { id: true, dueDate: true },
     });
-    if (overdueRent) {
+    if (chasedRent) {
       await seedReminderLadder(
         ctx,
         organization.name,
         {
-          id: overdueRent.id,
+          id: chasedRent.id,
           type: BillType.RENT,
-          amount: MONTHLY_RENT,
-          dueDate: overdueRent.dueDate,
+          amount: UNIT_RENTS['102'],
+          dueDate: chasedRent.dueDate,
         },
         { firstName: maria.firstName, contactNo: maria.contactNo },
         '102',
@@ -461,11 +542,11 @@ export async function seedProdData(): Promise<void> {
     }
     await provisionResidenceCare(tx, organization.id, maria, 'maria.santos@gmail.com', 'maria102rent');
 
-    // ── 103 · Jose Ramirez — paid up, next month already raised ────────────
+    // 103 Jose Ramirez, paid up, next month already raised.
     // Rent is generated ahead of its due date, so an unpaid future bill is a
-    // normal state — and it is the only thing that puts a figure in the
+    // normal state, and it is the only thing that puts a figure in the
     // "not yet due" column whatever day of the month this is seeded on.
-    const joseStart = dateOnly(subDays(today, 42));
+    const joseStart = addDaysUtc(today, -42);
     const jose = await createTenant({
       firstName: 'Jose',
       lastName: 'Ramirez',
@@ -474,101 +555,89 @@ export async function seedProdData(): Promise<void> {
       createdAt: joseStart,
     });
     const joseLease = await createLease({
-      unitId: units['103'].id,
+      unitNo: '103',
       tenantId: jose.id,
       startDate: joseStart,
-      endDate: dateOnly(addYears(joseStart, 1)),
+      endDate: yearsAfter(joseStart, 1),
       dueDay: 10,
     });
-    await billMonths(
-      ctx,
-      joseLease,
-      MONTHLY_RENT,
-      [...periods, periodOf(addMonths(today, 1))],
-      today,
-      ['auto', 'auto', 'auto', 'unpaid'],
-      { method: PaymentMethod.BANK_TRANSFER, referenceNo: 'BPI-449021' },
-    );
+    // Every month up to today settles on its due date, and next month's rent
+    // is raised and waiting. No explicit states: the defaults already say that.
+    await billMonths(ctx, joseLease, UNIT_RENTS['103'], [...periods, periodAfter(thisPeriod, 1)], today, [], {
+      method: PaymentMethod.BANK_TRANSFER,
+      referenceNo: 'BPI-449021',
+    });
     await provisionResidenceCare(tx, organization.id, jose, 'jose.ramirez@gmail.com', 'jose103rent');
 
-    // ── 104 · Ana Reyes — lease running out ────────────────────────────────
-    // A three-month contract signed at opening, so it expires inside two
-    // weeks: the renewal decision, and Kit's LEASE_EXPIRING trigger.
-    // Dated from her own move-in rather than from the opening: the house has
-    // been trading seven months, and a "three-month contract" signed on day one
-    // would have expired four months ago.
-    const anaStart = dateOnly(subMonths(today, 3));
+    // 104 Ana Reyes, lease running out.
+    // A three-month contract that expires inside two weeks: the renewal
+    // decision, and Kit's LEASE_EXPIRING trigger. Dated back from the day it
+    // ends so the term really is three months, and her rent falls due on the
+    // day she moved in, the way a short let usually runs.
+    const anaEnd = addDaysUtc(today, 12);
+    const anaStart = monthsBefore(anaEnd, 3);
     const ana = await createTenant({
       firstName: 'Ana',
       lastName: 'Reyes',
       email: 'ana.reyes@gmail.com',
       contactNo: '09204567890',
-      notes: 'Short-term contract — asked to be reminded before it ends.',
+      notes: 'Short-term contract. Asked to be reminded before it ends.',
       createdAt: anaStart,
     });
     const anaLease = await createLease({
-      unitId: units['104'].id,
+      unitNo: '104',
       tenantId: ana.id,
       startDate: anaStart,
-      endDate: dateOnly(addDays(today, 12)),
-      dueDay: 5,
+      endDate: anaEnd,
+      dueDay: anaStart.getUTCDate(),
       notes: 'Three-month contract. Renewal not yet discussed.',
     });
-    await billMonths(ctx, anaLease, MONTHLY_RENT, periods, today, [], {
+    await billMonths(ctx, anaLease, UNIT_RENTS['104'], periods, today, [], {
       method: PaymentMethod.GCASH,
       referenceNo: 'GC-9120744',
     });
     await provisionResidenceCare(tx, organization.id, ana, 'ana.reyes@gmail.com', 'ana104rent');
 
-    // ── 105 · Mark Anthony Bello — payment drift ───────────────────────────
+    // 105 Mark Anthony Bello, payment drift.
     // The case the delinquency read exists for. Every one of these months was
     // paid, so he never appears on an arrears report and never triggers a
-    // reminder — but the day he pays has walked from the 15th to the 8th of the
-    // following month, and this month he has only managed ₱2,000 of ₱4,500.
-    // Nothing here is overdue enough to be "high risk"; the badge is earned by
-    // the *slope*, which is the thing a manager cannot see any other way.
-    //
-    // Dated from the opening so there are seven settled charges behind the
-    // trend — three is the minimum before it will report at all.
-    const markStart = dateOnly(periodOf(subMonths(today, MONTHS_TRADING)));
+    // reminder, but the day he pays has walked from the 5th to the end of the
+    // month, and this month he has only managed part of the rent. Nothing here
+    // is overdue enough to be "high risk". The badge is earned by the *slope*,
+    // which is the thing a manager cannot see any other way.
     const mark = await createTenant({
       firstName: 'Mark Anthony',
       lastName: 'Bello',
       email: 'ma.bello@gmail.com',
       contactNo: '09947639238',
       notes: 'Pays in two parts around his payroll dates. Slipping later each month.',
-      createdAt: markStart,
+      createdAt: opened,
     });
     const markLease = await createLease({
-      unitId: units['105'].id,
+      unitNo: '105',
       tenantId: mark.id,
-      startDate: markStart,
-      endDate: dateOnly(addYears(markStart, 1)),
-      dueDay: 15,
+      startDate: opened,
+      endDate: yearsAfter(opened, 1),
+      dueDay: 5,
     });
     await billMonths(
       ctx,
       markLease,
-      MONTHLY_RENT,
+      UNIT_RENTS['105'],
       periods,
       today,
       [...settledLate(DEMO_RENT_PATTERNS.drift), { partial: 2000 }],
       { method: PaymentMethod.GCASH, referenceNo: 'GC-9330188' },
     );
-    await billUtility(
-      ctx,
-      markLease,
-      BillType.ELECTRICITY,
-      thisPeriod,
-      electricity(subDays(today, 33), subDays(today, 3), 880, 968),
-    );
+    await billElectricity(markLease, 1, 1976, 2064, true);
     await provisionResidenceCare(tx, organization.id, mark, 'ma.bello@gmail.com', 'mark105rent');
 
-    // ── 106 · Ace Pasiliao — Residence Care ────────────────────────────────
-    // Replaces the former-tenant fixture so the mobile app has a live unpaid
-    // bill and a real login (acegabriel0809@gmail.com). Two open rent months
-    // so Pay is not an empty state the first time someone opens the app.
-    const aceStart = dateOnly(subMonths(today, 3));
+    // 106 Ace Pasiliao, Residence Care.
+    // The mobile app needs a login and something real to pay, so this month's
+    // rent, electricity and water are all open. Rent falls due on the 28th, so
+    // he reads as a tenant a few days behind rather than a second arrears case
+    // competing with 102 for the top of every report.
+    const aceStart = periodOf(monthsBefore(today, 3));
     const ace = await createTenant({
       firstName: 'Ace Gabriel',
       lastName: 'Pasiliao',
@@ -578,41 +647,49 @@ export async function seedProdData(): Promise<void> {
       createdAt: aceStart,
     });
     const aceLease = await createLease({
-      unitId: units['106'].id,
+      unitNo: '106',
       tenantId: ace.id,
       startDate: aceStart,
-      endDate: dateOnly(addYears(aceStart, 1)),
-      dueDay: 5,
+      endDate: yearsAfter(aceStart, 1),
+      dueDay: 28,
     });
     await billMonths(
       ctx,
       aceLease,
-      MONTHLY_RENT,
+      UNIT_RENTS['106'],
       periods,
       today,
-      periods.map((_, index) => (index >= periods.length - 2 ? 'unpaid' : 'auto')),
+      periods.map((_, index) => (index === periods.length - 1 ? 'unpaid' : 'auto')),
       { method: PaymentMethod.GCASH, referenceNo: 'GC-ACE001' },
+    );
+    await billElectricity(aceLease, 0, 3391, 3534, false);
+    await billUtility(
+      ctx,
+      aceLease,
+      BillType.WATER,
+      thisPeriod,
+      water(thisPeriod, periodAfter(thisPeriod, 1), 168, 175),
     );
     await provisionResidenceCare(tx, organization.id, ace, 'acegabriel0809@gmail.com', 'pogingace');
 
-    // ── 107, 108 · vacant ──────────────────────────────────────
-    // Two rooms still to let, mapped on the plan and ready to lease from the
-    // app. 107 is the oldest vacancy — empty since the doors opened, which is
-    // what carries it past Kit's 30-day threshold.
+    // 107 and 108 are vacant: two rooms still to let, mapped on the plan and
+    // ready to lease from the app. 107 is the oldest vacancy, empty since the
+    // doors opened, which is what carries it past Kit's 30-day threshold.
   });
 
   console.log(`Opening data seeded for "${ORG_SLUG}".`);
   console.log(`  ${BOARDING_HOUSE} · 8 units on a mapped ground floor, 6 tenancies`);
-  console.log('  101 settled · 102 overdue (chased by SMS) · 103 next month not yet due');
+  console.log('  101 settled · 102 overdue (chased by text) · 103 next month not yet due');
   console.log('  104 lease ending · 105 part-paid · 106 Ace (Residence Care) · 107/108 vacant');
   console.log('  Delinquency read: 101 Stable · 105 Payment drift · 102 High default risk');
+  console.log('  Rooms are priced 4,200 to 5,000 a month, and electricity is split off the house bill.');
   console.log('  Organization GCash destination seeded (replace the placeholder QR in Settings).');
   console.log('  Staff login: admin@leaseting.com / admin123');
   console.log('  Residence Care: acegabriel0809@gmail.com / pogingace');
   console.log('  Other portal logins: juan101rent · maria102rent · jose103rent · ana104rent · mark105rent');
-  console.log('  Charge catalogue seeded; every lease carries an itemised rent breakdown.');
+  console.log('  Charge catalogue seeded, and every lease carries an itemised rent breakdown.');
   console.log(
-    '  No floor plan image — upload the Ground Floor plan in the app. Outlines are already mapped',
+    '  No floor plan image. Upload the Ground Floor plan in the app: outlines are already mapped',
   );
   console.log('  against it, so the overlay lights up as soon as that plan lands.');
 }

@@ -2,7 +2,6 @@ import {
   addDaysUtc,
   candidatePeriods,
   diffDaysUtc,
-  manilaToday,
   monthKey,
   periodStart,
   rentDueDate,
@@ -11,21 +10,6 @@ import {
 const utc = (iso: string): Date => new Date(iso);
 
 describe('billing-period.util', () => {
-  describe('manilaToday', () => {
-    it('returns a date-only value at UTC midnight', () => {
-      const today = manilaToday();
-      expect(today.getUTCHours()).toBe(0);
-      expect(today.getUTCMinutes()).toBe(0);
-    });
-
-    it('is Manila\'s calendar date, not UTC\'s, around midnight PH', () => {
-      // 2026-07-16 17:30 UTC = 2026-07-17 01:30 Manila.
-      jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-07-16T17:30:00Z'));
-      expect(manilaToday().toISOString().slice(0, 10)).toBe('2026-07-17');
-      jest.restoreAllMocks();
-    });
-  });
-
   describe('periodStart', () => {
     it('truncates to the first of the month', () => {
       expect(periodStart(utc('2026-07-17')).toISOString().slice(0, 10)).toBe('2026-07-01');

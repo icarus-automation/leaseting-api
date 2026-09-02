@@ -10,11 +10,12 @@ import { BillStatus, Prisma, SmsLogOrigin, SmsLogStatus } from '@prisma/client';
 
 import { BILL_TYPE_LABELS } from '../../common/constants/bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../common/constants/confirmed-payment.const';
+import { dateOnlyToday } from '../../common/utils/date.util';
 import { PrismaService } from '../../core/database/prisma.service';
 import { withTenantContext } from '../../core/database/tenant-context';
 import { normalizePhMobile } from '../../core/sms/ph-mobile.util';
 import { SmsService } from '../../core/sms/sms.service';
-import { addDaysUtc, diffDaysUtc, manilaToday } from './billing-period.util';
+import { addDaysUtc, diffDaysUtc } from './billing-period.util';
 
 /** Reminders start this many days before the due date. */
 const PRE_DUE_LEAD_DAYS = 3;
@@ -163,7 +164,7 @@ export class PaymentRemindersService {
 
     const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
     if (bill.amount.minus(paid).lessThanOrEqualTo(0)) {
-      throw new BadRequestException('This bill is already settled — there is nothing to chase');
+      throw new BadRequestException('This bill is already settled, so there is nothing to chase.');
     }
     if (!normalizePhMobile(bill.lease.tenant.contactNo)) {
       throw new BadRequestException(
@@ -171,7 +172,7 @@ export class PaymentRemindersService {
       );
     }
 
-    const today = manilaToday();
+    const today = dateOnlyToday();
     const stage = reminderStage(bill.dueDate, today) ?? MANUAL_STAGE;
     const organization = await this.prisma.organization.findUniqueOrThrow({
       where: { id: organizationId },
@@ -201,7 +202,7 @@ export class PaymentRemindersService {
 
   private async runForOrganization(organizationId: string, organizationName: string): Promise<number> {
     const db = withTenantContext(this.prisma, organizationId);
-    const today = manilaToday();
+    const today = dateOnlyToday();
 
     const bills: ReminderBill[] = await db.bill.findMany({
       where: { status: BillStatus.UNPAID, dueDate: { lte: addDaysUtc(today, PRE_DUE_LEAD_DAYS) } },

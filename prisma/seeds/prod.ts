@@ -9,9 +9,10 @@ import { seedProdData } from './prod-data';
  *
  *   docker compose exec api node dist/prisma/seeds/prod.js
  *
- * Creates the super admin and the organization, then its opening portfolio —
- * Brickstone with bills, a GCash destination, and Residence Care logins.
- * Both halves skip what already exists, so re-running after a redeploy is a no-op.
+ * Creates the super admin, the organization and the parking terminal
+ * attendant, then its opening portfolio — Brickstone with bills, a GCash
+ * destination, and Residence Care logins. Both halves skip what already
+ * exists, so re-running after a redeploy is a no-op.
  */
 async function main(): Promise<void> {
   await seedBaseAccounts();

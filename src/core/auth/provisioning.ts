@@ -2,12 +2,6 @@ import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { hashPassword } from 'better-auth/crypto';
 
-// Organization-plugin member roles. `tenant` is Residence Care only.
-export type OrganizationMemberRole = 'owner' | 'admin' | 'member' | 'tenant';
-
-export const STAFF_ROLES: OrganizationMemberRole[] = ['owner', 'admin', 'member'];
-export const FINANCIAL_MUTATION_ROLES: OrganizationMemberRole[] = ['owner', 'admin'];
-
 export interface NewCredentialUserInput {
   name: string;
   email: string;

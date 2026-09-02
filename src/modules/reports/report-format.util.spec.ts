@@ -38,7 +38,7 @@ describe('report-format.util', () => {
     });
 
     it('falls back to the type and its billing period', () => {
-      expect(billMemo(BillType.ELECTRICITY, utc('2026-11-01'), null)).toBe('Electricity — November 2026');
+      expect(billMemo(BillType.ELECTRICITY, utc('2026-11-01'), null)).toBe('Electricity · November 2026');
     });
 
     it('drops the period for manually entered bills that have none', () => {
@@ -48,7 +48,7 @@ describe('report-format.util', () => {
 
   describe('paymentMemo', () => {
     it('describes what the payment settled when the payment has no note', () => {
-      expect(paymentMemo(null, BillType.WATER, utc('2026-11-01'))).toBe('Payment for Water — November 2026');
+      expect(paymentMemo(null, BillType.WATER, utc('2026-11-01'))).toBe('Payment for Water · November 2026');
     });
 
     it('prefers the payment note', () => {

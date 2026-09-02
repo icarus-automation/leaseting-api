@@ -14,7 +14,7 @@ const SEPARATOR = ' | ';
  */
 export function buildDigest(result: DatasetResult): string {
   const columns = pickColumns(result);
-  const header = `${result.dataset.title} — ${describeCount(result)}`;
+  const header = `${result.dataset.title}: ${describeCount(result)}`;
 
   if (result.rows.length === 0) {
     return `${header}\n(no rows matched)`;
@@ -52,7 +52,7 @@ function totalsLine(result: DatasetResult, columns: DatasetColumn[]): string | n
   });
 
   const qualifier = result.truncated ? ' (of the rows shown only)' : '';
-  return `Totals${qualifier} — ${parts.join(', ')}`;
+  return `Totals${qualifier}: ${parts.join(', ')}`;
 }
 
 function pickColumns(result: DatasetResult): DatasetColumn[] {

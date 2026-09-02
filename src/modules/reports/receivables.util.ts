@@ -33,9 +33,9 @@ export interface AgingBucketDef {
  */
 export const AGING_BUCKETS: readonly AgingBucketDef[] = [
   { key: 'current', label: 'Not yet due', minDays: Number.NEGATIVE_INFINITY, maxDays: 0 },
-  { key: '1-30', label: '1–30 days', minDays: 1, maxDays: 30 },
-  { key: '31-60', label: '31–60 days', minDays: 31, maxDays: 60 },
-  { key: '61-90', label: '61–90 days', minDays: 61, maxDays: 90 },
+  { key: '1-30', label: '1-30 days', minDays: 1, maxDays: 30 },
+  { key: '31-60', label: '31-60 days', minDays: 31, maxDays: 60 },
+  { key: '61-90', label: '61-90 days', minDays: 61, maxDays: 90 },
   { key: '90+', label: '90+ days', minDays: 91, maxDays: Number.POSITIVE_INFINITY },
 ] as const;
 

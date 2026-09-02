@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import type { ColumnKind, DatasetValue } from './dataset.types';
 
 /** Nothing recorded. A blank cell reads as an oversight; this reads as a fact. */
-const EMPTY = '—';
+const EMPTY = '-';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 

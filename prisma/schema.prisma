@@ -112,6 +112,9 @@ model Organization {
   invitations      Invitation[]
   propertyTypes    PropertyType[]
   chargeItems      ChargeItem[]
+  vehicleTypes     VehicleType[]
+  ratePlans        RatePlan[]
+  ratePlanAmounts  RatePlanAmount[]
   properties       Property[]
   floors           Floor[]
   units            Unit[]
@@ -195,6 +198,15 @@ enum PaymentMethod {
   GCASH
   CHECK
   OTHER
+}
+
+// How a parking rate plan is billed. Operations later matches elapsed stay
+// to one of these periods; the plan name is freeform ("Overnight", "Hourly").
+enum ParkingBillingPeriod {
+  HOURLY
+  DAILY
+  WEEKLY
+  MONTHLY
 }
 
 enum TenantAccountStatus {
@@ -331,6 +343,73 @@ model ChargeItem {
   @@unique([organizationId, name])
   @@index([organizationId])
   @@map("charge_items")
+}
+
+// Org-managed vehicle categories accepted at the property ("Car",
+// "Motorcycle", "Truck"). Rate plans price each type separately. Archived
+// types stay on existing rate amounts and, later, parking stays; they are
+// hidden from pickers. Rows are never hard-deleted (Restrict FK).
+model VehicleType {
+  id         String  @id @default(uuid())
+  name       String
+  isArchived Boolean @default(false) @map("is_archived")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  ratePlanAmounts RatePlanAmount[]
+
+  @@unique([organizationId, name])
+  @@index([organizationId])
+  @@map("vehicle_types")
+}
+
+// A named parking product ("Hourly", "Overnight") with one amount per
+// vehicle type. The billing period is what operations later uses to match a
+// stay; the amounts live on RatePlanAmount so "Hourly" is one row, not one
+// row per vehicle type.
+model RatePlan {
+  id             String                @id @default(uuid())
+  name           String
+  billingPeriod  ParkingBillingPeriod  @map("billing_period")
+  isArchived     Boolean               @default(false) @map("is_archived")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  amounts RatePlanAmount[]
+
+  @@unique([organizationId, name])
+  @@index([organizationId])
+  @@map("rate_plans")
+}
+
+// The price a rate plan charges for one vehicle type. Missing row = that
+// type is not offered on the plan. organizationId is denormalized for RLS.
+model RatePlanAmount {
+  id     String  @id @default(uuid())
+  amount Decimal @db.Decimal(12, 2)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  ratePlanId     String       @map("rate_plan_id")
+  ratePlan       RatePlan     @relation(fields: [ratePlanId], references: [id], onDelete: Cascade)
+  vehicleTypeId  String       @map("vehicle_type_id")
+  vehicleType    VehicleType  @relation(fields: [vehicleTypeId], references: [id], onDelete: Restrict)
+
+  @@unique([ratePlanId, vehicleTypeId])
+  @@index([organizationId])
+  @@index([vehicleTypeId])
+  @@map("rate_plan_amounts")
 }
 
 model Property {

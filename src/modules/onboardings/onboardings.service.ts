@@ -179,14 +179,14 @@ export class OnboardingsService {
       const deposit = plainToInstance(DepositStepDTO, stepsState.deposit!.data);
       const moveIn = plainToInstance(MoveInPaymentStepDTO, stepsState['move-in-payment']!.data);
       const tenantId = onboarding.tenantId;
-      if (!tenantId) throw new ConflictException('Tenant is no longer attached — redo the tenant step');
+      if (!tenantId) throw new ConflictException('This tenant is no longer attached. Redo the tenant step.');
 
       const [unit, tenant] = await Promise.all([
         tx.unit.findFirst({ where: { id: overview.unitId, isArchived: false }, select: { id: true } }),
         tx.tenant.findFirst({ where: { id: tenantId, isArchived: false }, select: { id: true } }),
       ]);
-      if (!unit) throw new ConflictException('The chosen unit no longer exists — redo the overview step');
-      if (!tenant) throw new ConflictException('The tenant no longer exists — redo the tenant step');
+      if (!unit) throw new ConflictException('The chosen unit no longer exists. Redo the overview step.');
+      if (!tenant) throw new ConflictException('The tenant no longer exists. Redo the tenant step.');
 
       const startDate = new Date(overview.startDate);
       const endDate = new Date(overview.endDate);

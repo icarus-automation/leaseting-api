@@ -8,8 +8,9 @@ import { AiService } from '../../core/ai/ai.service';
 import { FLAVOR_PROMPT, MAX_FLAVOR_CHARS, flavorSchema } from './kit-flavor.prompt';
 import { PrismaService } from '../../core/database/prisma.service';
 import { withTenantContext } from '../../core/database/tenant-context';
-// Pure date helpers — no billing behaviour comes along with them.
-import { addDaysUtc, diffDaysUtc, manilaToday } from '../bills/billing-period.util';
+import { dateOnlyToday } from '../../common/utils/date.util';
+// Pure date helpers, with no billing behaviour coming along with them.
+import { addDaysUtc, diffDaysUtc } from '../bills/billing-period.util';
 import { leaseExpiringKey, rentOverdueKey, unitVacantKey } from './kit-event.util';
 import { leaseExpiringMessage, rentOverdueMessage, unitVacantMessage } from './kit-message.util';
 
@@ -130,7 +131,7 @@ export class KitRulesService implements OnApplicationBootstrap {
 
   async runForOrganization(organizationId: string): Promise<KitRunResult> {
     const db = withTenantContext(this.prisma, organizationId);
-    const today = manilaToday();
+    const today = dateOnlyToday();
 
     const detected = [
       ...(await this.detectOverdueRent(db, today)),

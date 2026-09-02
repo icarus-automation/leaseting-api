@@ -9,6 +9,7 @@ import { hashPassword } from 'better-auth/crypto';
 
 import { normalizeEmail } from '../../common/utils/email.util';
 import { generateTemporaryPassword } from '../../common/utils/temporary-password.util';
+import { TENANT_ROLE } from '../../core/auth/organization-roles';
 import { createCredentialUser } from '../../core/auth/provisioning';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
@@ -62,7 +63,7 @@ export class TenantAccountsService {
         data: {
           userId: user.id,
           organizationId: this.tenantPrisma.organizationId,
-          role: 'tenant',
+          role: TENANT_ROLE,
         },
       });
 

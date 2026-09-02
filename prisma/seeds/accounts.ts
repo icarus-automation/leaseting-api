@@ -1,9 +1,11 @@
+import { PARKING_ATTENDANT_ROLE } from '../../src/core/auth/organization-roles';
 import { createCredentialUser } from '../../src/core/auth/provisioning';
 import { prisma } from '../../src/core/database/prisma.client';
 
 /**
- * The two staff accounts every environment starts with: a platform super admin
- * and the Icarus.Automation organization with its owner.
+ * The accounts every environment starts with: a platform super admin, the
+ * Icarus.Automation organization with its owner, and the parking terminal
+ * attendant that signs in on the H10S handheld.
  *
  * Identity tables only — no RLS involved — and idempotent, so it is safe to
  * re-run after a redeploy. Shared by prisma/seeds/index.ts (local) and
@@ -18,6 +20,9 @@ const ORG_SLUG = 'icarus-automation';
 const OWNER_NAME = 'Leaseting Admin';
 const OWNER_EMAIL = 'admin@leaseting.com';
 
+const PARKING_ATTENDANT_NAME = 'Parking Attendant';
+const PARKING_ATTENDANT_EMAIL = 'parkingattendant@leaseting.com';
+
 /**
  * Staff accounts take SEED_PASSWORD when it is set — that is how production
  * gets seeded without the throwaway local defaults ever reaching a real server.
@@ -25,6 +30,14 @@ const OWNER_EMAIL = 'admin@leaseting.com';
  */
 const SUPER_ADMIN_PASSWORD = process.env.SEED_PASSWORD || 'admin123';
 const OWNER_PASSWORD = process.env.SEED_PASSWORD || 'admin123';
+
+/**
+ * The terminal login has its own variable. It is not a staff account, and the
+ * handheld is set up by whoever installs it — the person doing that has to be
+ * told the password, which is exactly what SEED_PASSWORD is meant to avoid
+ * happening to the admin accounts.
+ */
+const PARKING_ATTENDANT_PASSWORD = process.env.SEED_PARKING_PASSWORD || 'parking123';
 
 async function seedSuperAdmin(): Promise<void> {
   const email = SUPER_ADMIN_EMAIL.trim().toLowerCase();
@@ -68,7 +81,44 @@ async function seedOrganization(): Promise<void> {
   console.log(`Owner login: ${OWNER_EMAIL} / ${OWNER_PASSWORD}`);
 }
 
+/**
+ * The parking terminal login. Separate from seedOrganization so that an
+ * environment seeded before the terminal existed still gets the account on the
+ * next deploy, instead of being skipped along with the organization.
+ *
+ * `parking_attendant` carries no staff permissions: AudienceGuard turns it away
+ * from every staff endpoint and leaseting-client refuses the session at login.
+ */
+async function seedParkingAttendant(): Promise<void> {
+  const email = PARKING_ATTENDANT_EMAIL.trim().toLowerCase();
+
+  const existing = await prisma.user.findUnique({ where: { email } });
+  if (existing) {
+    console.log(`Parking attendant already exists: ${existing.email} (id=${existing.id}). Skipping.`);
+    return;
+  }
+
+  const organization = await prisma.organization.findUnique({ where: { slug: ORG_SLUG } });
+  if (!organization) {
+    throw new Error(`Organization "${ORG_SLUG}" not found. Cannot seed the parking attendant.`);
+  }
+
+  await prisma.$transaction(async (tx) => {
+    const user = await createCredentialUser(tx, {
+      name: PARKING_ATTENDANT_NAME,
+      email,
+      password: PARKING_ATTENDANT_PASSWORD,
+    });
+    await tx.member.create({
+      data: { organizationId: organization.id, userId: user.id, role: PARKING_ATTENDANT_ROLE },
+    });
+  });
+
+  console.log(`Parking terminal login: ${email} / ${PARKING_ATTENDANT_PASSWORD}`);
+}
+
 export async function seedBaseAccounts(): Promise<void> {
   await seedSuperAdmin();
   await seedOrganization();
+  await seedParkingAttendant();
 }

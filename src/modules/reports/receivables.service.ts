@@ -50,9 +50,14 @@ export class ReceivablesService {
 }
 
 /**
- * Defaults to today. Future dates are refused rather than quietly aged
- * forward — a report headed with a date that has not happened reads as fact
- * and is not one.
+ * Defaults to today on the Manila clock, which is the clock the reader is on.
+ *
+ * Sending no date at all is how the app asks for a report dated now, and it is
+ * what every "Today" run does: the server owns the current date, so a browser
+ * whose clock disagrees can never ask for a report dated tomorrow.
+ *
+ * A date that has not happened is refused rather than quietly aged forward. A
+ * report headed with a future date reads as fact and is not one.
  */
 export function resolveAsOf(value?: string): Date {
   const today = dateOnlyToday();
@@ -60,7 +65,7 @@ export function resolveAsOf(value?: string): Date {
 
   const asOf = new Date(value);
   if (asOf > today) {
-    throw new BadRequestException('The report date cannot be in the future');
+    throw new BadRequestException('That date has not arrived yet. Pick today or an earlier date.');
   }
   return asOf;
 }

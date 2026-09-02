@@ -3,7 +3,8 @@ import { OrgRoles, Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import { User } from '@prisma/client';
 
-import { AllowTenantAccess } from '../../core/auth/allow-tenant.decorator';
+import { AllowAudience } from '../../core/auth/allow-audience.decorator';
+import { Audience, audienceOf } from '../../core/auth/organization-roles';
 import { env } from '../../core/config/env.config';
 import { PrismaService } from '../../core/database/prisma.service';
 import { UsersService } from './users.service';
@@ -15,7 +16,8 @@ export interface CurrentUserResponse {
   image?: string | null;
   role?: string | null;
   organizationRole: string | null;
-  audience: 'staff' | 'tenant';
+  /** Which client app this session belongs to. Clients reject the ones that are not theirs. */
+  audience: Audience;
   features: { sms: boolean };
 }
 
@@ -27,7 +29,7 @@ export class UsersController {
   ) {}
 
   @Get('me')
-  @AllowTenantAccess()
+  @AllowAudience('tenant', 'parking')
   async getCurrentUser(@Session() session: UserSession): Promise<CurrentUserResponse> {
     const organizationId = session.session.activeOrganizationId;
     const membership = organizationId
@@ -49,7 +51,7 @@ export class UsersController {
       image: session.user.image,
       role: Array.isArray(systemRole) ? systemRole[0] : systemRole,
       organizationRole,
-      audience: organizationRole === 'tenant' ? 'tenant' : 'staff',
+      audience: audienceOf(organizationRole),
       features: {
         sms: Boolean(env.SEMAPHORE_API_KEY),
       },

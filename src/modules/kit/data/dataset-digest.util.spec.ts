@@ -4,7 +4,7 @@ import { fixtureResult, fixtureRow } from './dataset-fixture';
 describe('buildDigest', () => {
   it('leads with the dataset and says the list is complete', () => {
     const digest = buildDigest(fixtureResult([fixtureRow()]));
-    expect(digest).toContain('Fixture Rows — 1 row, this is all of them');
+    expect(digest).toContain('Fixture Rows: 1 row, this is all of them');
   });
 
   it('says outright when rows were left out, so the reply can too', () => {
@@ -27,7 +27,7 @@ describe('buildDigest', () => {
     const digest = buildDigest(
       fixtureResult([fixtureRow(), fixtureRow({ balance: 7500 })]),
     );
-    expect(digest).toContain('Totals — Balance: ₱20,000.00');
+    expect(digest).toContain('Totals: Balance: ₱20,000.00');
   });
 
   it('qualifies a total that only covers the rows it was shown', () => {

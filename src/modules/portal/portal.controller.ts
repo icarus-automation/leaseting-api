@@ -8,6 +8,7 @@ import {
   Post,
   Query,
   Res,
+  UnauthorizedException,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
@@ -19,7 +20,7 @@ import type { Response } from 'express';
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
 import { buildProofImageUploadPipe } from '../../common/pipes/proof-image-upload.pipe';
 import { streamPrivateObject } from '../../common/utils/private-object.util';
-import { AllowTenantAccess } from '../../core/auth/allow-tenant.decorator';
+import { AllowAudience } from '../../core/auth/allow-audience.decorator';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { PaymentResponse } from '../bills/payments.service';
 import { PaymentDestinationResponse } from '../payment-destinations/payment-destinations.service';
@@ -35,7 +36,7 @@ import {
 import { PortalSessionService } from './portal-session.service';
 
 @Controller('portal')
-@AllowTenantAccess()
+@AllowAudience('tenant')
 export class PortalController {
   constructor(
     private readonly portal: PortalService,
@@ -55,7 +56,9 @@ export class PortalController {
     @Session() session: UserSession,
   ): Promise<{ ok: true }> {
     const ctx = await this.portalSession.requireAccount({ allowPasswordPending: true });
-    return this.portal.changePassword(ctx, body.currentPassword, body.newPassword, session.session.id);
+    const sessionId = session.session?.id;
+    if (!sessionId) throw new UnauthorizedException();
+    return this.portal.changePassword(ctx, body.currentPassword, body.newPassword, sessionId);
   }
 
   @Get('dashboard')

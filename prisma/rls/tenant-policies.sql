@@ -193,6 +193,30 @@ CREATE POLICY "tenant_isolation" ON "payment_submissions"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
+ALTER TABLE "vehicle_types" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "vehicle_types" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "vehicle_types";
+CREATE POLICY "tenant_isolation" ON "vehicle_types"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "rate_plans" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "rate_plans" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "rate_plans";
+CREATE POLICY "tenant_isolation" ON "rate_plans"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "rate_plan_amounts" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "rate_plan_amounts" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "rate_plan_amounts";
+CREATE POLICY "tenant_isolation" ON "rate_plan_amounts"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
 -- One pending claim per bill, enforced at write time (not only a pre-check).
 -- Multiple rejected/cancelled rows for the same bill remain allowed.
 DROP INDEX IF EXISTS "payment_submissions_one_pending_per_bill";

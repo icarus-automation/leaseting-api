@@ -38,7 +38,7 @@ describe('RentBillingService.runForOrganization', () => {
   }) => {
     jest
       .spyOn(Date, 'now')
-      // manilaToday() = today at UTC+8; anchor mid-day UTC so the +8h shift stays same-day.
+      // dateOnlyToday() reads the Manila clock, so anchor mid-day UTC to keep the +8h shift on the same day.
       .mockReturnValue(Date.parse(`${options.today}T04:00:00Z`));
 
     const createMany = jest.fn().mockImplementation(({ data }: { data: unknown[] }) => ({

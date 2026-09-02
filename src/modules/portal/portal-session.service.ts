@@ -4,7 +4,7 @@ import { TenantAccountStatus } from '@prisma/client';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Request } from 'express';
 
-import { STAFF_MOBILE_REJECTION } from '../../core/auth/tenant-audience.guard';
+import { STAFF_MOBILE_REJECTION, TENANT_ROLE } from '../../core/auth/organization-roles';
 import { PrismaService } from '../../core/database/prisma.service';
 import { withTenantContext } from '../../core/database/tenant-context';
 
@@ -36,7 +36,7 @@ export class PortalSessionService {
     const membership = await this.prisma.member.findFirst({
       where: {
         userId: session.user.id,
-        role: 'tenant',
+        role: TENANT_ROLE,
         ...(session.session.activeOrganizationId
           ? { organizationId: session.session.activeOrganizationId }
           : {}),

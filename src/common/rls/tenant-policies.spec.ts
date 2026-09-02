@@ -4,7 +4,14 @@ import { join } from 'node:path';
 describe('tenant RLS policies', () => {
   const sql = readFileSync(join(__dirname, '../../../prisma/rls/tenant-policies.sql'), 'utf8');
 
-  it.each(['tenant_accounts', 'payment_destinations', 'payment_submissions'])(
+  it.each([
+    'tenant_accounts',
+    'payment_destinations',
+    'payment_submissions',
+    'vehicle_types',
+    'rate_plans',
+    'rate_plan_amounts',
+  ])(
     'covers %s with FORCE ROW LEVEL SECURITY',
     (table) => {
       expect(sql).toContain(`ALTER TABLE "${table}" ENABLE ROW LEVEL SECURITY`);

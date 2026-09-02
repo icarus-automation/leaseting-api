@@ -1,11 +1,23 @@
 /**
- * Date-only "today" for comparing against @db.Date columns. Those come back
- * as UTC midnight, while `new Date()` carries the current time — comparing
- * the two makes a lease that ends today read as already ended. Truncating to
- * the UTC date keeps the boundary day inclusive.
+ * Fixed Asia/Manila offset. The Philippines has never observed DST, so a
+ * constant is exact here and avoids pulling a timezone database into a path
+ * that runs on every request.
+ */
+const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+/**
+ * Date-only "today" on the Manila clock, for comparing against @db.Date
+ * columns. Those come back as UTC midnight, while `new Date()` carries the
+ * current time, and comparing the two makes a lease that ends today read as
+ * already ended.
+ *
+ * Manila rather than UTC because the people using this are on Manila time and
+ * so is every date they type. Read off the UTC clock, "today" is still
+ * yesterday between midnight and 8am local, which is enough to make an as-of
+ * date the user picked this morning look like a date in the future.
  */
 export function dateOnlyToday(): Date {
-  return new Date(new Date().toISOString().slice(0, 10));
+  return new Date(new Date(Date.now() + MANILA_OFFSET_MS).toISOString().slice(0, 10));
 }
 
 /**

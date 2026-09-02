@@ -8,7 +8,7 @@ const EXTRACT_TIMEOUT_MS = 30_000;
 
 const EXTRACTION_PROMPT =
   'You are reading a photo of a Philippine utility bill (Meralco electricity or Maynilad water). ' +
-  'Extract the fields below. Use null for anything absent or unreadable — never guess. ' +
+  'Extract the fields below. Use null for anything absent or unreadable, and never guess. ' +
   'Dates must be ISO yyyy-MM-dd. Numbers must be plain (no currency signs, no thousands separators). ' +
   'ratePerKwh is Meralco\'s "per kWh" rate this month. totalConsumption is the billed consumption ' +
   '(kWh or cu.m). previousReading/presentReading are the meter readings when printed.';
@@ -123,7 +123,7 @@ export class OpenRouterService {
       return receiptScanSchema.parse(JSON.parse(content));
     } catch {
       this.logger.warn(`OpenRouter returned unparseable content: ${content.slice(0, 300)}`);
-      throw new HttpException('The scan result could not be understood — try a clearer photo', 422);
+      throw new HttpException('We could not read that photo. Try a clearer shot of the bill.', 422);
     }
   }
 }

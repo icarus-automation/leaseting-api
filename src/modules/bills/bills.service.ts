@@ -261,7 +261,7 @@ export class BillsService {
         // Type moved away from utility — the reading no longer applies.
         utilityDetail = Prisma.DbNull;
       } else if (body.amount !== undefined) {
-        throw new BadRequestException('Amount is derived from the meter reading — edit the reading or clear it');
+        throw new BadRequestException('This amount comes from the meter reading. Edit the reading, or clear it first.');
       }
     }
 

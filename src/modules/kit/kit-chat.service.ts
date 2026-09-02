@@ -36,14 +36,14 @@ const TITLE_MAX = 60;
 /**
  * Joins the original request to the refinement.
  *
- * An em-dash rather than "and": the second half qualifies the first rather
- * than adding a second document to it, and the router reads "X — also show the
+ * A colon rather than "and": the second half qualifies the first rather than
+ * adding a second document to it, and the router reads "X: also show the
  * property" as one request where "X and also show the property" is ambiguous.
  */
-const REFINEMENT_JOIN = '—';
+const REFINEMENT_JOIN = ':';
 
 const EMPTY_COMMAND_HINT =
-  'Tell me what to build after /document — for example: /document a late-rent notice for unit 4B.';
+  'Tell me what to build after /document. For example: /document a late-rent notice for unit 4B.';
 
 export interface KitConversationSummary {
   id: string;

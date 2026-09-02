@@ -4,23 +4,22 @@ import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Request } from 'express';
 
 import { PrismaService } from '../database/prisma.service';
-import { ALLOW_TENANT_KEY } from './allow-tenant.decorator';
+import { ALLOWED_AUDIENCES_KEY } from './allow-audience.decorator';
+import { AUDIENCE_REJECTION, DedicatedAppAudience, audienceOf } from './organization-roles';
 
 type RequestWithSession = Request & { session?: UserSession | null };
 
-export const TENANT_WEB_REJECTION = 'Use the Residence Care mobile app.';
-export const STAFF_MOBILE_REJECTION = 'Staff accounts cannot use Residence Care.';
-
 /**
- * Default-deny for the tenant organization role.
+ * Default-deny for every non-staff organization role.
  *
- * Hiding a button is not security: every existing staff controller is closed
- * to tenant sessions unless `@OrgRoles` explicitly includes `tenant`. Portal
- * routes opt in; `/users/me` also opts in so the web client can detect the
- * audience and clear the session.
+ * Hiding a button is not security: staff controllers are closed to Residence
+ * Care and parking terminal sessions unless the route opts in with
+ * `@AllowAudience(...)`, or names the role in `@OrgRoles`. Portal routes opt
+ * in; `/users/me` opts in for every audience so a client can detect that the
+ * session belongs to a different app and clear it.
  */
 @Injectable()
-export class TenantAudienceGuard implements CanActivate {
+export class AudienceGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly prisma: PrismaService,
@@ -48,20 +47,22 @@ export class TenantAudienceGuard implements CanActivate {
           select: { role: true },
         });
 
-    if (membership?.role !== 'tenant') return true;
+    const role = membership?.role ?? null;
+    const audience = audienceOf(role);
+    if (audience === 'staff') return true;
 
     const requiredOrgRoles = this.reflector.getAllAndOverride<string[]>('ORG_ROLES', [
       context.getHandler(),
       context.getClass(),
     ]);
-    if (requiredOrgRoles?.includes('tenant')) return true;
+    if (role && requiredOrgRoles?.includes(role)) return true;
 
-    const allowTenant = this.reflector.getAllAndOverride<boolean>(ALLOW_TENANT_KEY, [
-      context.getHandler(),
-      context.getClass(),
-    ]);
-    if (allowTenant) return true;
+    const allowedAudiences = this.reflector.getAllAndOverride<DedicatedAppAudience[]>(
+      ALLOWED_AUDIENCES_KEY,
+      [context.getHandler(), context.getClass()],
+    );
+    if (allowedAudiences?.includes(audience)) return true;
 
-    throw new ForbiddenException(TENANT_WEB_REJECTION);
+    throw new ForbiddenException(AUDIENCE_REJECTION[audience]);
   }
 }

@@ -101,7 +101,7 @@ export function bandPayment(
       reason:
         signals.sampleSize === 0
           ? 'No rent charges on record yet.'
-          : `Only ${signals.sampleSize} rent charges so far — not enough to read a pattern.`,
+          : `Only ${signals.sampleSize} rent charges so far, which is not enough to read a pattern.`,
       abandonmentWatch,
     };
   }
@@ -201,7 +201,7 @@ export function bandRetention(input: RetentionInput): BandedRetention | null {
     band: 'UNCERTAIN',
     reason:
       input.tenureMonths >= 12
-        ? 'First term, paid without incident — worth asking early.'
+        ? 'First term, paid without incident. Worth asking early.'
         : 'Not enough history to call this one.',
   };
 }
