@@ -8,7 +8,7 @@ import { BillsService } from './bills.service';
 describe('BillsService', () => {
   const client = {
     lease: { findFirst: jest.fn() },
-    bill: { create: jest.fn(), findFirst: jest.fn(), update: jest.fn(), delete: jest.fn() },
+    bill: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn(), update: jest.fn(), delete: jest.fn() },
     payment: { count: jest.fn() },
   };
   const storage = { publicUrl: jest.fn((key: string) => `/media/${key}`) };
@@ -19,6 +19,14 @@ describe('BillsService', () => {
   );
 
   const amount = new Prisma.Decimal(100);
+
+  it('narrows a calendar deep link to its exact bill for both rows and the count', async () => {
+    client.bill.findMany.mockResolvedValue([]);
+    client.bill.count.mockResolvedValue(0);
+    await service.getAllBills({ page: 1, limit: 10, billId: 'bill-1' });
+    expect(client.bill.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'bill-1' } }));
+    expect(client.bill.count).toHaveBeenCalledWith({ where: { id: 'bill-1' } });
+  });
   const paidBill = { id: 'bill-1', status: BillStatus.PAID, amount, payments: [] };
   const partiallyPaidBill = {
     id: 'bill-1',

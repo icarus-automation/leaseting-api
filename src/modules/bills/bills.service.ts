@@ -138,6 +138,7 @@ function buildBillWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
   };
 
   return {
+    ...(query.billId && { id: query.billId }),
     ...(query.leaseId && { leaseId: query.leaseId }),
     ...(Object.keys(lease).length > 0 && { lease }),
     ...(query.status && { status: query.status }),

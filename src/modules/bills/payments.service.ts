@@ -6,12 +6,15 @@ import {
 } from '@nestjs/common';
 import {
   BillStatus,
+  BillType,
   KitEventStatus,
   Payment,
   PaymentSource,
   Prisma,
 } from '@prisma/client';
 
+import { dateOnlyToday } from '../../common/utils/date.util';
+import { overdueBillFilter } from '../../common/utils/lease-filters.util';
 import { CONFIRMED_PAYMENT_WHERE } from '../../common/constants/confirmed-payment.const';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
@@ -22,16 +25,39 @@ import { CreatePaymentDTO } from './dto/create-payment.dto';
 import { VoidPaymentDTO } from './dto/void-payment.dto';
 
 /**
- * Retires Kit's overdue notice for a bill that has just been settled.
+ * Retires Kit's overdue notice for a tenant whose rent bill just got settled —
+ * but only when nothing else of theirs is still overdue. The notice is merged
+ * per tenant (kit-event.util.ts), so paying off one of two overdue bills must
+ * refresh the picture, not silently close a notice about a debt that is only
+ * half gone.
  *
- * Kit's own sweep would resolve this, but not until 03:00 — long enough for a
- * manager who settled a bill at breakfast to be told all day that they hadn't.
+ * Kit's own sweep would catch this anyway, but not until 03:00 — long enough
+ * for a manager who settled a bill at breakfast to be told all day that they
+ * hadn't. Leaving the figures themselves stale until that sweep is the same
+ * tradeoff the sweep already makes for every other row ("5 days overdue"
+ * becomes "6" only once a day) — this only closes the notice the moment it
+ * stops being true, it does not keep it live.
+ *
  * A pure key builder is imported rather than the Kit service, so bills gain no
  * dependency on the Kit module.
  */
-export async function retireOverdueNotice(tx: Prisma.TransactionClient, billId: string): Promise<void> {
+export async function retireOverdueNotice(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  settledBillId: string,
+): Promise<void> {
+  const stillOverdue = await tx.bill.count({
+    where: {
+      ...overdueBillFilter(dateOnlyToday()),
+      type: BillType.RENT,
+      id: { not: settledBillId },
+      lease: { tenantId },
+    },
+  });
+  if (stillOverdue > 0) return;
+
   await tx.kitEvent.updateMany({
-    where: { dedupeKey: rentOverdueKey(billId), status: KitEventStatus.ACTIVE },
+    where: { dedupeKey: rentOverdueKey(tenantId), status: KitEventStatus.ACTIVE },
     data: { status: KitEventStatus.RESOLVED, resolvedAt: new Date() },
   });
 }
@@ -56,7 +82,10 @@ export async function recomputeBillSettlement(
   tx: Prisma.TransactionClient,
   billId: string,
 ): Promise<void> {
-  const bill = await tx.bill.findFirstOrThrow({ where: { id: billId } });
+  const bill = await tx.bill.findFirstOrThrow({
+    where: { id: billId },
+    include: { lease: { select: { tenantId: true } } },
+  });
   const paid = await sumConfirmedPayments(tx, billId);
   if (paid.gte(bill.amount)) {
     if (bill.status !== BillStatus.PAID) {
@@ -65,7 +94,7 @@ export async function recomputeBillSettlement(
         data: { status: BillStatus.PAID, paidAt: new Date() },
       });
     }
-    await retireOverdueNotice(tx, billId);
+    await retireOverdueNotice(tx, bill.lease.tenantId, billId);
     return;
   }
 

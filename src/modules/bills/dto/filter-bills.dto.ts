@@ -16,6 +16,11 @@ import { PaginationQueryDTO } from '../../../common/dto/pagination-query.dto';
 import { toBoolean, toNumber } from '../../../common/dto/query-transforms';
 
 export class FilterBillsDTO extends PaginationQueryDTO {
+  /** Exact source record, used by calendar entry links. Still tenant-scoped. */
+  @IsOptional()
+  @IsUUID()
+  billId?: string;
+
   @IsOptional()
   @IsUUID()
   leaseId?: string;

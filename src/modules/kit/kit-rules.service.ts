@@ -11,7 +11,10 @@ import { withTenantContext } from '../../core/database/tenant-context';
 import { dateOnlyToday } from '../../common/utils/date.util';
 // Pure date helpers, with no billing behaviour coming along with them.
 import { addDaysUtc, diffDaysUtc } from '../bills/billing-period.util';
-import { leaseExpiringKey, rentOverdueKey, unitVacantKey } from './kit-event.util';
+import {
+  groupOverdueRentByTenant, leaseExpiringKey, unitVacantKey,
+  type OverdueRentBill,
+} from './kit-event.util';
 import { leaseExpiringMessage, rentOverdueMessage, unitVacantMessage } from './kit-message.util';
 
 /** Lease warnings fire as the term crosses each of these, soonest first. */
@@ -204,12 +207,15 @@ export class KitRulesService implements OnApplicationBootstrap {
   /**
    * Unpaid RENT past its due date. Scoped to rent on purpose — utilities have
    * their own cadence and would drown the signal Kit exists to carry.
+   *
+   * Merged per tenant, not per bill: a tenant with two overdue rent bills is
+   * one debt, and used to surface as two separate URGENT rows with two
+   * different "days overdue" figures for the same underlying problem.
    */
   private async detectOverdueRent(db: TenantDb, today: Date): Promise<DetectedEvent[]> {
     const bills = await db.bill.findMany({
       where: { ...overdueBillFilter(today), type: BillType.RENT },
       select: {
-        id: true,
         amount: true,
         dueDate: true,
         payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
@@ -222,36 +228,40 @@ export class KitRulesService implements OnApplicationBootstrap {
       },
     });
 
-    return bills.flatMap((bill) => {
+    const facts: OverdueRentBill[] = bills.flatMap((bill) => {
       const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
       const outstanding = bill.amount.minus(paid);
       // Fully covered but not yet flipped to PAID — nothing to chase.
       if (outstanding.lessThanOrEqualTo(0)) return [];
 
-      const daysOverdue = diffDaysUtc(bill.dueDate, today);
-      const dedupeKey = rentOverdueKey(bill.id);
-      return [
-        {
-          dedupeKey,
-          type: KitEventType.RENT_OVERDUE,
-          severity: KitSeverity.URGENT,
-          // Opens the tenant, not the bill: chasing a payment means seeing
-          // their lease, their history, and how to contact them.
-          entityType: 'Tenant',
-          entityId: bill.lease.tenant.id,
-          message: rentOverdueMessage(
-            {
-              tenantName: `${bill.lease.tenant.firstName} ${bill.lease.tenant.lastName}`.trim(),
-              unitNo: bill.lease.unit.unitNo,
-              daysOverdue,
-              outstanding: outstanding.toNumber(),
-            },
-            dedupeKey,
-          ),
-          rank: rankFor(KitSeverity.URGENT, daysOverdue),
-        },
-      ];
+      return [{
+        tenantId: bill.lease.tenant.id,
+        tenantName: `${bill.lease.tenant.firstName} ${bill.lease.tenant.lastName}`.trim(),
+        unitNo: bill.lease.unit.unitNo,
+        daysOverdue: diffDaysUtc(bill.dueDate, today),
+        outstanding,
+      }];
     });
+
+    return groupOverdueRentByTenant(facts).map((group) => ({
+      dedupeKey: group.dedupeKey,
+      type: KitEventType.RENT_OVERDUE,
+      severity: KitSeverity.URGENT,
+      // Opens the tenant, not the bill: chasing a payment means seeing
+      // their lease, their history, and how to contact them.
+      entityType: 'Tenant',
+      entityId: group.tenantId,
+      message: rentOverdueMessage(
+        {
+          tenantName: group.tenantName,
+          unitNo: group.unitNo,
+          daysOverdue: group.daysOverdue,
+          outstanding: group.outstanding.toNumber(),
+        },
+        group.dedupeKey,
+      ),
+      rank: rankFor(KitSeverity.URGENT, group.daysOverdue),
+    }));
   }
 
   /**

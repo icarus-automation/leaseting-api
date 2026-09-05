@@ -15,6 +15,7 @@ import { PrismaModule } from './core/database/prisma.module';
 import { MediaModule } from './core/media/media.module';
 import { StorageModule } from './core/storage/storage.module';
 import { BillsModule } from './modules/bills/bills.module';
+import { CalendarModule } from './modules/calendar/calendar.module';
 import { ChargeItemsModule } from './modules/charge-items/charge-items.module';
 import { InternalModule } from './modules/internal/internal.module';
 import { KitModule } from './modules/kit/kit.module';
@@ -55,6 +56,7 @@ import { VehicleTypesModule } from './modules/vehicle-types/vehicle-types.module
     TenantsModule,
     LeasesModule,
     BillsModule,
+    CalendarModule,
     SoaModule,
     OnboardingsModule,
     PaymentDestinationsModule,

@@ -13,7 +13,7 @@ describe('PaymentsService', () => {
   const tx = {
     $executeRaw: jest.fn(),
     payment: { create: jest.fn(), update: jest.fn(), findFirst: jest.fn(), aggregate: jest.fn() },
-    bill: { update: jest.fn(), findFirstOrThrow: jest.fn() },
+    bill: { update: jest.fn(), findFirstOrThrow: jest.fn(), count: jest.fn() },
     kitEvent: { updateMany: jest.fn() },
   };
   const prisma = { $transaction: jest.fn((fn: (t: unknown) => unknown) => fn(tx)) };
@@ -36,6 +36,7 @@ describe('PaymentsService', () => {
     id: 'bill-1',
     status: BillStatus.UNPAID,
     amount: new Prisma.Decimal(100),
+    lease: { tenantId: 'tenant-1' },
   });
   const payment = {
     id: 'pay-1',
@@ -99,6 +100,7 @@ describe('PaymentsService', () => {
       tx.payment.aggregate.mockResolvedValueOnce(sumOf(40)).mockResolvedValueOnce(sumOf(100));
       tx.payment.create.mockResolvedValue(payment);
       tx.bill.findFirstOrThrow.mockResolvedValue(bill());
+      tx.bill.count.mockResolvedValue(0);
 
       await service.recordPayment('bill-1', body, 'user-1');
 
@@ -111,6 +113,32 @@ describe('PaymentsService', () => {
         where: { id: 'bill-1' },
         data: { status: BillStatus.PAID, paidAt: expect.any(Date) as Date },
       });
+      // No other overdue rent for this tenant — the merged notice can close.
+      expect(tx.bill.count).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: { not: 'bill-1' }, lease: { tenantId: 'tenant-1' } }) as object,
+        }),
+      );
+      expect(tx.kitEvent.updateMany).toHaveBeenCalledWith({
+        where: { dedupeKey: 'RENT_OVERDUE:tenant:tenant-1', status: 'ACTIVE' },
+        data: { status: 'RESOLVED', resolvedAt: expect.any(Date) as Date },
+      });
+    });
+
+    it('leaves the tenant overdue notice open when another bill of theirs is still overdue', async () => {
+      client.bill.findFirst.mockResolvedValue(bill());
+      tx.payment.aggregate.mockResolvedValueOnce(sumOf(40)).mockResolvedValueOnce(sumOf(100));
+      tx.payment.create.mockResolvedValue(payment);
+      tx.bill.findFirstOrThrow.mockResolvedValue(bill());
+      tx.bill.count.mockResolvedValue(1);
+
+      await service.recordPayment('bill-1', body, 'user-1');
+
+      expect(tx.bill.update).toHaveBeenCalledWith({
+        where: { id: 'bill-1' },
+        data: { status: BillStatus.PAID, paidAt: expect.any(Date) as Date },
+      });
+      expect(tx.kitEvent.updateMany).not.toHaveBeenCalled();
     });
 
     it('keeps the bill open on a partial payment', async () => {
