@@ -12,7 +12,7 @@ describe('PaymentSubmissionsService', () => {
     payment: { create: jest.fn(), aggregate: jest.fn() },
     paymentSubmission: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
     paymentDestination: { findFirst: jest.fn() },
-    bill: { findFirstOrThrow: jest.fn(), update: jest.fn() },
+    bill: { findFirstOrThrow: jest.fn(), update: jest.fn(), count: jest.fn() },
     kitEvent: { updateMany: jest.fn() },
   };
   const prisma = { $transaction: jest.fn((fn: (t: unknown) => unknown) => fn(tx)) };
@@ -253,7 +253,13 @@ describe('PaymentSubmissionsService', () => {
     const full = { ...submission, amount: new Prisma.Decimal(100) };
     client.paymentSubmission.findFirst.mockResolvedValue(full);
     tx.paymentSubmission.findFirst.mockResolvedValue(full);
-    tx.bill.findFirstOrThrow.mockResolvedValue({ id: 'bill-1', amount: new Prisma.Decimal(100), status: 'UNPAID' });
+    tx.bill.findFirstOrThrow.mockResolvedValue({
+      id: 'bill-1',
+      amount: new Prisma.Decimal(100),
+      status: 'UNPAID',
+      lease: { tenantId: 'tenant-1' },
+    });
+    tx.bill.count.mockResolvedValue(0);
     tx.payment.aggregate
       .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(0) } })
       .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(100) } });
