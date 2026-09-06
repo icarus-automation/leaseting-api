@@ -1,21 +1,22 @@
-import { ParkingBillingPeriod } from '@prisma/client';
+import { ParkingBillingBasis } from '@prisma/client';
 
-import { sortRatePlans } from './rate-plan-order.util';
+import { pickDefaultTransientRatePlan, sortRatePlans } from './rate-plan-order.util';
 
 const plan = (
   name: string,
-  billingPeriod: ParkingBillingPeriod,
+  billingBasis: ParkingBillingBasis,
+  increment: number,
   isArchived = false,
-) => ({ name, billingPeriod, isArchived });
+) => ({ id: name, name, billingBasis, increment, isArchived });
 
 describe('sortRatePlans', () => {
-  it('orders live plans by stay length, then name', () => {
+  it('orders live plans by slice length, then name', () => {
     const sorted = sortRatePlans([
-      plan('Weekend', ParkingBillingPeriod.WEEKLY),
-      plan('Daily', ParkingBillingPeriod.DAILY),
-      plan('Overnight', ParkingBillingPeriod.HOURLY),
-      plan('Hourly', ParkingBillingPeriod.HOURLY),
-      plan('Monthly', ParkingBillingPeriod.MONTHLY),
+      plan('Weekend', ParkingBillingBasis.PER_DAY, 7),
+      plan('Daily', ParkingBillingBasis.PER_DAY, 1),
+      plan('Overnight', ParkingBillingBasis.PER_HOUR, 8),
+      plan('Hourly', ParkingBillingBasis.PER_HOUR, 1),
+      plan('Monthly', ParkingBillingBasis.PER_DAY, 30),
     ]);
 
     expect(sorted.map((row) => row.name)).toEqual([
@@ -29,10 +30,31 @@ describe('sortRatePlans', () => {
 
   it('pins archived plans after live ones', () => {
     const sorted = sortRatePlans([
-      plan('Daily', ParkingBillingPeriod.DAILY, true),
-      plan('Hourly', ParkingBillingPeriod.HOURLY),
+      plan('Daily', ParkingBillingBasis.PER_DAY, 1, true),
+      plan('Hourly', ParkingBillingBasis.PER_HOUR, 1),
     ]);
 
     expect(sorted.map((row) => row.name)).toEqual(['Hourly', 'Daily']);
+  });
+});
+
+describe('pickDefaultTransientRatePlan', () => {
+  it('picks the shortest live slice so weekly/monthly are not the gate default', () => {
+    const picked = pickDefaultTransientRatePlan([
+      plan('Monthly', ParkingBillingBasis.PER_DAY, 30),
+      plan('Hourly', ParkingBillingBasis.PER_HOUR, 1),
+      plan('Daily', ParkingBillingBasis.PER_DAY, 1),
+    ]);
+
+    expect(picked?.name).toBe('Hourly');
+  });
+
+  it('skips archived plans', () => {
+    const picked = pickDefaultTransientRatePlan([
+      plan('Hourly', ParkingBillingBasis.PER_HOUR, 1, true),
+      plan('Daily', ParkingBillingBasis.PER_DAY, 1),
+    ]);
+
+    expect(picked?.name).toBe('Daily');
   });
 });

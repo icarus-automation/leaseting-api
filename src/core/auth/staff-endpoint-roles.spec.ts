@@ -46,6 +46,15 @@ describe('staff and dedicated app authorization matrix', () => {
     expect(source).not.toMatch(/@OrgRoles/);
   });
 
+  it('lets parking catalog bootstrap opt in the parking audience instead of an OrgRoles grant', () => {
+    const source = readFileSync(
+      join(__dirname, '../../modules/parking-catalog/parking-catalog.controller.ts'),
+      'utf8',
+    );
+    expect(source).toMatch(/@AllowAudience\('parking'\)/);
+    expect(source).not.toMatch(/@OrgRoles/);
+  });
+
   it('restricts submission approval and rejection to owner and admin', () => {
     const source = readFileSync(
       join(__dirname, '../../modules/payment-submissions/payment-submissions.controller.ts'),

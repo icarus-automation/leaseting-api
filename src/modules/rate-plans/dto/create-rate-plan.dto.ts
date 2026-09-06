@@ -3,15 +3,17 @@ import {
   ArrayMinSize,
   IsArray,
   IsEnum,
+  IsInt,
   IsNumber,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
   Min,
   MinLength,
   ValidateNested,
 } from 'class-validator';
-import { ParkingBillingPeriod } from '@prisma/client';
+import { ParkingBillingBasis } from '@prisma/client';
 
 export class RatePlanAmountDTO {
   @IsUUID()
@@ -29,8 +31,14 @@ export class CreateRatePlanDTO {
   @MaxLength(60)
   name!: string;
 
-  @IsEnum(ParkingBillingPeriod)
-  billingPeriod!: ParkingBillingPeriod;
+  @IsEnum(ParkingBillingBasis)
+  billingBasis!: ParkingBillingBasis;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(365)
+  increment!: number;
 
   @IsArray()
   @ArrayMinSize(1, { message: 'Set a price for at least one vehicle type' })

@@ -217,6 +217,22 @@ CREATE POLICY "tenant_isolation" ON "rate_plan_amounts"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
+ALTER TABLE "parking_rules" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "parking_rules" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "parking_rules";
+CREATE POLICY "tenant_isolation" ON "parking_rules"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "parking_terminals" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "parking_terminals" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "parking_terminals";
+CREATE POLICY "tenant_isolation" ON "parking_terminals"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
 -- One pending claim per bill, enforced at write time (not only a pre-check).
 -- Multiple rejected/cancelled rows for the same bill remain allowed.
 DROP INDEX IF EXISTS "payment_submissions_one_pending_per_bill";

@@ -1,12 +1,14 @@
-import { Prisma } from '@prisma/client';
+import { ParkingRoundingMode, Prisma } from '@prisma/client';
 
+import { pickDefaultTransientRatePlan } from '../../common/utils/rate-plan-order.util';
 import { DEFAULT_RATE_PLANS } from './rate-plan.defaults';
 import { DEFAULT_VEHICLE_TYPE_NAMES } from '../vehicle-types/vehicle-type.defaults';
 
 /**
- * Idempotent starter parking catalogue: vehicle types plus rate plans and
- * their per-type amounts. Safe to call on an org that already has some or
- * all of these rows (unique names / unique plan+type amounts skip).
+ * Idempotent starter parking catalogue: vehicle types, rate plans (with
+ * per-type amounts), and org parking rules. Safe to call on an org that
+ * already has some or all of these rows (unique names / unique plan+type
+ * amounts skip; existing rules are left alone).
  */
 export async function seedOrgParkingCatalog(
   tx: Prisma.TransactionClient,
@@ -33,7 +35,8 @@ export async function seedOrgParkingCatalog(
     data: DEFAULT_RATE_PLANS.map((plan) => ({
       organizationId,
       name: plan.name,
-      billingPeriod: plan.billingPeriod,
+      billingBasis: plan.billingBasis,
+      increment: plan.increment,
       ...stamped,
     })),
     skipDuplicates: true,
@@ -64,4 +67,23 @@ export async function seedOrgParkingCatalog(
   if (amounts.length > 0) {
     await tx.ratePlanAmount.createMany({ data: amounts, skipDuplicates: true });
   }
+
+  const existingRules = await tx.parkingRules.findUnique({
+    where: { organizationId },
+    select: { id: true },
+  });
+  if (existingRules) return;
+
+  const allPlans = await tx.ratePlan.findMany({ where: { organizationId } });
+  const defaultPlan = pickDefaultTransientRatePlan(allPlans);
+
+  await tx.parkingRules.create({
+    data: {
+      organizationId,
+      graceMinutes: 0,
+      roundingMode: ParkingRoundingMode.CEIL,
+      defaultTransientRatePlanId: defaultPlan?.id ?? null,
+      ...stamped,
+    },
+  });
 }

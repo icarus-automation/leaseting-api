@@ -6,5 +6,6 @@ import { VehicleTypesService } from './vehicle-types.service';
 @Module({
   controllers: [VehicleTypesController],
   providers: [VehicleTypesService],
+  exports: [VehicleTypesService],
 })
 export class VehicleTypesModule {}

@@ -1,25 +1,38 @@
-import { ParkingBillingPeriod } from '@prisma/client';
+import { ParkingBillingBasis } from '@prisma/client';
+
+import { ratePlanIncrementMinutes } from './rate-plan-increment.util';
 
 /**
- * Display order for parking rate plans: live rows first, then by how a stay
- * lengthens (hourly → daily → weekly → monthly), then name. Alphabetical
- * order would put Daily before Hourly, which is the kind of small wrongness
- * that makes a rate board feel unconsidered.
+ * Display order for parking rate plans: live rows first, then by how long one
+ * billed slice is (15 minutes before hourly before daily before weekly-style
+ * 7-day), then name. Alphabetical order would put Daily before Hourly.
  */
-const BILLING_PERIOD_ORDER: Record<ParkingBillingPeriod, number> = {
-  HOURLY: 0,
-  DAILY: 1,
-  WEEKLY: 2,
-  MONTHLY: 3,
-};
-
 export function sortRatePlans<
-  T extends { name: string; billingPeriod: ParkingBillingPeriod; isArchived: boolean },
+  T extends {
+    name: string;
+    billingBasis: ParkingBillingBasis;
+    increment: number;
+    isArchived: boolean;
+  },
 >(rows: T[]): T[] {
   return [...rows].sort(
     (a, b) =>
       Number(a.isArchived) - Number(b.isArchived) ||
-      BILLING_PERIOD_ORDER[a.billingPeriod] - BILLING_PERIOD_ORDER[b.billingPeriod] ||
+      ratePlanIncrementMinutes(a.billingBasis, a.increment) -
+        ratePlanIncrementMinutes(b.billingBasis, b.increment) ||
       a.name.localeCompare(b.name),
   );
+}
+
+/** Shortest live slice — the usual gate default (hourly / per-increment). */
+export function pickDefaultTransientRatePlan<
+  T extends {
+    id: string;
+    name: string;
+    billingBasis: ParkingBillingBasis;
+    increment: number;
+    isArchived: boolean;
+  },
+>(plans: T[]): T | null {
+  return sortRatePlans(plans.filter((plan) => !plan.isArchived))[0] ?? null;
 }

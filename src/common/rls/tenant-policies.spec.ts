@@ -11,6 +11,8 @@ describe('tenant RLS policies', () => {
     'vehicle_types',
     'rate_plans',
     'rate_plan_amounts',
+    'parking_rules',
+    'parking_terminals',
   ])(
     'covers %s with FORCE ROW LEVEL SECURITY',
     (table) => {

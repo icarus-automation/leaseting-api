@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { ParkingBillingPeriod, Prisma } from '@prisma/client';
+import { ParkingBillingBasis, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -31,7 +31,8 @@ describe('RatePlansService', () => {
   const payload = (): CreateRatePlanDTO =>
     Object.assign(new CreateRatePlanDTO(), {
       name: 'Hourly',
-      billingPeriod: ParkingBillingPeriod.HOURLY,
+      billingBasis: ParkingBillingBasis.PER_HOUR,
+      increment: 1,
       amounts: [
         { vehicleTypeId: carId, amount: 50 },
         { vehicleTypeId: motoId, amount: 30 },
@@ -41,7 +42,8 @@ describe('RatePlansService', () => {
   const createdPlan = {
     id: 'plan-1',
     name: 'Hourly',
-    billingPeriod: ParkingBillingPeriod.HOURLY,
+    billingBasis: ParkingBillingBasis.PER_HOUR,
+    increment: 1,
     isArchived: false,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -77,6 +79,8 @@ describe('RatePlansService', () => {
     });
     expect(result.amounts.map((amount) => amount.vehicleTypeName)).toEqual(['Car', 'Motorcycle']);
     expect(result.amounts.map((amount) => amount.amount)).toEqual(['50.00', '30.00']);
+    expect(result.billingBasis).toBe(ParkingBillingBasis.PER_HOUR);
+    expect(result.incrementMinutes).toBe(60);
   });
 
   it('rejects a plan that prices the same vehicle type twice', async () => {
