@@ -1,8 +1,9 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { ParkingBillingPeriod, Prisma } from '@prisma/client';
+import { ParkingBillingBasis, Prisma } from '@prisma/client';
 
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { sortLookupRows } from '../../common/utils/lookup-order.util';
+import { ratePlanIncrementMinutes } from '../../common/utils/rate-plan-increment.util';
 import { sortRatePlans } from '../../common/utils/rate-plan-order.util';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
@@ -21,7 +22,10 @@ export interface RatePlanAmountResponse {
 export interface RatePlanResponse {
   id: string;
   name: string;
-  billingPeriod: ParkingBillingPeriod;
+  billingBasis: ParkingBillingBasis;
+  increment: number;
+  /** Derived: basis unit minutes × increment. Terminal fee math uses this. */
+  incrementMinutes: number;
   isArchived: boolean;
   amounts: RatePlanAmountResponse[];
   createdAt: Date;
@@ -53,7 +57,8 @@ export class RatePlansService {
         data: {
           organizationId: this.tenantPrisma.organizationId,
           name: body.name.trim(),
-          billingPeriod: body.billingPeriod,
+          billingBasis: body.billingBasis,
+          increment: body.increment,
           amounts: {
             create: amounts.map((amount) => ({
               organizationId: this.tenantPrisma.organizationId,
@@ -85,7 +90,8 @@ export class RatePlansService {
     const amounts = body.amounts === undefined ? null : await this.resolveAmounts(body.amounts);
     const header = {
       ...(body.name !== undefined && { name: body.name.trim() }),
-      ...(body.billingPeriod !== undefined && { billingPeriod: body.billingPeriod }),
+      ...(body.billingBasis !== undefined && { billingBasis: body.billingBasis }),
+      ...(body.increment !== undefined && { increment: body.increment }),
     };
 
     try {
@@ -176,7 +182,7 @@ export class RatePlansService {
     if (!existing) throw new NotFoundException('Rate plan not found');
   }
 
-  private toRatePlanResponse(ratePlan: RatePlanWithAmounts): RatePlanResponse {
+  toRatePlanResponse(ratePlan: RatePlanWithAmounts): RatePlanResponse {
     const amounts = sortLookupRows(
       ratePlan.amounts.map((row) => ({
         name: row.vehicleType.name,
@@ -196,7 +202,9 @@ export class RatePlansService {
     return {
       id: ratePlan.id,
       name: ratePlan.name,
-      billingPeriod: ratePlan.billingPeriod,
+      billingBasis: ratePlan.billingBasis,
+      increment: ratePlan.increment,
+      incrementMinutes: ratePlanIncrementMinutes(ratePlan.billingBasis, ratePlan.increment),
       isArchived: ratePlan.isArchived,
       amounts,
       createdAt: ratePlan.createdAt,

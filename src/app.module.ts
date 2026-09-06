@@ -22,6 +22,9 @@ import { KitModule } from './modules/kit/kit.module';
 import { LeasesModule } from './modules/leases/leases.module';
 import { OnboardingsModule } from './modules/onboardings/onboardings.module';
 import { ParkingAttendantsModule } from './modules/parking-attendants/parking-attendants.module';
+import { ParkingCatalogModule } from './modules/parking-catalog/parking-catalog.module';
+import { ParkingRulesModule } from './modules/parking-rules/parking-rules.module';
+import { ParkingTerminalsModule } from './modules/parking-terminals/parking-terminals.module';
 import { PaymentDestinationsModule } from './modules/payment-destinations/payment-destinations.module';
 import { PaymentSubmissionsModule } from './modules/payment-submissions/payment-submissions.module';
 import { PortalModule } from './modules/portal/portal.module';
@@ -52,6 +55,9 @@ import { VehicleTypesModule } from './modules/vehicle-types/vehicle-types.module
     ChargeItemsModule,
     VehicleTypesModule,
     RatePlansModule,
+    ParkingRulesModule,
+    ParkingTerminalsModule,
+    ParkingCatalogModule,
     ParkingAttendantsModule,
     TenantsModule,
     LeasesModule,

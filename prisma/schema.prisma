@@ -115,6 +115,8 @@ model Organization {
   vehicleTypes     VehicleType[]
   ratePlans        RatePlan[]
   ratePlanAmounts  RatePlanAmount[]
+  parkingRules     ParkingRules?
+  parkingTerminals ParkingTerminal[]
   properties       Property[]
   floors           Floor[]
   units            Unit[]
@@ -200,13 +202,22 @@ enum PaymentMethod {
   OTHER
 }
 
-// How a parking rate plan is billed. Operations later matches elapsed stay
-// to one of these periods; the plan name is freeform ("Overnight", "Hourly").
-enum ParkingBillingPeriod {
-  HOURLY
-  DAILY
-  WEEKLY
-  MONTHLY
+// Unit a parking rate plan charges in. Combined with `increment` so a plan
+// can be "every 15 minutes", "every hour", "every 7 days", and so on. The
+// plan name stays freeform ("Overnight", "Hourly").
+enum ParkingBillingBasis {
+  PER_MINUTE
+  PER_HOUR
+  PER_DAY
+}
+
+// How billable stay is snapped onto the default transient plan's increment
+// at the gate. CEIL is typical parking (any time into the next slice is
+// charged). NEAREST is round-half-up. Lost-ticket surcharge is stored on
+// ParkingRules but unused in v1 — plate fallback uses this same duration fee.
+enum ParkingRoundingMode {
+  CEIL
+  NEAREST
 }
 
 enum TenantAccountStatus {
@@ -368,14 +379,16 @@ model VehicleType {
 }
 
 // A named parking product ("Hourly", "Overnight") with one amount per
-// vehicle type. The billing period is what operations later uses to match a
-// stay; the amounts live on RatePlanAmount so "Hourly" is one row, not one
-// row per vehicle type.
+// vehicle type. Billing is basis × increment (e.g. PER_HOUR × 1, PER_DAY × 7
+// for a weekly-style plan). Amounts live on RatePlanAmount so "Hourly" is
+// one row, not one row per vehicle type. The gate uses the org's default
+// transient plan — weekly/monthly-style plans are not forced as that default.
 model RatePlan {
-  id             String                @id @default(uuid())
-  name           String
-  billingPeriod  ParkingBillingPeriod  @map("billing_period")
-  isArchived     Boolean               @default(false) @map("is_archived")
+  id            String              @id @default(uuid())
+  name          String
+  billingBasis  ParkingBillingBasis @map("billing_basis")
+  increment     Int                 @default(1)
+  isArchived    Boolean             @default(false) @map("is_archived")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -383,7 +396,8 @@ model RatePlan {
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
-  amounts RatePlanAmount[]
+  amounts                 RatePlanAmount[]
+  defaultForParkingRules  ParkingRules[]   @relation("ParkingRulesDefaultTransientPlan")
 
   @@unique([organizationId, name])
   @@index([organizationId])
@@ -412,6 +426,50 @@ model RatePlanAmount {
   @@map("rate_plan_amounts")
 }
 
+// One row per org. Gate fee = grace → billable duration → ceil/round per the
+// default transient plan's increment → price[vehicleType]. lostTicketFee is
+// out of v1 runtime (plate fallback uses the duration fee) but kept so the
+// Settings field can exist disabled.
+model ParkingRules {
+  id                         String               @id @default(uuid())
+  graceMinutes               Int                  @default(0) @map("grace_minutes")
+  roundingMode               ParkingRoundingMode  @default(CEIL) @map("rounding_mode")
+  lostTicketFee              Decimal?             @map("lost_ticket_fee") @db.Decimal(12, 2)
+  defaultTransientRatePlanId String?              @map("default_transient_rate_plan_id")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId             String       @unique @map("organization_id")
+  organization               Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  defaultTransientRatePlan   RatePlan?    @relation("ParkingRulesDefaultTransientPlan", fields: [defaultTransientRatePlanId], references: [id], onDelete: SetNull)
+
+  @@index([defaultTransientRatePlanId])
+  @@map("parking_rules")
+}
+
+// A named attendant handheld bound to one property (Brickstone → "Basement").
+// No lot/zone entity in this phase. Disabled terminals stay on the list;
+// they are hidden from the future terminal app's picker.
+model ParkingTerminal {
+  id       String  @id @default(uuid())
+  name     String
+  isActive Boolean @default(true) @map("is_active")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  propertyId     String       @map("property_id")
+  property       Property     @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+
+  @@unique([propertyId, name])
+  @@index([organizationId])
+  @@index([propertyId])
+  @@map("parking_terminals")
+}
+
 model Property {
   id          String  @id @default(uuid())
   name        String
@@ -431,6 +489,7 @@ model Property {
   floors       Floor[]
   units        Unit[]
   destinations PaymentDestination[]
+  terminals    ParkingTerminal[]
 
   @@unique([organizationId, name])
   @@index([organizationId])
