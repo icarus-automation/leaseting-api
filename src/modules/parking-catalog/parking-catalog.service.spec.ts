@@ -20,7 +20,15 @@ describe('ParkingCatalogService', () => {
 
   it('returns types, plans, rules, and terminals for the scoped org', async () => {
     vehicleTypes.getAllVehicleTypes.mockResolvedValue([{ id: 'car' }]);
-    ratePlans.getAllRatePlans.mockResolvedValue([{ id: 'hourly', incrementMinutes: 60 }]);
+    ratePlans.getAllRatePlans.mockResolvedValue([
+      {
+        id: 'hourly',
+        incrementMinutes: 60,
+        durationTiers: [],
+        windowStartMinute: null,
+        overtimeAmounts: [],
+      },
+    ]);
     parkingRules.getParkingRules.mockResolvedValue({
       defaultTransientRatePlanId: 'hourly',
       graceMinutes: 15,

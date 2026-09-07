@@ -42,6 +42,10 @@ model User {
   recordedPayments    Payment[]            @relation("PaymentRecordedBy")
   voidedPayments      Payment[]            @relation("PaymentVoidedBy")
   reviewedSubmissions PaymentSubmission[]  @relation("SubmissionReviewedBy")
+  parkingShifts          ParkingShift[]    @relation("ParkingShiftAttendant")
+  confirmedParkingShifts ParkingShift[]    @relation("ParkingShiftConfirmedBy")
+  parkingEntries         ParkingSession[]  @relation("ParkingSessionEntryAttendant")
+  parkingExits           ParkingSession[]  @relation("ParkingSessionExitAttendant")
 
   @@map("users")
 }
@@ -112,11 +116,16 @@ model Organization {
   invitations      Invitation[]
   propertyTypes    PropertyType[]
   chargeItems      ChargeItem[]
-  vehicleTypes     VehicleType[]
-  ratePlans        RatePlan[]
-  ratePlanAmounts  RatePlanAmount[]
-  parkingRules     ParkingRules?
-  parkingTerminals ParkingTerminal[]
+  vehicleTypes                VehicleType[]
+  ratePlans                   RatePlan[]
+  ratePlanAmounts             RatePlanAmount[]
+  ratePlanDurationTiers       RatePlanDurationTier[]
+  ratePlanDurationTierAmounts RatePlanDurationTierAmount[]
+  ratePlanOvertimeAmounts     RatePlanOvertimeAmount[]
+  parkingRules                ParkingRules?
+  parkingTerminals            ParkingTerminal[]
+  parkingShifts               ParkingShift[]
+  parkingSessions             ParkingSession[]
   properties       Property[]
   floors           Floor[]
   units            Unit[]
@@ -218,6 +227,24 @@ enum ParkingBillingBasis {
 enum ParkingRoundingMode {
   CEIL
   NEAREST
+}
+
+// Where a guard's till sits in the hand-over chain. OPEN takes money; DECLARED
+// means the guard counted it and submitted the figure; CONFIRMED means an
+// admin reconciled it in the web client (Phase 2B). A shift never reopens.
+enum ParkingShiftStatus {
+  OPEN
+  DECLARED
+  CONFIRMED
+}
+
+// A vehicle's stay. OPEN is in the park; PAID is a collected exit and is
+// immutable on the handheld. Correcting one is an admin VOID in the web client
+// (Phase 2B), never a second edit at the gate.
+enum ParkingSessionStatus {
+  OPEN
+  PAID
+  VOID
 }
 
 enum TenantAccountStatus {
@@ -371,23 +398,33 @@ model VehicleType {
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
-  ratePlanAmounts RatePlanAmount[]
+  ratePlanAmounts             RatePlanAmount[]
+  ratePlanDurationTierAmounts RatePlanDurationTierAmount[]
+  ratePlanOvertimeAmounts     RatePlanOvertimeAmount[]
+  parkingSessions             ParkingSession[]
 
   @@unique([organizationId, name])
   @@index([organizationId])
   @@map("vehicle_types")
 }
 
-// A named parking product ("Hourly", "Overnight") with one amount per
-// vehicle type. Billing is basis × increment (e.g. PER_HOUR × 1, PER_DAY × 7
-// for a weekly-style plan). Amounts live on RatePlanAmount so "Hourly" is
-// one row, not one row per vehicle type. The gate uses the org's default
-// transient plan — weekly/monthly-style plans are not forced as that default.
+// A named parking product ("Hourly", "Overnight") with one succeeding amount
+// per vehicle type. Billing is basis × increment (e.g. PER_HOUR × 1). Optional
+// duration tiers cover the opening bands (first 3 hours flat, then the
+// succeeding amount). Optional windowStart/End (minutes from midnight, may
+// span midnight) plus overtime amounts (always ₱/hour) cover overnight-style
+// products. Amounts live on child rows so one plan is one row. The gate uses
+// the org's default transient plan — weekly/monthly-style plans are not
+// forced as that default.
 model RatePlan {
   id            String              @id @default(uuid())
   name          String
   billingBasis  ParkingBillingBasis @map("billing_basis")
   increment     Int                 @default(1)
+  // Both null = no clock window. Both set = in-window uses tiers + succeeding
+  // amounts; outside uses overtimeAmounts at ₱/hour. Start > end spans midnight.
+  windowStartMinute Int?            @map("window_start_minute")
+  windowEndMinute   Int?            @map("window_end_minute")
   isArchived    Boolean             @default(false) @map("is_archived")
 
   createdAt DateTime @default(now()) @map("created_at")
@@ -397,6 +434,9 @@ model RatePlan {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   amounts                 RatePlanAmount[]
+  durationTiers           RatePlanDurationTier[]
+  overtimeAmounts         RatePlanOvertimeAmount[]
+  parkingSessions         ParkingSession[] @relation("ParkingSessionRatePlan")
   defaultForParkingRules  ParkingRules[]   @relation("ParkingRulesDefaultTransientPlan")
 
   @@unique([organizationId, name])
@@ -426,10 +466,76 @@ model RatePlanAmount {
   @@map("rate_plan_amounts")
 }
 
-// One row per org. Gate fee = grace → billable duration → ceil/round per the
-// default transient plan's increment → price[vehicleType]. lostTicketFee is
-// out of v1 runtime (plate fallback uses the duration fee) but kept so the
-// Settings field can exist disabled.
+// One opening band on a rate plan, in billed increments (sortOrder 0 is the
+// first band). Any time that falls inside the band costs amounts[] once (flat),
+// not per increment — "first 3 hours ₱50" even if the stay is 1 hour.
+model RatePlanDurationTier {
+  id             String @id @default(uuid())
+  sortOrder      Int    @map("sort_order")
+  incrementCount Int    @map("increment_count")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  ratePlanId     String       @map("rate_plan_id")
+  ratePlan       RatePlan     @relation(fields: [ratePlanId], references: [id], onDelete: Cascade)
+
+  amounts RatePlanDurationTierAmount[]
+
+  @@unique([ratePlanId, sortOrder])
+  @@index([organizationId])
+  @@map("rate_plan_duration_tiers")
+}
+
+model RatePlanDurationTierAmount {
+  id     String  @id @default(uuid())
+  amount Decimal @db.Decimal(12, 2)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String               @map("organization_id")
+  organization   Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  durationTierId String               @map("duration_tier_id")
+  durationTier   RatePlanDurationTier @relation(fields: [durationTierId], references: [id], onDelete: Cascade)
+  vehicleTypeId  String               @map("vehicle_type_id")
+  vehicleType    VehicleType          @relation(fields: [vehicleTypeId], references: [id], onDelete: Restrict)
+
+  @@unique([durationTierId, vehicleTypeId])
+  @@index([organizationId])
+  @@index([vehicleTypeId])
+  @@map("rate_plan_duration_tier_amounts")
+}
+
+// ₱ per hour charged for minutes that fall outside RatePlan's clock window.
+// Unused when the plan has no window.
+model RatePlanOvertimeAmount {
+  id     String  @id @default(uuid())
+  amount Decimal @db.Decimal(12, 2)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  ratePlanId     String       @map("rate_plan_id")
+  ratePlan       RatePlan     @relation(fields: [ratePlanId], references: [id], onDelete: Cascade)
+  vehicleTypeId  String       @map("vehicle_type_id")
+  vehicleType    VehicleType  @relation(fields: [vehicleTypeId], references: [id], onDelete: Restrict)
+
+  @@unique([ratePlanId, vehicleTypeId])
+  @@index([organizationId])
+  @@index([vehicleTypeId])
+  @@map("rate_plan_overtime_amounts")
+}
+
+// One row per org. Gate fee = grace → split stay by the default plan's
+// optional clock window → in-window duration (opening tiers + succeeding
+// increment) → out-window overtime ₱/hour. Rounding snaps each side. See
+// parking-fee.util.ts. lostTicketFee is out of v1 runtime (plate fallback
+// uses the duration fee) but kept so the Settings field can exist disabled.
 model ParkingRules {
   id                         String               @id @default(uuid())
   graceMinutes               Int                  @default(0) @map("grace_minutes")
@@ -464,10 +570,113 @@ model ParkingTerminal {
   propertyId     String       @map("property_id")
   property       Property     @relation(fields: [propertyId], references: [id], onDelete: Restrict)
 
+  shifts   ParkingShift[]
+  sessions ParkingSession[]
+
   @@unique([propertyId, name])
   @@index([organizationId])
   @@index([propertyId])
   @@map("parking_terminals")
+}
+
+// One guard's turn at one terminal, and the till that goes with it. Opening a
+// shift is what gives the handheld somewhere to hang entries and collected
+// exits; declaring it hands the cash over. `expectedCash` is snapshotted at
+// declare rather than derived later, so an admin reconciling in the web client
+// sees the figure the guard was shown.
+//
+// Only one shift per terminal may be OPEN at a time. The partial unique index
+// that enforces it lives in prisma/rls/tenant-policies.sql, because Prisma has
+// no partial-index concept.
+model ParkingShift {
+  id           String             @id @default(uuid())
+  status       ParkingShiftStatus @default(OPEN)
+  openedAt     DateTime           @default(now()) @map("opened_at")
+  declaredAt   DateTime?          @map("declared_at")
+  confirmedAt  DateTime?          @map("confirmed_at")
+  expectedCash Decimal?           @map("expected_cash") @db.Decimal(12, 2)
+  declaredCash Decimal?           @map("declared_cash") @db.Decimal(12, 2)
+  note         String?
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String          @map("organization_id")
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  terminalId     String          @map("terminal_id")
+  terminal       ParkingTerminal @relation(fields: [terminalId], references: [id], onDelete: Restrict)
+  attendantId    String          @map("attendant_id")
+  attendant      User            @relation("ParkingShiftAttendant", fields: [attendantId], references: [id], onDelete: Restrict)
+  confirmedById  String?         @map("confirmed_by_id")
+  confirmedBy    User?           @relation("ParkingShiftConfirmedBy", fields: [confirmedById], references: [id], onDelete: SetNull)
+
+  entries ParkingSession[] @relation("ParkingSessionEntryShift")
+  exits   ParkingSession[] @relation("ParkingSessionExitShift")
+
+  @@index([organizationId])
+  @@index([terminalId, status])
+  @@index([attendantId, status])
+  @@map("parking_shifts")
+}
+
+// One vehicle's stay, from printed stub to collected exit.
+//
+// Everything the fee was built from is snapshotted at exit — plan id and name,
+// billed minutes, the amount charged — because an admin reprices plans in the
+// web client whenever they like, and a collected exit must not move with them.
+// Nothing on a PAID row is ever rewritten by the terminal.
+//
+// `ticketCode` is the short code printed on the stub and encoded in its QR. A
+// guard reads it back by hand when the QR will not scan, which is why it is
+// not the UUID.
+model ParkingSession {
+  id          String               @id @default(uuid())
+  ticketCode  String               @map("ticket_code")
+  plateNumber String               @map("plate_number")
+  status      ParkingSessionStatus @default(OPEN)
+  entryAt     DateTime             @default(now()) @map("entry_at")
+  exitAt      DateTime?            @map("exit_at")
+
+  // Priced once, at exit. Null while OPEN.
+  ratePlanId     String?  @map("rate_plan_id")
+  ratePlanName   String?  @map("rate_plan_name")
+  billedMinutes  Int?     @map("billed_minutes")
+  feeAmount      Decimal? @map("fee_amount") @db.Decimal(12, 2)
+  amountTendered Decimal? @map("amount_tendered") @db.Decimal(12, 2)
+  changeGiven    Decimal? @map("change_given") @db.Decimal(12, 2)
+
+  // Written by the Phase 2B admin void, never by the handheld.
+  voidedAt     DateTime? @map("voided_at")
+  voidedReason String?   @map("voided_reason")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId   String          @map("organization_id")
+  organization     Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  terminalId       String          @map("terminal_id")
+  terminal         ParkingTerminal @relation(fields: [terminalId], references: [id], onDelete: Restrict)
+  vehicleTypeId    String          @map("vehicle_type_id")
+  vehicleType      VehicleType     @relation(fields: [vehicleTypeId], references: [id], onDelete: Restrict)
+  ratePlan         RatePlan?       @relation("ParkingSessionRatePlan", fields: [ratePlanId], references: [id], onDelete: SetNull)
+  entryShiftId     String          @map("entry_shift_id")
+  entryShift       ParkingShift    @relation("ParkingSessionEntryShift", fields: [entryShiftId], references: [id], onDelete: Restrict)
+  entryAttendantId String          @map("entry_attendant_id")
+  entryAttendant   User            @relation("ParkingSessionEntryAttendant", fields: [entryAttendantId], references: [id], onDelete: Restrict)
+  exitShiftId      String?         @map("exit_shift_id")
+  exitShift        ParkingShift?   @relation("ParkingSessionExitShift", fields: [exitShiftId], references: [id], onDelete: Restrict)
+  exitAttendantId  String?         @map("exit_attendant_id")
+  exitAttendant    User?           @relation("ParkingSessionExitAttendant", fields: [exitAttendantId], references: [id], onDelete: SetNull)
+
+  @@unique([organizationId, ticketCode])
+  @@index([organizationId])
+  @@index([terminalId, status])
+  @@index([organizationId, status, plateNumber])
+  @@index([entryShiftId])
+  @@index([exitShiftId])
+  @@index([vehicleTypeId])
+  @@index([ratePlanId])
+  @@map("parking_sessions")
 }
 
 model Property {

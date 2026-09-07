@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   IsArray,
   IsEnum,
   IsInt,
@@ -9,11 +10,12 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { ParkingBillingBasis } from '@prisma/client';
 
-import { RatePlanAmountDTO } from './create-rate-plan.dto';
+import { RatePlanAmountDTO, RatePlanDurationTierDTO } from './create-rate-plan.dto';
 
 export class UpdateRatePlanDTO {
   @IsOptional()
@@ -39,4 +41,33 @@ export class UpdateRatePlanDTO {
   @ValidateNested({ each: true })
   @Type(() => RatePlanAmountDTO)
   amounts?: RatePlanAmountDTO[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(8)
+  @ValidateNested({ each: true })
+  @Type(() => RatePlanDurationTierDTO)
+  durationTiers?: RatePlanDurationTierDTO[];
+
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(1439)
+  windowStartMinute?: number | null;
+
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(1439)
+  windowEndMinute?: number | null;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => RatePlanAmountDTO)
+  overtimeAmounts?: RatePlanAmountDTO[];
 }

@@ -217,6 +217,30 @@ CREATE POLICY "tenant_isolation" ON "rate_plan_amounts"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
+ALTER TABLE "rate_plan_duration_tiers" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "rate_plan_duration_tiers" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "rate_plan_duration_tiers";
+CREATE POLICY "tenant_isolation" ON "rate_plan_duration_tiers"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "rate_plan_duration_tier_amounts" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "rate_plan_duration_tier_amounts" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "rate_plan_duration_tier_amounts";
+CREATE POLICY "tenant_isolation" ON "rate_plan_duration_tier_amounts"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "rate_plan_overtime_amounts" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "rate_plan_overtime_amounts" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "rate_plan_overtime_amounts";
+CREATE POLICY "tenant_isolation" ON "rate_plan_overtime_amounts"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
 ALTER TABLE "parking_rules" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "parking_rules" FORCE ROW LEVEL SECURITY;
 
@@ -230,6 +254,30 @@ ALTER TABLE "parking_terminals" FORCE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "tenant_isolation" ON "parking_terminals";
 CREATE POLICY "tenant_isolation" ON "parking_terminals"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "parking_shifts" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "parking_shifts" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "parking_shifts";
+CREATE POLICY "tenant_isolation" ON "parking_shifts"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+-- One till per gate. The service already refuses a second shift, but two
+-- handhelds racing the same terminal would both pass that check; the database
+-- is the only place the rule cannot be raced. Prisma has no partial-index
+-- concept, which is why it lives here rather than in schema.prisma.
+CREATE UNIQUE INDEX IF NOT EXISTS "parking_shifts_one_open_per_terminal"
+  ON "parking_shifts" ("terminal_id")
+  WHERE "status" = 'OPEN';
+
+ALTER TABLE "parking_sessions" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "parking_sessions" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "parking_sessions";
+CREATE POLICY "tenant_isolation" ON "parking_sessions"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 

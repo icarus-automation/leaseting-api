@@ -9,6 +9,8 @@ import { RatePlansService } from './rate-plans.service';
 let txMock: {
   ratePlan: { update: jest.Mock; findFirstOrThrow: jest.Mock };
   ratePlanAmount: { deleteMany: jest.Mock; createMany: jest.Mock };
+  ratePlanDurationTier: { deleteMany: jest.Mock; create: jest.Mock };
+  ratePlanOvertimeAmount: { deleteMany: jest.Mock; createMany: jest.Mock };
 };
 jest.mock('../../core/database/tenant-context', () => ({
   runInTenantTransaction: (_prisma: unknown, _org: unknown, fn: (tx: unknown) => unknown) => fn(txMock),
@@ -44,6 +46,8 @@ describe('RatePlansService', () => {
     name: 'Hourly',
     billingBasis: ParkingBillingBasis.PER_HOUR,
     increment: 1,
+    windowStartMinute: null,
+    windowEndMinute: null,
     isArchived: false,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -57,6 +61,8 @@ describe('RatePlansService', () => {
         vehicleType: { id: carId, name: 'Car', isArchived: false },
       },
     ],
+    durationTiers: [],
+    overtimeAmounts: [],
   };
 
   beforeEach(() => {
@@ -64,6 +70,8 @@ describe('RatePlansService', () => {
     txMock = {
       ratePlan: { update: jest.fn(), findFirstOrThrow: jest.fn() },
       ratePlanAmount: { deleteMany: jest.fn(), createMany: jest.fn() },
+      ratePlanDurationTier: { deleteMany: jest.fn(), create: jest.fn() },
+      ratePlanOvertimeAmount: { deleteMany: jest.fn(), createMany: jest.fn() },
     };
   });
 
@@ -81,6 +89,94 @@ describe('RatePlansService', () => {
     expect(result.amounts.map((amount) => amount.amount)).toEqual(['50.00', '30.00']);
     expect(result.billingBasis).toBe(ParkingBillingBasis.PER_HOUR);
     expect(result.incrementMinutes).toBe(60);
+    expect(result.durationTiers).toEqual([]);
+    expect(result.windowStartMinute).toBeNull();
+  });
+
+  it('creates a mall-style plan with an opening band', async () => {
+    client.vehicleType.findMany.mockResolvedValue([{ id: carId }]);
+    client.ratePlan.create.mockResolvedValue({
+      ...createdPlan,
+      name: 'Mall',
+      amounts: [
+        {
+          amount: new Prisma.Decimal(10),
+          vehicleType: { id: carId, name: 'Car', isArchived: false },
+        },
+      ],
+      durationTiers: [
+        {
+          incrementCount: 3,
+          amounts: [
+            {
+              amount: new Prisma.Decimal(50),
+              vehicleType: { id: carId, name: 'Car', isArchived: false },
+            },
+          ],
+        },
+      ],
+    });
+
+    const body = Object.assign(new CreateRatePlanDTO(), {
+      name: 'Mall',
+      billingBasis: ParkingBillingBasis.PER_HOUR,
+      increment: 1,
+      amounts: [{ vehicleTypeId: carId, amount: 10 }],
+      durationTiers: [{ incrementCount: 3, amounts: [{ vehicleTypeId: carId, amount: 50 }] }],
+    });
+
+    const result = await service.createRatePlan(body);
+
+    expect(result.durationTiers[0]?.incrementCount).toBe(3);
+    expect(result.durationTiers[0]?.amounts[0]?.amount).toBe('50.00');
+    expect(result.amounts[0]?.amount).toBe('10.00');
+  });
+
+  it('creates an overnight plan with a midnight-spanning window', async () => {
+    client.vehicleType.findMany.mockResolvedValue([{ id: carId }]);
+    client.ratePlan.create.mockResolvedValue({
+      ...createdPlan,
+      name: 'Overnight',
+      windowStartMinute: 18 * 60,
+      windowEndMinute: 6 * 60,
+      amounts: [
+        {
+          amount: new Prisma.Decimal(150),
+          vehicleType: { id: carId, name: 'Car', isArchived: false },
+        },
+      ],
+      overtimeAmounts: [
+        {
+          amount: new Prisma.Decimal(20),
+          vehicleType: { id: carId, name: 'Car', isArchived: false },
+        },
+      ],
+    });
+
+    const body = Object.assign(new CreateRatePlanDTO(), {
+      name: 'Overnight',
+      billingBasis: ParkingBillingBasis.PER_HOUR,
+      increment: 1,
+      amounts: [{ vehicleTypeId: carId, amount: 150 }],
+      windowStartMinute: 18 * 60,
+      windowEndMinute: 6 * 60,
+      overtimeAmounts: [{ vehicleTypeId: carId, amount: 20 }],
+    });
+
+    const result = await service.createRatePlan(body);
+
+    expect(result.windowStartMinute).toBe(1080);
+    expect(result.windowEndMinute).toBe(360);
+    expect(result.overtimeAmounts[0]?.amount).toBe('20.00');
+  });
+
+  it('rejects a window without overtime prices', async () => {
+    const body = payload();
+    body.windowStartMinute = 18 * 60;
+    body.windowEndMinute = 6 * 60;
+
+    await expect(service.createRatePlan(body)).rejects.toBeInstanceOf(BadRequestException);
+    expect(client.ratePlan.create).not.toHaveBeenCalled();
   });
 
   it('rejects a plan that prices the same vehicle type twice', async () => {
@@ -102,7 +198,12 @@ describe('RatePlansService', () => {
   });
 
   it('replaces amounts atomically when updating prices', async () => {
-    client.ratePlan.findFirst.mockResolvedValue({ id: 'plan-1' });
+    client.ratePlan.findFirst.mockResolvedValue({
+      id: 'plan-1',
+      windowStartMinute: null,
+      windowEndMinute: null,
+      _count: { overtimeAmounts: 0 },
+    });
     client.vehicleType.findMany.mockResolvedValue([{ id: carId }, { id: motoId }]);
     txMock.ratePlan.update.mockResolvedValue({});
     txMock.ratePlanAmount.deleteMany.mockResolvedValue({ count: 2 });
