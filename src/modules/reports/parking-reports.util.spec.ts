@@ -30,6 +30,7 @@ const exit = (overrides: Partial<PaidExit> = {}): PaidExit => ({
   attendantName: 'Ana Reyes',
   shiftId: 'shift-1',
   shiftOpenedAt: manila(3, 6),
+  ratePlanName: 'Hourly',
   ...overrides,
 });
 
@@ -123,6 +124,27 @@ describe('parking-reports.util', () => {
       const report = buildParkingRevenueReport([exit({ exitAt: manila(4, 0, 30) })], WINDOW);
 
       expect(report.breakdowns.day[0].key).toBe('2026-09-04');
+    });
+
+    it('groups by the plan name snapshotted at exit, not by the plan today', () => {
+      const report = buildParkingRevenueReport(
+        [
+          exit({ id: 's1', ratePlanName: 'Hourly', feeAmount: new Prisma.Decimal('50.00') }),
+          exit({ id: 's2', ratePlanName: 'Daily', feeAmount: new Prisma.Decimal('400.00') }),
+          exit({ id: 's3', ratePlanName: null, feeAmount: new Prisma.Decimal('10.00') }),
+        ],
+        WINDOW,
+      );
+
+      const rows = report.breakdowns['rate-plan'];
+      expect(rows.map((row) => row.label)).toEqual([
+        'Daily',
+        'Hourly',
+        'Rate plan not recorded',
+      ]);
+      expect(rows.reduce((sum, row) => sum + Number(row.collected), 0).toFixed(2)).toBe(
+        report.totals.collected,
+      );
     });
 
     it('reads the period forwards by day and by cash everywhere else', () => {

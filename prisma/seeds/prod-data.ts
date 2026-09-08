@@ -701,13 +701,19 @@ export async function seedProdData(): Promise<void> {
 }
 
 /**
- * A parking gate with a day of trading behind it, so the Parking Overview has
- * a floor, a void and two tills to reconcile before any handheld exists.
- * Skips itself once the organization has a terminal of its own.
+ * A parking gate with two months of trading behind it, so the Overview has a
+ * floor to read and the gate reports have a period to cover before any handheld
+ * exists. Skips itself once the organization has a terminal of its own.
  */
 async function seedParkingFloor(organizationId: string): Promise<void> {
-  await prisma.$transaction(async (tx) => {
-    await useOrganizationContext({ tx, organizationId });
-    await ensureParkingFloor(tx, organizationId);
-  });
+  await prisma.$transaction(
+    async (tx) => {
+      await useOrganizationContext({ tx, organizationId });
+      await ensureParkingFloor(tx, organizationId);
+    },
+    // Two months of a working gate is a few hundred tills and stays, and the
+    // RLS org id is set for the life of one transaction, so it cannot be split
+    // into smaller ones. Prisma's five-second default would abort it halfway.
+    { timeout: 180_000, maxWait: 30_000 },
+  );
 }

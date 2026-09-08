@@ -40,15 +40,18 @@ export interface PaidExit {
   attendantName: string | null;
   shiftId: string | null;
   shiftOpenedAt: Date | null;
+  /** The plan name snapshotted at exit, not the plan's name today. */
+  ratePlanName: string | null;
 }
 
-/** How the revenue table is sliced. All six ship in one response. */
+/** How the revenue table is sliced. All seven ship in one response. */
 export type ParkingRevenueGrouping =
   | 'day'
   | 'property'
   | 'terminal'
   | 'attendant'
   | 'vehicle-type'
+  | 'rate-plan'
   | 'shift';
 
 export interface ParkingRevenueGroupRow {
@@ -110,6 +113,7 @@ export function buildParkingRevenueReport(
       terminal: group(exits, collected, terminalKey, 'collected'),
       attendant: group(exits, collected, attendantKey, 'collected'),
       'vehicle-type': group(exits, collected, vehicleTypeKey, 'collected'),
+      'rate-plan': group(exits, collected, ratePlanKey, 'collected'),
       shift: group(exits, collected, shiftKey, 'collected'),
     },
   };
@@ -147,6 +151,20 @@ const attendantKey = (exit: PaidExit): GroupKey => ({
 const vehicleTypeKey = (exit: PaidExit): GroupKey => ({
   key: exit.vehicleTypeId,
   label: exit.vehicleTypeName,
+  sublabel: null,
+});
+
+/**
+ * Grouped by the name snapshotted on the row rather than by the plan's id.
+ *
+ * A plan renamed or repriced since the exit must not restate what was charged,
+ * and two exits billed under the same name belong together even if one of those
+ * plans has since been deleted. This reports what drivers were actually charged
+ * under, which is the point of asking.
+ */
+const ratePlanKey = (exit: PaidExit): GroupKey => ({
+  key: exit.ratePlanName ?? UNASSIGNED,
+  label: exit.ratePlanName ?? 'Rate plan not recorded',
   sublabel: null,
 });
 
