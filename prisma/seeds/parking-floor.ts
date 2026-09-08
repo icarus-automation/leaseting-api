@@ -178,14 +178,16 @@ export async function ensureParkingFloor(
     roundingMode: rules.roundingMode,
   };
 
-  const [basement, podium] = await Promise.all(
-    TERMINALS.map((name) =>
-      tx.parkingTerminal.create({
+  const terminals: Array<{ id: string; name: string }> = [];
+  for (const name of TERMINALS) {
+    terminals.push(
+      await tx.parkingTerminal.create({
         data: { organizationId, propertyId: property.id, name },
         select: { id: true, name: true },
       }),
-    ),
-  );
+    );
+  }
+  const [basement, podium] = terminals;
 
   // The shift that is still trading. Its expected cash is not stored: the
   // Overview prices it live from the exits collected against it, which is
@@ -393,6 +395,10 @@ async function declaredShift(
       terminalId: args.terminalId,
       attendantId: ctx.attendantId,
       openedAt: args.openedAt,
+      // This is historical data. Insert it in its final state so it never
+      // competes with the live shift for the one-OPEN-shift partial index.
+      status: ParkingShiftStatus.DECLARED,
+      declaredAt: args.declaredAt,
     },
     select: { id: true },
   });
@@ -414,8 +420,6 @@ async function declaredShift(
   await ctx.tx.parkingShift.update({
     where: { id: shift.id },
     data: {
-      status: ParkingShiftStatus.DECLARED,
-      declaredAt: args.declaredAt,
       expectedCash: expected,
       declaredCash: expected.minus(args.shortfall),
       note: args.note,

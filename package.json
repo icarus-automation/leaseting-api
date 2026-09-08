@@ -20,7 +20,6 @@
     "db:setup-app-role": "bun scripts/setup-app-role.ts",
     "db:ensure-owner-role": "bun scripts/ensure-owner-role.ts",
     "db:migrate:deploy": "prisma migrate deploy",
-    "db:reset-and-seed:base": "node node_modules/prisma/build/index.js migrate reset && bun run seed:base",
     "db:seed": "bun prisma/seeds/index.ts",
     "db:seed:prod": "bun prisma/seeds/prod.ts",
     "seed:base": "node dist/prisma/seeds/index.js",
