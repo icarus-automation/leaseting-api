@@ -5,6 +5,7 @@ import { BillType, PaymentMethod, Prisma, TenantAccountStatus } from '@prisma/cl
 
 import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.util';
 import { createCredentialUser } from '../../src/core/auth/provisioning';
+import { ensureParkingFloor } from './parking-floor';
 import { env } from '../../src/core/config/env.config';
 import { prisma } from '../../src/core/database/prisma.client';
 import {
@@ -265,6 +266,9 @@ export async function seedProdData(): Promise<void> {
 
   if (existing) {
     console.log(`"${BOARDING_HOUSE}" is already seeded for "${ORG_SLUG}". Skipping.`);
+    // The gate fixture needs a property to bind a terminal to, so on a
+    // re-run it lands here rather than in the block above.
+    await seedParkingFloor(organization.id);
     return;
   }
 
@@ -677,6 +681,8 @@ export async function seedProdData(): Promise<void> {
     // doors opened, which is what carries it past Kit's 30-day threshold.
   });
 
+  await seedParkingFloor(organization.id);
+
   console.log(`Opening data seeded for "${ORG_SLUG}".`);
   console.log(`  ${BOARDING_HOUSE} · 8 units on a mapped ground floor, 6 tenancies`);
   console.log('  101 settled · 102 overdue (chased by text) · 103 next month not yet due');
@@ -692,4 +698,16 @@ export async function seedProdData(): Promise<void> {
     '  No floor plan image. Upload the Ground Floor plan in the app: outlines are already mapped',
   );
   console.log('  against it, so the overlay lights up as soon as that plan lands.');
+}
+
+/**
+ * A parking gate with a day of trading behind it, so the Parking Overview has
+ * a floor, a void and two tills to reconcile before any handheld exists.
+ * Skips itself once the organization has a terminal of its own.
+ */
+async function seedParkingFloor(organizationId: string): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await useOrganizationContext({ tx, organizationId });
+    await ensureParkingFloor(tx, organizationId);
+  });
 }

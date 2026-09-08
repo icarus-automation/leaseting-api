@@ -5,7 +5,8 @@ import { seedBaseAccounts } from './accounts';
 
 /**
  * Base seed: super admin + the organization and its owner, nothing else.
- * `bun prisma/seeds/index.ts`, or automatically after `prisma migrate dev`.
+ * Run locally with `bun run db:seed` or `bun x prisma db seed`.
+ * Production container: `docker compose exec api bun run seed:base`.
  *
  * Portfolio fixtures live in `prisma/seeds/prod.ts` (`bun run db:seed:prod`).
  */

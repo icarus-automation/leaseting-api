@@ -4,6 +4,7 @@
  * that runs on every request.
  */
 const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Date-only "today" on the Manila clock, for comparing against @db.Date
@@ -18,6 +19,17 @@ const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000;
  */
 export function dateOnlyToday(): Date {
   return new Date(new Date(Date.now() + MANILA_OFFSET_MS).toISOString().slice(0, 10));
+}
+
+/**
+ * The instant the current Manila day began, for slicing timestamp columns into
+ * "today". `dateOnlyToday` cannot do this job: it returns UTC midnight of the
+ * Manila date, which is 8am Manila. Read against a timestamp column that would
+ * drop the whole first shift of the day out of "today".
+ */
+export function manilaDayStart(now: Date = new Date()): Date {
+  const manila = now.getTime() + MANILA_OFFSET_MS;
+  return new Date(Math.floor(manila / DAY_MS) * DAY_MS - MANILA_OFFSET_MS);
 }
 
 /**

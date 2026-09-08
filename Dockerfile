@@ -52,6 +52,8 @@ RUN apt-get update \
 # --chown on the copies rather than a `chown -R` afterwards: recursively
 # rewriting node_modules would duplicate every file into a second layer.
 COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
+# Keep Bun available for package.json maintenance commands in the container.
+COPY --from=build /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node package.json prisma.config.ts ./
 COPY --chown=node:node prisma ./prisma
@@ -59,7 +61,10 @@ COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 
 # Resolving the schema engine here fails the build if the bun and node images
 # ever drift onto different Debian releases, instead of failing the deploy.
-RUN DATABASE_URL=${BUILD_DATABASE_URL} node node_modules/prisma/build/index.js version > /dev/null
+RUN ln -s /usr/local/bin/bun /usr/local/bin/bunx \
+  && bun --version > /dev/null \
+  && bunx --version > /dev/null \
+  && DATABASE_URL=${BUILD_DATABASE_URL} node node_modules/prisma/build/index.js version > /dev/null
 
 USER node
 EXPOSE 8000

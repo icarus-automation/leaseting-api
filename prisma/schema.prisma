@@ -46,6 +46,7 @@ model User {
   confirmedParkingShifts ParkingShift[]    @relation("ParkingShiftConfirmedBy")
   parkingEntries         ParkingSession[]  @relation("ParkingSessionEntryAttendant")
   parkingExits           ParkingSession[]  @relation("ParkingSessionExitAttendant")
+  voidedParkingSessions  ParkingSession[]  @relation("ParkingSessionVoidedBy")
 
   @@map("users")
 }
@@ -645,7 +646,9 @@ model ParkingSession {
   amountTendered Decimal? @map("amount_tendered") @db.Decimal(12, 2)
   changeGiven    Decimal? @map("change_given") @db.Decimal(12, 2)
 
-  // Written by the Phase 2B admin void, never by the handheld.
+  // Written by the Phase 2B admin void, never by the handheld. The actor is
+  // kept alongside the reason: a void erases a stay from the floor, and "who
+  // decided that" is half of what makes it auditable.
   voidedAt     DateTime? @map("voided_at")
   voidedReason String?   @map("voided_reason")
 
@@ -667,6 +670,8 @@ model ParkingSession {
   exitShift        ParkingShift?   @relation("ParkingSessionExitShift", fields: [exitShiftId], references: [id], onDelete: Restrict)
   exitAttendantId  String?         @map("exit_attendant_id")
   exitAttendant    User?           @relation("ParkingSessionExitAttendant", fields: [exitAttendantId], references: [id], onDelete: SetNull)
+  voidedById       String?         @map("voided_by_id")
+  voidedBy         User?           @relation("ParkingSessionVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
 
   @@unique([organizationId, ticketCode])
   @@index([organizationId])
@@ -676,6 +681,7 @@ model ParkingSession {
   @@index([exitShiftId])
   @@index([vehicleTypeId])
   @@index([ratePlanId])
+  @@index([voidedById])
   @@map("parking_sessions")
 }
 

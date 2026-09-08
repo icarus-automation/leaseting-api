@@ -7,7 +7,7 @@ import { seedProdData } from './prod-data';
 /**
  * The one command a fresh production database needs:
  *
- *   docker compose exec api node dist/prisma/seeds/prod.js
+ *   docker compose exec api bun run seed:prod
  *
  * Creates the super admin, the organization and the parking terminal
  * attendant, then its opening portfolio — Brickstone with bills, a GCash

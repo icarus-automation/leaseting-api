@@ -5,7 +5,7 @@ export default defineConfig({
   schema: "prisma/schema.prisma",
   migrations: {
     path: "prisma/migrations",
-    // Base accounts only. Portfolio fixtures: `bun run db:seed:prod`.
+    // Base accounts. Prisma 7 seeds only through an explicit `prisma db seed`.
     seed: "bun prisma/seeds/index.ts",
   },
   datasource: {

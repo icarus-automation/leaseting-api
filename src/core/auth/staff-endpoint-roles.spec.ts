@@ -55,6 +55,26 @@ describe('staff and dedicated app authorization matrix', () => {
     expect(source).not.toMatch(/@OrgRoles/);
   });
 
+  it('keeps parking in and parking out off the staff controller', () => {
+    const source = readFileSync(
+      join(__dirname, '../../modules/parking-overview/parking-overview.controller.ts'),
+      'utf8',
+    );
+    // The web client monitors, voids and confirms. Opening a stay or collecting
+    // an exit happens at the gate, on the handheld, and nowhere else.
+    expect(source).not.toMatch(/@Post\('sessions'\)/);
+    expect(source).not.toMatch(/exit|fee-preview|declare/);
+  });
+
+  it('restricts parking voids and shift confirmations to owner and admin', () => {
+    const source = readFileSync(
+      join(__dirname, '../../modules/parking-overview/parking-overview.controller.ts'),
+      'utf8',
+    );
+    expect(source).toMatch(/@OrgRoles\(\['owner', 'admin'\]\)\s*\r?\n\s*async voidSession/);
+    expect(source).toMatch(/@OrgRoles\(\['owner', 'admin'\]\)\s*\r?\n\s*async confirmShift/);
+  });
+
   it('restricts submission approval and rejection to owner and admin', () => {
     const source = readFileSync(
       join(__dirname, '../../modules/payment-submissions/payment-submissions.controller.ts'),
@@ -75,6 +95,7 @@ describe('staff and dedicated app authorization matrix', () => {
       '../../modules/payment-destinations/payment-destinations.controller.ts',
       '../../modules/tenants/tenant-accounts.controller.ts',
       '../../modules/payment-submissions/payment-submissions.controller.ts',
+      '../../modules/parking-overview/parking-overview.controller.ts',
     ];
     for (const relative of samples) {
       const source = readFileSync(join(__dirname, relative), 'utf8');
