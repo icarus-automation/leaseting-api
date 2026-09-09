@@ -5,69 +5,49 @@ import {
   Prisma,
 } from '@prisma/client';
 
+import { manilaDateOnly } from '../../src/common/utils/date.util';
 import { ParkingFeePlan, computeParkingFee } from '../../src/common/utils/parking-fee.util';
 import { generateTicketCode } from '../../src/common/utils/parking-ticket-code.util';
 import { PARKING_ATTENDANT_ROLE } from '../../src/core/auth/organization-roles';
+import {
+  FloorPlan,
+  HISTORY_DAYS,
+  PlannedShift,
+  PlannedStay,
+  VehicleTypeName,
+  planParkingFloor,
+} from './parking-floor.plan';
 import { Tx } from './support';
 
 /**
- * A gate that has been trading, for the Parking Overview to have something to
- * show before a handheld exists.
+ * Two months of a parking gate that has been trading, so every parking surface
+ * has something real to show before a handheld is on the floor.
  *
- * Phase 2A writes every row here from an H10S at a barrier. Until one is on the
- * floor, the admin surface has an empty table and no way to tell a working page
- * from a broken one, so this lays down a shift that is still open, two tills
- * waiting to be signed off, vehicles parked for varying lengths of time, and a
- * void with its reason. Every fee is priced through the same
- * `computeParkingFee` the API uses against the organization's own default rate
- * plan, so the figures reconcile with Settings instead of merely looking like
- * money.
+ * Phase 2A writes every row here from an H10S at a barrier. Until one exists,
+ * the Overview and the three gate reports have empty tables and no way to tell
+ * a working page from a broken one. This lays down about sixty days of it: days
+ * that traded and days the gate stayed shut, two gates, three attendants
+ * rotating through morning and evening tills, tills that balanced and tills
+ * that did not, voids with their reasons and the admin who decided them, and a
+ * live shift with vehicles still in the park.
+ *
+ * `parking-floor.plan.ts` decides the shape. This half turns it into rows and
+ * prices every exit through the same `computeParkingFee` the API uses, so the
+ * figures reconcile with the rate board in Settings rather than merely looking
+ * like money.
  *
  * Idempotent by terminal: an organization that already has one is left alone,
  * which also means a real gate is never overwritten by fixtures.
  */
 
 const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
 
-const TERMINALS = ['Basement Gate', 'Podium Gate'] as const;
+const TERMINALS: { key: 'basement' | 'podium'; name: string }[] = [
+  { key: 'basement', name: 'Basement Gate' },
+  { key: 'podium', name: 'Podium Gate' },
+];
 
-/** Plates are stored normalised (upper case, single-spaced) by the API. */
-const IN_PARK = [
-  { plate: 'NBC 4321', vehicleType: 'Car', hoursAgo: 6.5 },
-  { plate: 'ABC 1234', vehicleType: 'Car', hoursAgo: 3.25 },
-  { plate: 'TRK 8080', vehicleType: 'Truck', hoursAgo: 2 },
-  { plate: 'MC 5512', vehicleType: 'Motorcycle', hoursAgo: 1.1 },
-  { plate: 'XYZ 7788', vehicleType: 'Car', hoursAgo: 0.4 },
-] as const;
-
-const COLLECTED_ON_OPEN_SHIFT = [
-  { plate: 'DEF 2211', vehicleType: 'Car', enteredHoursAgo: 5, stayHours: 2 },
-  { plate: 'MC 9001', vehicleType: 'Motorcycle', enteredHoursAgo: 4, stayHours: 1.5 },
-  { plate: 'GHI 3344', vehicleType: 'Car', enteredHoursAgo: 3.5, stayHours: 0.75 },
-] as const;
-
-const MORNING_TILL = [
-  { plate: 'JKL 1010', vehicleType: 'Car', enteredHoursAgo: 30, stayHours: 3 },
-  { plate: 'MNO 2020', vehicleType: 'Car', enteredHoursAgo: 29, stayHours: 1.25 },
-  { plate: 'TRK 3030', vehicleType: 'Truck', enteredHoursAgo: 28, stayHours: 4 },
-  { plate: 'MC 4040', vehicleType: 'Motorcycle', enteredHoursAgo: 26, stayHours: 0.5 },
-] as const;
-
-const EVENING_TILL = [
-  { plate: 'PQR 5050', vehicleType: 'Car', enteredHoursAgo: 22, stayHours: 2.5 },
-  { plate: 'STU 6060', vehicleType: 'Car', enteredHoursAgo: 20, stayHours: 1 },
-] as const;
-
-/** The guard counted twenty pesos short. A clean till teaches an admin nothing. */
-const MORNING_SHORTFALL = 20;
-
-const VOIDED = {
-  plate: 'ZZZ 0099',
-  vehicleType: 'Car',
-  hoursAgo: 6.9,
-  reason: 'Duplicate stub. The vehicle turned around at the barrier without entering.',
-} as const;
+const VEHICLE_TYPE_NAMES: VehicleTypeName[] = ['Car', 'Motorcycle', 'Truck'];
 
 const ratePlanInclude = {
   amounts: { select: { vehicleTypeId: true, amount: true } },
@@ -81,17 +61,30 @@ const ratePlanInclude = {
   overtimeAmounts: { select: { vehicleTypeId: true, amount: true } },
 } as const;
 
-interface FloorContext {
-  tx: Tx;
-  organizationId: string;
-  attendantId: string;
-  adminId: string;
-  vehicleTypeIdByName: Map<string, string>;
-  ratePlanId: string;
-  ratePlanName: string;
+interface BoardPlan {
+  id: string;
+  name: string;
   plan: ParkingFeePlan;
+}
+
+interface FloorContext {
+  organizationId: string;
+  attendantIds: string[];
+  adminIds: string[];
+  vehicleTypeIdByName: Map<string, string>;
+  board: BoardPlan[];
   graceMinutes: number;
   roundingMode: ParkingRoundingMode;
+}
+
+/** A stay with its money worked out, ready to be written. */
+interface PricedStay {
+  stay: PlannedStay;
+  vehicleTypeId: string;
+  ratePlanId: string | null;
+  ratePlanName: string | null;
+  billedMinutes: number | null;
+  feeAmount: Prisma.Decimal | null;
 }
 
 export async function ensureParkingFloor(
@@ -108,6 +101,9 @@ export async function ensureParkingFloor(
     return;
   }
 
+  const context = await resolveContext(tx, organizationId);
+  if (!context) return;
+
   const property = await tx.property.findFirst({
     where: { organizationId, isArchived: false },
     orderBy: { createdAt: 'asc' },
@@ -118,318 +114,330 @@ export async function ensureParkingFloor(
     return;
   }
 
-  const attendant = await tx.member.findFirst({
-    where: { organizationId, role: PARKING_ATTENDANT_ROLE },
-    select: { userId: true },
-  });
-  if (!attendant) {
-    console.log('No parking attendant on this organization. Skipping the parking floor fixture.');
-    return;
+  // Sequential rather than a Promise.all: these share one transaction, and a
+  // pooled client running two statements at once is what the pg deprecation in
+  // main.ts is about.
+  const terminalIdByKey = new Map<string, string>();
+  for (const terminal of TERMINALS) {
+    const row = await tx.parkingTerminal.create({
+      data: { organizationId, propertyId: property.id, name: terminal.name },
+      select: { id: true },
+    });
+    terminalIdByKey.set(terminal.key, row.id);
   }
 
-  const admin = await tx.member.findFirst({
+  const floor = planParkingFloor(now, {
+    attendantCount: context.attendantIds.length,
+    adminCount: context.adminIds.length,
+  });
+
+  const priced = floor.stays.map((stay) => priceStay(context, stay));
+  const collectedByShift = sumCollected(floor, priced);
+
+  const shiftIdByKey = await writeShifts(tx, context, floor, terminalIdByKey, collectedByShift);
+  await writeStays(tx, context, priced, terminalIdByKey, shiftIdByKey, floor);
+
+  report(property.name, floor, priced);
+}
+
+/**
+ * Everything the fixture needs to exist before it writes anything, resolved in
+ * one place so a missing piece is reported as a skip rather than a crash two
+ * hundred rows into a production seed.
+ */
+async function resolveContext(tx: Tx, organizationId: string): Promise<FloorContext | null> {
+  const attendants = await tx.member.findMany({
+    where: { organizationId, role: PARKING_ATTENDANT_ROLE },
+    orderBy: { createdAt: 'asc' },
+    select: { userId: true },
+  });
+  if (attendants.length === 0) {
+    console.log('No parking attendant on this organization. Skipping the parking floor fixture.');
+    return null;
+  }
+
+  const admins = await tx.member.findMany({
     where: { organizationId, role: { in: ['owner', 'admin'] } },
     orderBy: { createdAt: 'asc' },
     select: { userId: true },
   });
-  if (!admin) {
+  if (admins.length === 0) {
     console.log('No owner or admin to attribute a void to. Skipping the parking floor fixture.');
-    return;
+    return null;
   }
 
   const rules = await tx.parkingRules.findUnique({ where: { organizationId } });
-  const ratePlan = rules?.defaultTransientRatePlanId
-    ? await tx.ratePlan.findFirst({
-        where: { id: rules.defaultTransientRatePlanId },
-        include: ratePlanInclude,
-      })
-    : null;
-  if (!rules || !ratePlan) {
-    console.log('No default parking rate plan is set. Skipping the parking floor fixture.');
-    return;
+  if (!rules) {
+    console.log('No parking rules on this organization. Skipping the parking floor fixture.');
+    return null;
+  }
+
+  const ratePlans = await tx.ratePlan.findMany({
+    where: { organizationId, isArchived: false },
+    include: ratePlanInclude,
+    orderBy: { createdAt: 'asc' },
+  });
+  if (ratePlans.length === 0) {
+    console.log('No parking rate plans on this organization. Skipping the parking floor fixture.');
+    return null;
   }
 
   const vehicleTypes = await tx.vehicleType.findMany({
     where: { organizationId, isArchived: false },
     select: { id: true, name: true },
   });
+  const vehicleTypeIdByName = new Map(vehicleTypes.map((type) => [type.name, type.id]));
+  const missing = VEHICLE_TYPE_NAMES.filter((name) => !vehicleTypeIdByName.has(name));
+  if (missing.length > 0) {
+    console.log(
+      `Vehicle types ${missing.join(', ')} are not on this organization's catalogue. ` +
+        'Skipping the parking floor fixture.',
+    );
+    return null;
+  }
 
-  const ctx: FloorContext = {
-    tx,
+  return {
     organizationId,
-    attendantId: attendant.userId,
-    adminId: admin.userId,
-    vehicleTypeIdByName: new Map(vehicleTypes.map((type) => [type.name, type.id])),
-    ratePlanId: ratePlan.id,
-    ratePlanName: ratePlan.name,
-    plan: {
-      billingBasis: ratePlan.billingBasis,
-      increment: ratePlan.increment,
-      amounts: ratePlan.amounts.map(toFeeAmount),
-      durationTiers: ratePlan.durationTiers.map((tier) => ({
-        incrementCount: tier.incrementCount,
-        amounts: tier.amounts.map(toFeeAmount),
-      })),
-      windowStartMinute: ratePlan.windowStartMinute,
-      windowEndMinute: ratePlan.windowEndMinute,
-      overtimeAmounts: ratePlan.overtimeAmounts.map(toFeeAmount),
-    },
+    attendantIds: attendants.map((member) => member.userId),
+    adminIds: admins.map((member) => member.userId),
+    vehicleTypeIdByName,
+    board: ratePlans.map(toBoardPlan),
     graceMinutes: rules.graceMinutes,
     roundingMode: rules.roundingMode,
   };
-
-  const terminals: Array<{ id: string; name: string }> = [];
-  for (const name of TERMINALS) {
-    terminals.push(
-      await tx.parkingTerminal.create({
-        data: { organizationId, propertyId: property.id, name },
-        select: { id: true, name: true },
-      }),
-    );
-  }
-  const [basement, podium] = terminals;
-
-  // The shift that is still trading. Its expected cash is not stored: the
-  // Overview prices it live from the exits collected against it, which is
-  // exactly the behaviour the fixture is there to exercise.
-  const openShift = await tx.parkingShift.create({
-    data: {
-      organizationId,
-      terminalId: basement.id,
-      attendantId: ctx.attendantId,
-      openedAt: hoursBefore(now, 7),
-    },
-    select: { id: true },
-  });
-
-  for (const vehicle of IN_PARK) {
-    await openStay(ctx, {
-      shiftId: openShift.id,
-      terminalId: basement.id,
-      plate: vehicle.plate,
-      vehicleType: vehicle.vehicleType,
-      entryAt: hoursBefore(now, vehicle.hoursAgo),
-    });
-  }
-
-  for (const vehicle of COLLECTED_ON_OPEN_SHIFT) {
-    await collectedStay(ctx, {
-      entryShiftId: openShift.id,
-      exitShiftId: openShift.id,
-      terminalId: basement.id,
-      plate: vehicle.plate,
-      vehicleType: vehicle.vehicleType,
-      entryAt: hoursBefore(now, vehicle.enteredHoursAgo),
-      exitAt: hoursBefore(now, vehicle.enteredHoursAgo - vehicle.stayHours),
-    });
-  }
-
-  await voidedStay(ctx, {
-    shiftId: openShift.id,
-    terminalId: basement.id,
-    entryAt: hoursBefore(now, VOIDED.hoursAgo),
-    voidedAt: hoursBefore(now, VOIDED.hoursAgo - 0.2),
-  });
-
-  // Two tills waiting on a confirm: one short, one exact. Both were declared
-  // yesterday, so the confirm queue is not empty on a first look at the page.
-  await declaredShift(ctx, {
-    terminalId: basement.id,
-    openedAt: hoursBefore(now, 32),
-    declaredAt: hoursBefore(now, 21),
-    vehicles: MORNING_TILL,
-    now,
-    shortfall: MORNING_SHORTFALL,
-    note: 'Counted twice. Twenty short against the tape.',
-  });
-
-  await declaredShift(ctx, {
-    terminalId: podium.id,
-    openedAt: hoursBefore(now, 24),
-    declaredAt: hoursBefore(now, 14),
-    vehicles: EVENING_TILL,
-    now,
-    shortfall: 0,
-    note: null,
-  });
-
-  console.log(
-    `Parking floor seeded at "${property.name}": ${TERMINALS.length} terminals, ` +
-      `${IN_PARK.length} vehicles in park, 2 tills awaiting confirmation.`,
-  );
-}
-
-async function openStay(
-  ctx: FloorContext,
-  args: {
-    shiftId: string;
-    terminalId: string;
-    plate: string;
-    vehicleType: string;
-    entryAt: Date;
-  },
-): Promise<void> {
-  await ctx.tx.parkingSession.create({
-    data: {
-      organizationId: ctx.organizationId,
-      ticketCode: generateTicketCode(),
-      plateNumber: args.plate,
-      terminalId: args.terminalId,
-      vehicleTypeId: requireVehicleType(ctx, args.vehicleType),
-      entryShiftId: args.shiftId,
-      entryAttendantId: ctx.attendantId,
-      entryAt: args.entryAt,
-      createdAt: args.entryAt,
-    },
-  });
 }
 
 /**
- * A paid exit, priced the way the API prices one and snapshotted the same way:
- * plan id and name, billed minutes and amount are frozen onto the row, so a
- * rate an admin edits later does not silently restate yesterday's takings.
+ * What the driver paid, at the best rate the board offers for the stay.
+ *
+ * Every plan on the board is quoted and the cheapest wins, which is what a
+ * posted rate board is for: an hour is charged hourly, a night is cheaper on
+ * the daily rate than on twelve hourly ones, and a car left for a month settles
+ * on the monthly rate rather than on thirty daily ones. Each quote comes from
+ * `computeParkingFee`, so the plan named on a row prices the row exactly as
+ * Settings says it should.
+ *
+ * The shipped handheld quotes only the default transient plan. This fixture is
+ * deliberately wider so that the daily, weekly and monthly rows of the board,
+ * and the per-plan figures on the reports, are exercised by something rather
+ * than sitting untested until the first long-stay driver turns up.
  */
-async function collectedStay(
-  ctx: FloorContext,
-  args: {
-    entryShiftId: string;
-    exitShiftId: string;
-    terminalId: string;
-    plate: string;
-    vehicleType: string;
-    entryAt: Date;
-    exitAt: Date;
-  },
-): Promise<Prisma.Decimal> {
-  const vehicleTypeId = requireVehicleType(ctx, args.vehicleType);
-  const fee = computeParkingFee({
-    entryAt: args.entryAt,
-    exitAt: args.exitAt,
-    vehicleTypeId,
-    plan: ctx.plan,
-    rules: { graceMinutes: ctx.graceMinutes, roundingMode: ctx.roundingMode },
-  });
-  if (fee === null) {
-    throw new Error(`Default rate plan has no price for ${args.vehicleType}`);
+function priceStay(context: FloorContext, stay: PlannedStay): PricedStay {
+  const vehicleTypeId = context.vehicleTypeIdByName.get(stay.vehicleTypeName);
+  if (!vehicleTypeId) {
+    throw new Error(`Vehicle type "${stay.vehicleTypeName}" is not in the seeded catalogue`);
   }
 
-  const feeAmount = new Prisma.Decimal(fee.toFixed(2));
-  const tendered = tenderedFor(feeAmount);
+  if (!stay.exitAt) {
+    return {
+      stay,
+      vehicleTypeId,
+      ratePlanId: null,
+      ratePlanName: null,
+      billedMinutes: null,
+      feeAmount: null,
+    };
+  }
+
+  let best: { plan: BoardPlan; fee: number } | null = null;
+  for (const plan of context.board) {
+    const fee = computeParkingFee({
+      entryAt: stay.entryAt,
+      exitAt: stay.exitAt,
+      vehicleTypeId,
+      plan: plan.plan,
+      rules: { graceMinutes: context.graceMinutes, roundingMode: context.roundingMode },
+    });
+    if (fee === null) continue;
+    if (!best || fee < best.fee) best = { plan, fee };
+  }
+  if (!best) {
+    throw new Error(`No rate plan on the board prices a ${stay.vehicleTypeName}`);
+  }
+
   const stayMinutes = Math.max(
     0,
-    Math.floor((args.exitAt.getTime() - args.entryAt.getTime()) / MINUTE_MS),
+    Math.floor((stay.exitAt.getTime() - stay.entryAt.getTime()) / MINUTE_MS),
   );
 
-  await ctx.tx.parkingSession.create({
-    data: {
-      organizationId: ctx.organizationId,
-      ticketCode: generateTicketCode(),
-      plateNumber: args.plate,
-      status: ParkingSessionStatus.PAID,
-      terminalId: args.terminalId,
-      vehicleTypeId,
-      entryShiftId: args.entryShiftId,
-      entryAttendantId: ctx.attendantId,
-      exitShiftId: args.exitShiftId,
-      exitAttendantId: ctx.attendantId,
-      entryAt: args.entryAt,
-      exitAt: args.exitAt,
-      ratePlanId: ctx.ratePlanId,
-      ratePlanName: ctx.ratePlanName,
-      billedMinutes: Math.max(0, stayMinutes - ctx.graceMinutes),
-      feeAmount,
-      amountTendered: tendered,
-      changeGiven: tendered.minus(feeAmount),
-      createdAt: args.entryAt,
-    },
-  });
-  return feeAmount;
+  return {
+    stay,
+    vehicleTypeId,
+    ratePlanId: best.plan.id,
+    ratePlanName: best.plan.name,
+    billedMinutes: Math.max(0, stayMinutes - context.graceMinutes),
+    feeAmount: new Prisma.Decimal(best.fee.toFixed(2)),
+  };
 }
 
-async function voidedStay(
-  ctx: FloorContext,
-  args: { shiftId: string; terminalId: string; entryAt: Date; voidedAt: Date },
-): Promise<void> {
-  await ctx.tx.parkingSession.create({
-    data: {
-      organizationId: ctx.organizationId,
-      ticketCode: generateTicketCode(),
-      plateNumber: VOIDED.plate,
-      status: ParkingSessionStatus.VOID,
-      terminalId: args.terminalId,
-      vehicleTypeId: requireVehicleType(ctx, VOIDED.vehicleType),
-      entryShiftId: args.shiftId,
-      entryAttendantId: ctx.attendantId,
-      entryAt: args.entryAt,
-      voidedAt: args.voidedAt,
-      voidedReason: VOIDED.reason,
-      voidedById: ctx.adminId,
-      createdAt: args.entryAt,
-    },
-  });
+/** What each till actually took, which is how `declareShift` builds expected. */
+function sumCollected(floor: FloorPlan, priced: PricedStay[]): Map<string, Prisma.Decimal> {
+  const byShift = new Map<string, Prisma.Decimal>();
+  for (const shift of floor.shifts) {
+    byShift.set(shift.key, new Prisma.Decimal(0));
+  }
+  for (const row of priced) {
+    const key = row.stay.exitShiftKey;
+    if (!key || !row.feeAmount) continue;
+    byShift.set(key, (byShift.get(key) ?? new Prisma.Decimal(0)).plus(row.feeAmount));
+  }
+  return byShift;
 }
 
 /**
- * A finished turn at one gate: its exits, then the declaration.
+ * Tills, written in the state they ended in.
  *
- * `expectedCash` is the sum of what was actually collected on the shift, which
- * is how `declareShift` computes it. The declared count is that figure less the
- * shortfall, so the variance the Overview shows is arithmetic an admin can
- * check against the rows rather than a number invented for the fixture.
+ * Historical shifts are inserted already declared or confirmed rather than
+ * opened and then closed, so they never compete with the live shift for the
+ * one-OPEN-shift-per-terminal partial index. The declared count is what the
+ * till collected plus the amount the guard was out by, so the variance a
+ * reader sees is arithmetic they can check against the rows underneath it.
+ *
+ * The live till carries no `expectedCash`: the Overview prices it from the
+ * exits collected against it, which is exactly the behaviour worth exercising.
  */
-async function declaredShift(
-  ctx: FloorContext,
-  args: {
-    terminalId: string;
-    openedAt: Date;
-    declaredAt: Date;
-    vehicles: readonly { plate: string; vehicleType: string; enteredHoursAgo: number; stayHours: number }[];
-    now: Date;
-    shortfall: number;
-    note: string | null;
-  },
-): Promise<void> {
-  const shift = await ctx.tx.parkingShift.create({
-    data: {
-      organizationId: ctx.organizationId,
-      terminalId: args.terminalId,
-      attendantId: ctx.attendantId,
-      openedAt: args.openedAt,
-      // This is historical data. Insert it in its final state so it never
-      // competes with the live shift for the one-OPEN-shift partial index.
-      status: ParkingShiftStatus.DECLARED,
-      declaredAt: args.declaredAt,
-    },
-    select: { id: true },
-  });
+async function writeShifts(
+  tx: Tx,
+  context: FloorContext,
+  floor: FloorPlan,
+  terminalIdByKey: Map<string, string>,
+  collectedByShift: Map<string, Prisma.Decimal>,
+): Promise<Map<string, string>> {
+  const shiftIdByKey = new Map<string, string>();
 
-  let expected = new Prisma.Decimal(0);
-  for (const vehicle of args.vehicles) {
-    const fee = await collectedStay(ctx, {
-      entryShiftId: shift.id,
-      exitShiftId: shift.id,
-      terminalId: args.terminalId,
-      plate: vehicle.plate,
-      vehicleType: vehicle.vehicleType,
-      entryAt: hoursBefore(args.now, vehicle.enteredHoursAgo),
-      exitAt: hoursBefore(args.now, vehicle.enteredHoursAgo - vehicle.stayHours),
+  for (const shift of floor.shifts) {
+    const row = await tx.parkingShift.create({
+      data: {
+        organizationId: context.organizationId,
+        terminalId: requireTerminal(terminalIdByKey, shift.terminal),
+        attendantId: context.attendantIds[shift.attendantIndex],
+        openedAt: shift.openedAt,
+        createdAt: shift.openedAt,
+        status: shift.status,
+        declaredAt: shift.declaredAt,
+        confirmedAt: shift.confirmedAt,
+        confirmedById:
+          shift.confirmedByIndex === null ? null : context.adminIds[shift.confirmedByIndex],
+        note: shift.note,
+        ...declaredCounts(shift, collectedByShift.get(shift.key)),
+      },
+      select: { id: true },
     });
-    expected = expected.plus(fee);
+    shiftIdByKey.set(shift.key, row.id);
   }
 
-  await ctx.tx.parkingShift.update({
-    where: { id: shift.id },
-    data: {
-      expectedCash: expected,
-      declaredCash: expected.minus(args.shortfall),
-      note: args.note,
-    },
-  });
+  return shiftIdByKey;
 }
 
-function requireVehicleType(ctx: FloorContext, name: string): string {
-  const id = ctx.vehicleTypeIdByName.get(name);
-  if (!id) throw new Error(`Vehicle type "${name}" is not in the seeded catalogue`);
+function declaredCounts(
+  shift: PlannedShift,
+  collected: Prisma.Decimal | undefined,
+): { expectedCash: Prisma.Decimal | null; declaredCash: Prisma.Decimal | null } {
+  if (shift.status === ParkingShiftStatus.OPEN) {
+    return { expectedCash: null, declaredCash: null };
+  }
+  const expected = collected ?? new Prisma.Decimal(0);
+  return { expectedCash: expected, declaredCash: expected.plus(shift.varianceAmount) };
+}
+
+/**
+ * The stays themselves, in one insert.
+ *
+ * Batched rather than created one at a time because two months of a working
+ * gate is several hundred rows, and several hundred round trips inside one
+ * transaction is how a seed ends up fighting its own statement timeout.
+ */
+async function writeStays(
+  tx: Tx,
+  context: FloorContext,
+  priced: PricedStay[],
+  terminalIdByKey: Map<string, string>,
+  shiftIdByKey: Map<string, string>,
+  floor: FloorPlan,
+): Promise<void> {
+  const terminalByShiftKey = new Map(floor.shifts.map((shift) => [shift.key, shift.terminal]));
+
+  const rows = priced.map((row) => {
+    const { stay } = row;
+    const terminal = terminalByShiftKey.get(stay.entryShiftKey);
+    if (!terminal) throw new Error(`Stay points at unknown shift ${stay.entryShiftKey}`);
+
+    const tendered = row.feeAmount ? tenderedFor(row.feeAmount) : null;
+
+    return {
+      organizationId: context.organizationId,
+      ticketCode: generateTicketCode(),
+      plateNumber: stay.plateNumber,
+      status: statusOf(stay),
+      terminalId: requireTerminal(terminalIdByKey, terminal),
+      vehicleTypeId: row.vehicleTypeId,
+      entryShiftId: requireShift(shiftIdByKey, stay.entryShiftKey),
+      entryAttendantId: context.attendantIds[stay.entryAttendantIndex],
+      exitShiftId: stay.exitShiftKey ? requireShift(shiftIdByKey, stay.exitShiftKey) : null,
+      exitAttendantId:
+        stay.exitAttendantIndex === null ? null : context.attendantIds[stay.exitAttendantIndex],
+      entryAt: stay.entryAt,
+      exitAt: stay.exitAt,
+      ratePlanId: row.ratePlanId,
+      ratePlanName: row.ratePlanName,
+      billedMinutes: row.billedMinutes,
+      feeAmount: row.feeAmount,
+      amountTendered: tendered,
+      changeGiven: tendered && row.feeAmount ? tendered.minus(row.feeAmount) : null,
+      voidedAt: stay.voidedAt,
+      voidedReason: stay.voidedReason,
+      voidedById: stay.voidedByIndex === null ? null : context.adminIds[stay.voidedByIndex],
+      createdAt: stay.entryAt,
+    };
+  });
+
+  await tx.parkingSession.createMany({ data: rows });
+}
+
+function statusOf(stay: PlannedStay): ParkingSessionStatus {
+  if (stay.voidedAt) return ParkingSessionStatus.VOID;
+  if (stay.exitAt) return ParkingSessionStatus.PAID;
+  return ParkingSessionStatus.OPEN;
+}
+
+function report(propertyName: string, floor: FloorPlan, priced: PricedStay[]): void {
+  const paid = priced.filter((row) => row.feeAmount !== null);
+  const collected = paid.reduce(
+    (sum, row) => sum.plus(row.feeAmount ?? 0),
+    new Prisma.Decimal(0),
+  );
+  const voided = floor.stays.filter((stay) => stay.voidedAt).length;
+  const inPark = floor.stays.filter((stay) => !stay.exitAt && !stay.voidedAt).length;
+  const awaiting = floor.shifts.filter(
+    (shift) => shift.status === ParkingShiftStatus.DECLARED,
+  ).length;
+  const off = floor.shifts.filter(
+    (shift) => shift.status !== ParkingShiftStatus.OPEN && shift.varianceAmount !== 0,
+  ).length;
+
+  const tradingDays = new Set(floor.shifts.map((shift) => manilaDateOnly(shift.openedAt))).size;
+  console.log(
+    `Parking floor seeded at "${propertyName}": ${tradingDays} trading days out of the last ` +
+      `${HISTORY_DAYS}, across ${TERMINALS.length} gates.`,
+  );
+  console.log(
+    `  ${paid.length} collected exits totalling PHP ${collected.toFixed(2)}, ` +
+      `${voided} voids, ${inPark} vehicles still in park.`,
+  );
+  console.log(
+    `  ${floor.shifts.length} tills: ${awaiting} awaiting confirmation, ${off} that did not balance.`,
+  );
+}
+
+function requireTerminal(terminalIdByKey: Map<string, string>, key: string): string {
+  const id = terminalIdByKey.get(key);
+  if (!id) throw new Error(`Terminal "${key}" was not created`);
+  return id;
+}
+
+function requireShift(shiftIdByKey: Map<string, string>, key: string): string {
+  const id = shiftIdByKey.get(key);
+  if (!id) throw new Error(`Shift "${key}" was not created`);
   return id;
 }
 
@@ -443,8 +451,36 @@ function tenderedFor(fee: Prisma.Decimal): Prisma.Decimal {
   return new Prisma.Decimal((Math.ceil(amount / 50) * 50).toFixed(2));
 }
 
-function hoursBefore(now: Date, hours: number): Date {
-  return new Date(now.getTime() - hours * HOUR_MS);
+function toBoardPlan(row: {
+  id: string;
+  name: string;
+  billingBasis: ParkingFeePlan['billingBasis'];
+  increment: number;
+  windowStartMinute: number | null;
+  windowEndMinute: number | null;
+  amounts: { vehicleTypeId: string; amount: Prisma.Decimal }[];
+  durationTiers: {
+    incrementCount: number;
+    amounts: { vehicleTypeId: string; amount: Prisma.Decimal }[];
+  }[];
+  overtimeAmounts: { vehicleTypeId: string; amount: Prisma.Decimal }[];
+}): BoardPlan {
+  return {
+    id: row.id,
+    name: row.name,
+    plan: {
+      billingBasis: row.billingBasis,
+      increment: row.increment,
+      amounts: row.amounts.map(toFeeAmount),
+      durationTiers: row.durationTiers.map((tier) => ({
+        incrementCount: tier.incrementCount,
+        amounts: tier.amounts.map(toFeeAmount),
+      })),
+      windowStartMinute: row.windowStartMinute,
+      windowEndMinute: row.windowEndMinute,
+      overtimeAmounts: row.overtimeAmounts.map(toFeeAmount),
+    },
+  };
 }
 
 function toFeeAmount(row: { vehicleTypeId: string; amount: Prisma.Decimal }) {

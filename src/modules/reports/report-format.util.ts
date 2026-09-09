@@ -2,6 +2,7 @@ import { BillType, PaymentMethod } from '@prisma/client';
 
 import { BILL_TYPE_LABELS } from '../../common/constants/bill-type-labels.const';
 import { PAYMENT_METHOD_LABELS } from '../../common/constants/payment-method-labels.const';
+import { MANILA_OFFSET_MS } from '../../common/utils/date.util';
 
 /**
  * Presentation helpers every report shares: how a date, a name, a unit, and a
@@ -78,4 +79,20 @@ export function unitLabel(unitNo: string, propertyName: string): string {
 
 export function fullName(tenant: { firstName: string; lastName: string }): string {
   return `${tenant.firstName} ${tenant.lastName}`;
+}
+
+/**
+ * "9 Sep 06:00" on the Manila clock, for labelling a row by the instant it
+ * happened rather than the day it fell on.
+ *
+ * Gate reporting needs the time of day and the bill reports do not: two tills
+ * on the same terminal on the same date are told apart by when each opened,
+ * and a date alone renders them identically.
+ */
+export function manilaTimestampLabel(at: Date): string {
+  const manila = new Date(at.getTime() + MANILA_OFFSET_MS);
+  const month = MONTH_NAMES[manila.getUTCMonth()].slice(0, 3);
+  const hours = String(manila.getUTCHours()).padStart(2, '0');
+  const minutes = String(manila.getUTCMinutes()).padStart(2, '0');
+  return `${manila.getUTCDate()} ${month} ${hours}:${minutes}`;
 }

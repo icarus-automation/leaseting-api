@@ -20,8 +20,28 @@ const ORG_SLUG = 'icarus-automation';
 const OWNER_NAME = 'Leaseting Admin';
 const OWNER_EMAIL = 'admin@leaseting.com';
 
-const PARKING_ATTENDANT_NAME = 'Parking Attendant';
-const PARKING_ATTENDANT_EMAIL = 'parkingattendant@leaseting.com';
+/**
+ * The gate roster.
+ *
+ * Three attendants rather than one because a single guard makes every
+ * per-attendant figure on the parking reports a one-row chart, which cannot be
+ * wrong and therefore cannot be checked. The first entry is the original
+ * terminal login and keeps its address, so an environment seeded before the
+ * other two existed is not handed a renamed account.
+ */
+const PARKING_ATTENDANTS = [
+  { name: 'Parking Attendant', email: 'parkingattendant@leaseting.com' },
+  { name: 'Rico Delgado', email: 'rico.parking@leaseting.com' },
+  { name: 'Marites Yap', email: 'marites.parking@leaseting.com' },
+] as const;
+
+/**
+ * A staff admin who is not the owner. Voids and shift confirmations are
+ * attributed to a person, and an audit trail with exactly one name in it never
+ * shows whether the column works.
+ */
+const OPS_ADMIN_NAME = 'Ops Manager';
+const OPS_ADMIN_EMAIL = 'ops@leaseting.com';
 
 /**
  * Staff accounts take SEED_PASSWORD when it is set — that is how production
@@ -82,15 +102,18 @@ async function seedOrganization(): Promise<void> {
 }
 
 /**
- * The parking terminal login. Separate from seedOrganization so that an
- * environment seeded before the terminal existed still gets the account on the
+ * One member of the gate roster. Separate from seedOrganization so that an
+ * environment seeded before a given guard existed still gets the account on the
  * next deploy, instead of being skipped along with the organization.
  *
  * `parking_attendant` carries no staff permissions: AudienceGuard turns it away
  * from every staff endpoint and leaseting-client refuses the session at login.
  */
-async function seedParkingAttendant(): Promise<void> {
-  const email = PARKING_ATTENDANT_EMAIL.trim().toLowerCase();
+async function seedParkingAttendant(
+  organizationId: string,
+  attendant: { name: string; email: string },
+): Promise<void> {
+  const email = attendant.email.trim().toLowerCase();
 
   const existing = await prisma.user.findUnique({ where: { email } });
   if (existing) {
@@ -98,27 +121,56 @@ async function seedParkingAttendant(): Promise<void> {
     return;
   }
 
-  const organization = await prisma.organization.findUnique({ where: { slug: ORG_SLUG } });
-  if (!organization) {
-    throw new Error(`Organization "${ORG_SLUG}" not found. Cannot seed the parking attendant.`);
-  }
-
   await prisma.$transaction(async (tx) => {
     const user = await createCredentialUser(tx, {
-      name: PARKING_ATTENDANT_NAME,
+      name: attendant.name,
       email,
       password: PARKING_ATTENDANT_PASSWORD,
     });
     await tx.member.create({
-      data: { organizationId: organization.id, userId: user.id, role: PARKING_ATTENDANT_ROLE },
+      data: { organizationId, userId: user.id, role: PARKING_ATTENDANT_ROLE },
     });
   });
 
   console.log(`Parking terminal login: ${email} / ${PARKING_ATTENDANT_PASSWORD}`);
 }
 
+/**
+ * A staff admin alongside the owner. Takes the same password variable as the
+ * owner, because it is a staff account and is meant to be rotated with them.
+ */
+async function seedOpsAdmin(organizationId: string): Promise<void> {
+  const email = OPS_ADMIN_EMAIL.trim().toLowerCase();
+
+  const existing = await prisma.user.findUnique({ where: { email } });
+  if (existing) {
+    console.log(`Ops admin already exists: ${existing.email} (id=${existing.id}). Skipping.`);
+    return;
+  }
+
+  await prisma.$transaction(async (tx) => {
+    const user = await createCredentialUser(tx, {
+      name: OPS_ADMIN_NAME,
+      email,
+      password: OWNER_PASSWORD,
+    });
+    await tx.member.create({ data: { organizationId, userId: user.id, role: 'admin' } });
+  });
+
+  console.log(`Ops admin login: ${email} / ${OWNER_PASSWORD}`);
+}
+
 export async function seedBaseAccounts(): Promise<void> {
   await seedSuperAdmin();
   await seedOrganization();
-  await seedParkingAttendant();
+
+  const organization = await prisma.organization.findUnique({ where: { slug: ORG_SLUG } });
+  if (!organization) {
+    throw new Error(`Organization "${ORG_SLUG}" not found. Cannot seed its staff.`);
+  }
+
+  await seedOpsAdmin(organization.id);
+  for (const attendant of PARKING_ATTENDANTS) {
+    await seedParkingAttendant(organization.id, attendant);
+  }
 }

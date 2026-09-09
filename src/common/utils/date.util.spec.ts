@@ -1,4 +1,10 @@
-import { dateOnlyToday, daysBetweenUtc, manilaDayStart } from './date.util';
+import {
+  dateOnlyToday,
+  daysBetweenUtc,
+  manilaDateOnly,
+  manilaDayRange,
+  manilaDayStart,
+} from './date.util';
 
 describe('date.util', () => {
   describe('dateOnlyToday', () => {
@@ -54,6 +60,38 @@ describe('date.util', () => {
 
     it('goes negative when the second date is earlier', () => {
       expect(daysBetweenUtc(new Date('2026-07-17'), new Date('2026-07-01'))).toBe(-16);
+    });
+  });
+  describe('manilaDayRange', () => {
+    it('opens at Manila midnight on the first day', () => {
+      const { start } = manilaDayRange('2026-09-01', '2026-09-30');
+      expect(start.toISOString()).toBe('2026-08-31T16:00:00.000Z');
+    });
+
+    it('runs to the end of the last Manila day, not to its 8am', () => {
+      const { end } = manilaDayRange('2026-09-01', '2026-09-30');
+      expect(end.toISOString()).toBe('2026-09-30T16:00:00.000Z');
+    });
+
+    it('covers a whole single day when both ends are the same date', () => {
+      const { start, end } = manilaDayRange('2026-09-06', '2026-09-06');
+      expect(end.getTime() - start.getTime()).toBe(24 * 60 * 60 * 1000);
+    });
+
+    it('hands the boundary instant to the later window, never to both', () => {
+      const september = manilaDayRange('2026-09-01', '2026-09-30');
+      const october = manilaDayRange('2026-10-01', '2026-10-31');
+      expect(september.end.getTime()).toBe(october.start.getTime());
+    });
+  });
+
+  describe('manilaDateOnly', () => {
+    it('dates an after-midnight instant by the Manila day it fell on', () => {
+      expect(manilaDateOnly(new Date('2026-09-03T16:30:00Z'))).toBe('2026-09-04');
+    });
+
+    it('keeps a late-evening instant on its own Manila day', () => {
+      expect(manilaDateOnly(new Date('2026-09-03T15:30:00Z'))).toBe('2026-09-03');
     });
   });
 });

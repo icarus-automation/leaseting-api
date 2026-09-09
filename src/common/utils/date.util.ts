@@ -3,7 +3,7 @@
  * constant is exact here and avoids pulling a timezone database into a path
  * that runs on every request.
  */
-const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000;
+export const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -41,4 +41,32 @@ export function manilaDayStart(now: Date = new Date()): Date {
  */
 export function daysBetweenUtc(from: Date, to: Date): number {
   return Math.round((to.getTime() - from.getTime()) / (24 * 60 * 60 * 1000));
+}
+
+/**
+ * The UTC instant range covering whole Manila days, `fromIso` to `toIso`
+ * inclusive. Half-open: `[start, end)`.
+ *
+ * Reports over timestamp columns cannot reuse the date-only window the bill
+ * reports use. A bill's `dueDate` is a `@db.Date` at UTC midnight, so `lte`
+ * against the end date is exact. A parking exit is an instant, and read the
+ * same way the window would end at 8am Manila on its last day and drop that
+ * day's whole morning shift. Half-open rather than `lte` on the last
+ * millisecond so nothing can fall between two adjacent windows.
+ */
+export function manilaDayRange(fromIso: string, toIso: string): { start: Date; end: Date } {
+  return {
+    start: new Date(Date.parse(`${fromIso}T00:00:00.000Z`) - MANILA_OFFSET_MS),
+    end: new Date(Date.parse(`${toIso}T00:00:00.000Z`) + DAY_MS - MANILA_OFFSET_MS),
+  };
+}
+
+/**
+ * The Manila calendar date an instant falls on, yyyy-MM-dd.
+ *
+ * How a timestamp is bucketed into a day on a report. An exit collected at
+ * 1am Manila belongs to that Manila day, not to the UTC day before it.
+ */
+export function manilaDateOnly(at: Date): string {
+  return new Date(at.getTime() + MANILA_OFFSET_MS).toISOString().slice(0, 10);
 }
