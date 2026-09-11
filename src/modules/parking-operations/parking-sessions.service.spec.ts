@@ -53,6 +53,8 @@ describe('ParkingSessionsService', () => {
     exitShiftId: null,
     terminal: { id: 'term-1', name: 'Basement' },
     vehicleType: { id: 'veh-1', name: 'Car' },
+    entryAttendant: { name: 'Ana Reyes' },
+    exitAttendant: null,
   };
 
   // ₱50 an hour, no tiers and no clock window: the plainest board there is.
@@ -103,6 +105,8 @@ describe('ParkingSessionsService', () => {
       });
       expect(data.ticketCode).toHaveLength(8);
       expect(result.ticketCode).toBe('A3KD9MPQ');
+      expect(result.entryAttendantDisplayName).toBe('Ana Reyes');
+      expect(result.exitAttendantDisplayName).toBeNull();
     });
 
     it('refuses a vehicle type the org has archived', async () => {
@@ -302,6 +306,7 @@ describe('ParkingSessionsService', () => {
         amountTendered: new Prisma.Decimal('200.00'),
         changeGiven: new Prisma.Decimal('50.00'),
         exitShiftId: 'shift-1',
+        exitAttendant: { name: 'Rico Delgado' },
       });
 
       const result = await service.payExit(
@@ -323,6 +328,8 @@ describe('ParkingSessionsService', () => {
       expect(call.data.feeAmount.toFixed(2)).toBe('150.00');
       expect(call.data.changeGiven.toFixed(2)).toBe('50.00');
       expect(result.changeGiven).toBe('50.00');
+      expect(result.entryAttendantDisplayName).toBe('Ana Reyes');
+      expect(result.exitAttendantDisplayName).toBe('Rico Delgado');
     });
 
     it('refuses a tender that does not cover the fee', async () => {

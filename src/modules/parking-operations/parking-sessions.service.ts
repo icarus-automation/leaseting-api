@@ -34,7 +34,9 @@ export interface ParkingSessionResponse {
   amountTendered: string | null;
   changeGiven: string | null;
   entryShiftId: string;
+  entryAttendantDisplayName: string;
   exitShiftId: string | null;
+  exitAttendantDisplayName: string | null;
 }
 
 /** What the guard is shown before taking the money. Not stored. */
@@ -57,6 +59,8 @@ export interface ParkingFeeQuote {
 const sessionInclude = {
   terminal: { select: { id: true, name: true } },
   vehicleType: { select: { id: true, name: true } },
+  entryAttendant: { select: { name: true } },
+  exitAttendant: { select: { name: true } },
 } as const;
 
 type SessionWithContext = Prisma.ParkingSessionGetPayload<{ include: typeof sessionInclude }>;
@@ -372,7 +376,9 @@ export class ParkingSessionsService {
       amountTendered: session.amountTendered?.toFixed(2) ?? null,
       changeGiven: session.changeGiven?.toFixed(2) ?? null,
       entryShiftId: session.entryShiftId,
+      entryAttendantDisplayName: session.entryAttendant.name,
       exitShiftId: session.exitShiftId,
+      exitAttendantDisplayName: session.exitAttendant?.name ?? null,
     };
   }
 }

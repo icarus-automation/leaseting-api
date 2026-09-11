@@ -25,15 +25,17 @@ const OWNER_EMAIL = 'admin@leaseting.com';
  *
  * Three attendants rather than one because a single guard makes every
  * per-attendant figure on the parking reports a one-row chart, which cannot be
- * wrong and therefore cannot be checked. The first entry is the original
- * terminal login and keeps its address, so an environment seeded before the
- * other two existed is not handed a renamed account.
+ * wrong and therefore cannot be checked. The first entry keeps the original
+ * terminal email, so existing device configuration still works when its
+ * display name is corrected.
  */
 const PARKING_ATTENDANTS = [
-  { name: 'Parking Attendant', email: 'parkingattendant@leaseting.com' },
-  { name: 'Rico Delgado', email: 'rico.parking@leaseting.com' },
-  { name: 'Marites Yap', email: 'marites.parking@leaseting.com' },
+  { displayName: 'Ana Reyes', email: 'parkingattendant@leaseting.com' },
+  { displayName: 'Rico Delgado', email: 'rico.parking@leaseting.com' },
+  { displayName: 'Marites Yap', email: 'marites.parking@leaseting.com' },
 ] as const;
+
+const LEGACY_ATTENDANT_DISPLAY_NAME = 'Parking Attendant';
 
 /**
  * A staff admin who is not the owner. Voids and shift confirmations are
@@ -111,11 +113,19 @@ async function seedOrganization(): Promise<void> {
  */
 async function seedParkingAttendant(
   organizationId: string,
-  attendant: { name: string; email: string },
+  attendant: { displayName: string; email: string },
 ): Promise<void> {
   const email = attendant.email.trim().toLowerCase();
 
   const existing = await prisma.user.findUnique({ where: { email } });
+  if (existing?.name === LEGACY_ATTENDANT_DISPLAY_NAME) {
+    const updated = await prisma.user.update({
+      where: { id: existing.id },
+      data: { name: attendant.displayName },
+    });
+    console.log(`Parking attendant display name updated: ${updated.name} (${updated.email}).`);
+    return;
+  }
   if (existing) {
     console.log(`Parking attendant already exists: ${existing.email} (id=${existing.id}). Skipping.`);
     return;
@@ -123,7 +133,7 @@ async function seedParkingAttendant(
 
   await prisma.$transaction(async (tx) => {
     const user = await createCredentialUser(tx, {
-      name: attendant.name,
+      name: attendant.displayName,
       email,
       password: PARKING_ATTENDANT_PASSWORD,
     });

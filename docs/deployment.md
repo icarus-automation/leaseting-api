@@ -73,17 +73,22 @@ in the wrong places; re-map the eight units in the app if so.
 
 `migrate reset` deletes every database record. Do not use it when data must survive.
 
-Use one command so base seeding cannot be forgotten:
+Prisma 7 does not run the configured seed automatically after a reset. For a
+disposable production/demo database, reset it and then run the production seed:
 
 ```bash
-docker compose exec api bun run db:reset-and-seed:base
+docker compose exec api bun x prisma migrate reset
+docker compose exec api bun run seed:prod
 ```
+
+`seed:prod` includes the base accounts. Use `seed:base` instead when only those
+accounts are required.
 
 `docker compose exec` expects the service name before the command. The service is
 `api`. For a direct Prisma command:
 
 ```bash
-docker compose exec api bunx prisma migrate status
+docker compose exec api bun x prisma migrate status
 ```
 
 ## 8. Caddy

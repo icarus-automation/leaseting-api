@@ -39,4 +39,27 @@ describe('UsersController', () => {
       organizationRole: 'tenant',
     });
   });
+
+  it('returns the account display name for a parking attendant', async () => {
+    const prisma = {
+      member: { findFirst: jest.fn().mockResolvedValue({ role: 'parking_attendant' }) },
+    };
+    const users = new UsersController(usersService as unknown as UsersService, prisma as never);
+    const session = {
+      user: {
+        id: 'u1',
+        name: 'Ana Reyes',
+        email: 'ana@example.com',
+        image: null,
+        role: 'user',
+      },
+      session: { activeOrganizationId: 'org-1' },
+    };
+
+    await expect(users.getCurrentUser(session as never)).resolves.toMatchObject({
+      displayName: 'Ana Reyes',
+      organizationRole: 'parking_attendant',
+      audience: 'parking',
+    });
+  });
 });

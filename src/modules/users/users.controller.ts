@@ -12,6 +12,7 @@ import { UsersService } from './users.service';
 export interface CurrentUserResponse {
   id: string;
   name: string;
+  displayName: string;
   email: string;
   image?: string | null;
   role?: string | null;
@@ -47,6 +48,7 @@ export class UsersController {
     return {
       id: session.user.id,
       name: session.user.name,
+      displayName: session.user.name,
       email: session.user.email,
       image: session.user.image,
       role: Array.isArray(systemRole) ? systemRole[0] : systemRole,
