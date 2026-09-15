@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { BillType, PaymentMethod, Prisma, TenantAccountStatus } from '@prisma/client';
+import { BillStatus, BillType, LateFeeBasis, PaymentMethod, Prisma, TenantAccountStatus } from '@prisma/client';
 
 import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.util';
 import { createCredentialUser } from '../../src/core/auth/provisioning';
 import { ensureParkingFloor } from './parking-floor';
 import { env } from '../../src/core/config/env.config';
 import { prisma } from '../../src/core/database/prisma.client';
+import { ensureDefaultChargeItems } from '../../src/modules/charge-items/charge-item.defaults';
 import {
   DEMO_RENT_PATTERNS,
   ProviderCycle,
@@ -17,7 +18,6 @@ import {
   billUtility,
   dateOnly,
   electricity,
-  ensureChargeItems,
   ensureParkingCatalog,
   ensurePropertyType,
   monthsBefore,
@@ -36,17 +36,18 @@ import {
  * One boarding house, Brickstone, eight mapped units, with half a year of
  * trading behind it: rent settled, one tenant overdue and chased by text, one
  * part payment, one lease running out, Ace on Residence Care with open bills,
- * and two vacancies. Bills, an organization GCash destination, and portal
- * logins are included so the admin app and Residence Care can be used on day
- * one.
+ * and two vacancies. Late fees are on (₱500 after five days, posted as Late
+ * fee) with two sample bills on 102's unpaid rent. Bills, an organization
+ * GCash destination, and portal logins are included so the admin app and
+ * Residence Care can be used on day one.
  *
  * The floor plan is still uploaded through the app at go-live. The outlines
  * below were mapped against that drawing. A placeholder GCash QR is uploaded
  * to R2 when credentials are present, to be replaced in Settings with the real
  * one.
  *
- * Idempotent: it skips if the property already exists, so re-running after a
- * redeploy adds nothing.
+ * Idempotent: the house fixture skips if the property already exists. Late-fee
+ * settings and the two sample bills still land on a re-run (skipDuplicates).
  *
  * Run after prisma/seeds/index.ts, or use prisma/seeds/prod.ts which does both.
  */
@@ -265,10 +266,11 @@ export async function seedProdData(): Promise<void> {
   console.log('Parking catalogue (vehicle types and rate plans) is in place.');
 
   if (existing) {
-    console.log(`"${BOARDING_HOUSE}" is already seeded for "${ORG_SLUG}". Skipping.`);
+    console.log(`"${BOARDING_HOUSE}" is already seeded for "${ORG_SLUG}". Skipping the house fixture.`);
     // The gate fixture needs a property to bind a terminal to, so on a
     // re-run it lands here rather than in the block above.
     await seedParkingFloor(organization.id);
+    await seedLateFeeDemoForOrg(organization.id);
     return;
   }
 
@@ -304,7 +306,7 @@ export async function seedProdData(): Promise<void> {
     // superuser, so without this the first insert fails its WITH CHECK policy.
     await useOrganizationContext(ctx);
 
-    await ensureChargeItems(tx, organization.id, opened);
+    await ensureDefaultChargeItems(tx, organization.id, opened);
     await ensureParkingCatalog(tx, organization.id, opened);
     const boardingHouseTypeId = await ensurePropertyType(
       tx,
@@ -682,6 +684,7 @@ export async function seedProdData(): Promise<void> {
   });
 
   await seedParkingFloor(organization.id);
+  await seedLateFeeDemoForOrg(organization.id);
 
   console.log(`Opening data seeded for "${ORG_SLUG}".`);
   console.log(`  ${BOARDING_HOUSE} · 8 units on a mapped ground floor, 6 tenancies`);
@@ -694,10 +697,89 @@ export async function seedProdData(): Promise<void> {
   console.log('  Residence Care: acegabriel0809@gmail.com / pogingace');
   console.log('  Other portal logins: juan101rent · maria102rent · jose103rent · ana104rent · mark105rent');
   console.log('  Charge catalogue seeded, and every lease carries an itemised rent breakdown.');
+  console.log('  Late fees on: ₱500 after 5 days, posted as Late fee. 102 Maria has two late-fee bills.');
   console.log(
     '  No floor plan image. Upload the Ground Floor plan in the app: outlines are already mapped',
   );
   console.log('  against it, so the overlay lights up as soon as that plan lands.');
+}
+
+const LATE_FEE_AMOUNT = new Prisma.Decimal('500.00');
+const LATE_FEE_GRACE_DAYS = 5;
+/** Maria in 102 is the overdue story. Two unpaid rents, two late-fee bills. */
+const LATE_FEE_DEMO_UNIT = '102';
+
+/**
+ * Org late-fee rule plus two posted fees on 102's unpaid rent. Safe to re-run:
+ * the rule upserts, and createMany skipDuplicates leaves existing fees alone.
+ */
+async function seedLateFeeDemoForOrg(organizationId: string): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    const ctx: SeedContext = { tx, organizationId };
+    await useOrganizationContext(ctx);
+    await ensureDefaultChargeItems(tx, organizationId);
+    await seedLateFeeDemo(ctx, dateOnly(new Date()));
+  });
+  console.log('Late fees: org rule on (₱500 after 5 days as Late fee). 102 has up to two sample bills.');
+}
+
+async function seedLateFeeDemo(ctx: SeedContext, today: Date): Promise<void> {
+  const chargeItem = await ctx.tx.chargeItem.findFirst({
+    where: { name: 'Late fee', isArchived: false },
+    select: { id: true, name: true, billType: true },
+  });
+  if (!chargeItem) return;
+
+  await ctx.tx.lateFeeRule.upsert({
+    where: { organizationId: ctx.organizationId },
+    create: {
+      organizationId: ctx.organizationId,
+      isEnabled: true,
+      graceDays: LATE_FEE_GRACE_DAYS,
+      basis: LateFeeBasis.FIXED,
+      fixedAmount: LATE_FEE_AMOUNT,
+      percentRate: null,
+      chargeItemId: chargeItem.id,
+    },
+    update: {
+      isEnabled: true,
+      graceDays: LATE_FEE_GRACE_DAYS,
+      basis: LateFeeBasis.FIXED,
+      fixedAmount: LATE_FEE_AMOUNT,
+      percentRate: null,
+      chargeItemId: chargeItem.id,
+    },
+  });
+
+  const rents = await ctx.tx.bill.findMany({
+    where: {
+      type: BillType.RENT,
+      status: BillStatus.UNPAID,
+      lateFeeBill: { is: null },
+      lease: { unit: { unitNo: LATE_FEE_DEMO_UNIT } },
+    },
+    orderBy: { dueDate: 'asc' },
+    take: 2,
+    select: { id: true, leaseId: true, dueDate: true },
+  });
+
+  const rows = rents.map((rent) => {
+    const postedOn = addDaysUtc(rent.dueDate, LATE_FEE_GRACE_DAYS);
+    const dueDate = postedOn > today ? today : postedOn;
+    return {
+      organizationId: ctx.organizationId,
+      leaseId: rent.leaseId,
+      type: chargeItem.billType,
+      chargeName: chargeItem.name,
+      amount: LATE_FEE_AMOUNT,
+      dueDate,
+      billingPeriod: null,
+      sourceRentBillId: rent.id,
+      createdAt: dueDate,
+    };
+  });
+  if (rows.length === 0) return;
+  await ctx.tx.bill.createMany({ data: rows, skipDuplicates: true });
 }
 
 /**

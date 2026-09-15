@@ -9,6 +9,7 @@ import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { CreateBillDTO } from './dto/create-bill.dto';
 import { FilterBillsDTO } from './dto/filter-bills.dto';
 import { UpdateBillDTO } from './dto/update-bill.dto';
+import { billLabel } from '../../common/constants/bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../common/constants/confirmed-payment.const';
 import { PaymentResponse, toPaymentResponse } from './payments.service';
 import {
@@ -31,6 +32,8 @@ export interface BillResponse {
   updatedAt: Date;
   /** Meter-reading breakdown for utility bills; null for flat amounts. */
   utilityDetail: Prisma.JsonValue | null;
+  chargeName: string | null;
+  label: string;
   /** Sum of recorded payments; bills settled before payments existed show 0. */
   paidAmount: Prisma.Decimal;
   /** What's still owed. Always 0 on PAID bills, even legacy ones. */
@@ -84,7 +87,13 @@ function withPaymentTotals(bill: BillWithPaymentAmounts): BillListItem {
   const openBalance = bill.amount.minus(paidAmount);
   const balance =
     bill.status === BillStatus.PAID || openBalance.lessThan(0) ? new Prisma.Decimal(0) : openBalance;
-  return { ...rest, paidAmount, balance };
+  return {
+    ...rest,
+    chargeName: rest.chargeName ?? null,
+    label: billLabel({ type: rest.type, chargeName: rest.chargeName ?? null }),
+    paidAmount,
+    balance,
+  };
 }
 
 /**
@@ -285,7 +294,7 @@ export class BillsService {
   async deleteBill(id: string): Promise<BillResponse> {
     const existing = await this.tenantPrisma.client.bill.findFirst({
       where: { id },
-      include: billListInclude,
+      include: { ...billListInclude, lateFeeBill: { select: { id: true } } },
     });
     if (!existing) throw new NotFoundException('Bill not found');
     if (existing.status === BillStatus.PAID) {
@@ -295,8 +304,15 @@ export class BillsService {
     if (paymentCount > 0) {
       throw new ConflictException('This bill has payment history and cannot be deleted');
     }
+    if (existing.sourceRentBillId) {
+      throw new ConflictException('This late fee bill cannot be deleted');
+    }
+    if (existing.lateFeeBill) {
+      throw new ConflictException('This rent bill has a late fee and cannot be deleted');
+    }
 
+    const { lateFeeBill: _, ...forResponse } = existing;
     await this.tenantPrisma.client.bill.delete({ where: { id } });
-    return withPaymentTotals(existing);
+    return withPaymentTotals(forResponse);
   }
 }

@@ -4,25 +4,38 @@ import {
   Get,
   Headers,
   Param,
+  ParseIntPipe,
   ParseUUIDPipe,
   Post,
   Query,
   Res,
   UnauthorizedException,
   UploadedFile,
+  UploadedFiles,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Response } from 'express';
 
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
-import { buildProofImageUploadPipe } from '../../common/pipes/proof-image-upload.pipe';
+import {
+  MAX_PROOF_IMAGE_SIZE_BYTES,
+  buildProofImageUploadPipe,
+} from '../../common/pipes/proof-image-upload.pipe';
 import { streamPrivateObject } from '../../common/utils/private-object.util';
 import { AllowAudience } from '../../core/auth/allow-audience.decorator';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { PaymentResponse } from '../bills/payments.service';
+import { CreateMaintenanceRequestDTO } from '../maintenance-requests/dto/create-maintenance-request.dto';
+import { FilterPortalMaintenanceRequestsDTO } from '../maintenance-requests/dto/filter-portal-maintenance-requests.dto';
+import { MAX_MAINTENANCE_REQUEST_PHOTOS } from '../maintenance-requests/maintenance-request.constants';
+import { buildMaintenanceRequestPhotosPipe } from '../maintenance-requests/maintenance-request-photos.pipe';
+import {
+  MaintenanceRequestResponse,
+  MaintenanceRequestsService,
+} from '../maintenance-requests/maintenance-requests.service';
 import { PaymentDestinationResponse } from '../payment-destinations/payment-destinations.service';
 import { CreatePaymentSubmissionDTO } from '../payment-submissions/dto/create-payment-submission.dto';
 import { PaymentSubmissionResponse } from '../payment-submissions/payment-submissions.service';
@@ -42,6 +55,7 @@ export class PortalController {
     private readonly portal: PortalService,
     private readonly portalSession: PortalSessionService,
     private readonly storage: R2StorageService,
+    private readonly maintenanceRequests: MaintenanceRequestsService,
   ) {}
 
   @Get('me')
@@ -147,5 +161,48 @@ export class PortalController {
     const ctx = await this.portalSession.requireAccount();
     const key = await this.portal.streamDestinationQr(ctx, id);
     await streamPrivateObject(this.storage, key, res);
+  }
+
+  // multipart/form-data: `title`, `notes`, and up to three `photos` files. The
+  // multer limits cut off an oversized or extra file mid-stream instead of
+  // buffering it whole; the pipe then checks each photo's bytes and declared type.
+  @Post('maintenance-requests')
+  @UseInterceptors(
+    FilesInterceptor('photos', MAX_MAINTENANCE_REQUEST_PHOTOS, {
+      limits: { files: MAX_MAINTENANCE_REQUEST_PHOTOS, fileSize: MAX_PROOF_IMAGE_SIZE_BYTES },
+    }),
+  )
+  async createMaintenanceRequest(
+    @Body() body: CreateMaintenanceRequestDTO,
+    @UploadedFiles(buildMaintenanceRequestPhotosPipe()) photos: Express.Multer.File[] | undefined,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ): Promise<MaintenanceRequestResponse> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.maintenanceRequests.createTenantMaintenanceRequest(ctx.tenantId, body, photos ?? [], idempotencyKey);
+  }
+
+  @Get('maintenance-requests')
+  async getMaintenanceRequests(
+    @Query() query: FilterPortalMaintenanceRequestsDTO,
+  ): Promise<PaginatedResponse<MaintenanceRequestResponse>> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.maintenanceRequests.getTenantMaintenanceRequests(ctx.tenantId, query);
+  }
+
+  @Get('maintenance-requests/:id/photos/:index')
+  async getMaintenanceRequestPhoto(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('index', ParseIntPipe) index: number,
+    @Res() res: Response,
+  ): Promise<void> {
+    const ctx = await this.portalSession.requireAccount();
+    const key = await this.maintenanceRequests.getTenantMaintenanceRequestPhotoKey(ctx.tenantId, id, index);
+    await streamPrivateObject(this.storage, key, res);
+  }
+
+  @Get('maintenance-requests/:id')
+  async getMaintenanceRequest(@Param('id', ParseUUIDPipe) id: string): Promise<MaintenanceRequestResponse> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.maintenanceRequests.getTenantMaintenanceRequest(ctx.tenantId, id);
   }
 }

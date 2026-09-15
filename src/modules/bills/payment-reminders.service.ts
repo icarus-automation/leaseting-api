@@ -8,7 +8,7 @@ import {
 import { Cron } from '@nestjs/schedule';
 import { BillStatus, Prisma, SmsLogOrigin, SmsLogStatus } from '@prisma/client';
 
-import { BILL_TYPE_LABELS } from '../../common/constants/bill-type-labels.const';
+import { billLabel } from '../../common/constants/bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../common/constants/confirmed-payment.const';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -64,6 +64,7 @@ export type ReminderBill = Prisma.BillGetPayload<{
   select: {
     id: true;
     type: true;
+    chargeName: true;
     amount: true;
     dueDate: true;
     payments: typeof CONFIRMED_PAYMENT_AMOUNT_SELECT;
@@ -149,6 +150,8 @@ export class PaymentRemindersService {
       select: {
         id: true,
         type: true,
+        chargeName: true,
+        sourceRentBillId: true,
         amount: true,
         dueDate: true,
         payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
@@ -161,6 +164,9 @@ export class PaymentRemindersService {
       },
     });
     if (!bill) throw new NotFoundException('Bill not found');
+    if (bill.sourceRentBillId) {
+      throw new BadRequestException('Late fees are not chased by SMS.');
+    }
 
     const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
     if (bill.amount.minus(paid).lessThanOrEqualTo(0)) {
@@ -205,10 +211,15 @@ export class PaymentRemindersService {
     const today = dateOnlyToday();
 
     const bills: ReminderBill[] = await db.bill.findMany({
-      where: { status: BillStatus.UNPAID, dueDate: { lte: addDaysUtc(today, PRE_DUE_LEAD_DAYS) } },
+      where: {
+        status: BillStatus.UNPAID,
+        dueDate: { lte: addDaysUtc(today, PRE_DUE_LEAD_DAYS) },
+        sourceRentBillId: null,
+      },
       select: {
         id: true,
         type: true,
+        chargeName: true,
         amount: true,
         dueDate: true,
         payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
@@ -272,7 +283,7 @@ export function buildReminderBody(bill: ReminderBill, organizationName: string, 
   const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
   const outstanding = bill.amount.minus(paid);
   const amount = formatMoney(outstanding.lessThan(0) ? new Prisma.Decimal(0) : outstanding);
-  const label = BILL_TYPE_LABELS[bill.type];
+  const label = billLabel(bill);
   const unit = bill.lease.unit.unitNo;
   const name = bill.lease.tenant.firstName;
   const due = formatShortDate(bill.dueDate);

@@ -4,7 +4,7 @@ import { Organization, Prisma, User } from '@prisma/client';
 import { OrganizationMemberRole } from '../../core/auth/organization-roles';
 import { createCredentialUser } from '../../core/auth/provisioning';
 import { PrismaService } from '../../core/database/prisma.service';
-import { DEFAULT_CHARGE_ITEMS } from '../charge-items/charge-item.defaults';
+import { ensureDefaultChargeItems } from '../charge-items/charge-item.defaults';
 import { DEFAULT_PROPERTY_TYPE_NAMES } from '../property-types/property-type.defaults';
 import { seedOrgParkingCatalog } from '../rate-plans/parking-catalog.seed';
 import { CreateOrganizationDTO } from './dto/create-organization.dto';
@@ -42,9 +42,7 @@ export class InternalService {
         await tx.propertyType.createMany({
           data: DEFAULT_PROPERTY_TYPE_NAMES.map((name) => ({ organizationId: organization.id, name })),
         });
-        await tx.chargeItem.createMany({
-          data: DEFAULT_CHARGE_ITEMS.map((item) => ({ organizationId: organization.id, ...item })),
-        });
+        await ensureDefaultChargeItems(tx, organization.id);
         await seedOrgParkingCatalog(tx, organization.id);
 
         return { organization, admin };

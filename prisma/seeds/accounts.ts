@@ -1,6 +1,7 @@
 import { PARKING_ATTENDANT_ROLE } from '../../src/core/auth/organization-roles';
 import { createCredentialUser } from '../../src/core/auth/provisioning';
 import { prisma } from '../../src/core/database/prisma.client';
+import { ensureDefaultChargeItems } from '../../src/modules/charge-items/charge-item.defaults';
 
 /**
  * The accounts every environment starts with: a platform super admin, the
@@ -183,4 +184,9 @@ export async function seedBaseAccounts(): Promise<void> {
   for (const attendant of PARKING_ATTENDANTS) {
     await seedParkingAttendant(organization.id, attendant);
   }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.current_org_id', ${organization.id}, true)`;
+    await ensureDefaultChargeItems(tx, organization.id);
+  });
 }

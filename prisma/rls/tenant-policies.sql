@@ -287,3 +287,50 @@ DROP INDEX IF EXISTS "payment_submissions_one_pending_per_bill";
 CREATE UNIQUE INDEX "payment_submissions_one_pending_per_bill"
   ON "payment_submissions" ("bill_id")
   WHERE "status" = 'PENDING_REVIEW';
+
+ALTER TABLE "late_fee_rules" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "late_fee_rules" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "late_fee_rules";
+CREATE POLICY "tenant_isolation" ON "late_fee_rules"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "late_fee_rules" DROP CONSTRAINT IF EXISTS "late_fee_rules_enabled_is_complete";
+ALTER TABLE "late_fee_rules" ADD CONSTRAINT "late_fee_rules_enabled_is_complete" CHECK (
+  NOT "is_enabled" OR (
+    "charge_item_id" IS NOT NULL
+    AND (
+      ("basis" = 'FIXED' AND "fixed_amount" IS NOT NULL AND "fixed_amount" > 0)
+      OR
+      ("basis" = 'PERCENT' AND "percent_rate" IS NOT NULL AND "percent_rate" > 0 AND "percent_rate" <= 1)
+    )
+  )
+);
+
+ALTER TABLE "maintenance_requests" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "maintenance_requests" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "maintenance_requests";
+CREATE POLICY "tenant_isolation" ON "maintenance_requests"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+-- A request only moves forward, and each step stamps its time. A RESOLVED row
+-- therefore always shows when work started, and a resolve note cannot exist
+-- before the request is resolved. The service enforces the order with a
+-- status-guarded update; this stops any other write from skipping a step.
+ALTER TABLE "maintenance_requests" DROP CONSTRAINT IF EXISTS "maintenance_requests_status_is_consistent";
+ALTER TABLE "maintenance_requests" ADD CONSTRAINT "maintenance_requests_status_is_consistent" CHECK (
+  ("status" = 'OPEN' AND "started_at" IS NULL AND "resolved_at" IS NULL AND "resolve_note" IS NULL)
+  OR
+  ("status" = 'IN_PROGRESS' AND "started_at" IS NOT NULL AND "resolved_at" IS NULL AND "resolve_note" IS NULL)
+  OR
+  ("status" = 'RESOLVED' AND "started_at" IS NOT NULL AND "resolved_at" IS NOT NULL)
+);
+
+-- Residence Care attaches at most three photos to one request.
+ALTER TABLE "maintenance_requests" DROP CONSTRAINT IF EXISTS "maintenance_requests_at_most_three_photos";
+ALTER TABLE "maintenance_requests" ADD CONSTRAINT "maintenance_requests_at_most_three_photos" CHECK (
+  cardinality("photo_keys") <= 3
+);

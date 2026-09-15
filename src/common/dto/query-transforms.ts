@@ -27,3 +27,11 @@ export const toNumber = ({ value }: { value: unknown }): unknown => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : value;
 };
+
+/**
+ * Trims a string so whitespace-only text fails `@IsNotEmpty` instead of saving
+ * as a blank. Anything else passes through for the type validators to reject.
+ * Also used on body fields, multipart included, where the same problem exists.
+ */
+export const toTrimmed = ({ value }: { value: unknown }): unknown =>
+  typeof value === 'string' ? value.trim() : value;

@@ -18,6 +18,8 @@ describe('tenant RLS policies', () => {
     'parking_terminals',
     'parking_shifts',
     'parking_sessions',
+    'late_fee_rules',
+    'maintenance_requests',
   ])(
     'covers %s with FORCE ROW LEVEL SECURITY',
     (table) => {
@@ -35,5 +37,18 @@ describe('tenant RLS policies', () => {
   it('enforces one pending submission per bill at the database', () => {
     expect(sql).toContain('payment_submissions_one_pending_per_bill');
     expect(sql).toContain("WHERE \"status\" = 'PENDING_REVIEW'");
+  });
+
+  it('refuses an enabled late-fee rule that is missing a charge item or matching amount', () => {
+    expect(sql).toContain('late_fee_rules_enabled_is_complete');
+    expect(sql).toContain('NOT "is_enabled" OR');
+    expect(sql).toContain('"charge_item_id" IS NOT NULL');
+  });
+
+  it('refuses a maintenance request whose status skips a step or carries more than three photos', () => {
+    expect(sql).toContain('maintenance_requests_status_is_consistent');
+    expect(sql).toContain(`("status" = 'RESOLVED' AND "started_at" IS NOT NULL AND "resolved_at" IS NOT NULL)`);
+    expect(sql).toContain('maintenance_requests_at_most_three_photos');
+    expect(sql).toContain('cardinality("photo_keys") <= 3');
   });
 });

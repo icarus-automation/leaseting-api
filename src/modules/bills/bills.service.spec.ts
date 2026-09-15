@@ -76,6 +76,38 @@ describe('BillsService', () => {
       await expect(service.deleteBill('bill-1')).rejects.toBeInstanceOf(ConflictException);
       expect(client.bill.delete).not.toHaveBeenCalled();
     });
+
+    it('rejects deleting a posted late fee', async () => {
+      client.bill.findFirst.mockResolvedValue({
+        id: 'fee-1',
+        status: BillStatus.UNPAID,
+        amount,
+        payments: [],
+        sourceRentBillId: 'rent-1',
+        lateFeeBill: null,
+      });
+      client.payment.count.mockResolvedValue(0);
+
+      await expect(service.deleteBill('fee-1')).rejects.toThrow('This late fee bill cannot be deleted');
+      expect(client.bill.delete).not.toHaveBeenCalled();
+    });
+
+    it('rejects deleting rent that already has a late fee', async () => {
+      client.bill.findFirst.mockResolvedValue({
+        id: 'rent-1',
+        status: BillStatus.UNPAID,
+        amount,
+        payments: [],
+        sourceRentBillId: null,
+        lateFeeBill: { id: 'fee-1' },
+      });
+      client.payment.count.mockResolvedValue(0);
+
+      await expect(service.deleteBill('rent-1')).rejects.toThrow(
+        'This rent bill has a late fee and cannot be deleted',
+      );
+      expect(client.bill.delete).not.toHaveBeenCalled();
+    });
   });
 
   describe('createBill', () => {

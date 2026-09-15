@@ -9,3 +9,7 @@ export const BILL_TYPE_LABELS: Record<BillType, string> = {
   [BillType.ASSOCIATION_DUES]: 'Association Dues',
   [BillType.OTHER]: 'Other Charges',
 };
+
+export function billLabel(bill: { type: BillType; chargeName: string | null }): string {
+  return bill.chargeName ?? BILL_TYPE_LABELS[bill.type];
+}

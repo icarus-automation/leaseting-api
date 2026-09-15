@@ -19,7 +19,9 @@ import { CalendarModule } from './modules/calendar/calendar.module';
 import { ChargeItemsModule } from './modules/charge-items/charge-items.module';
 import { InternalModule } from './modules/internal/internal.module';
 import { KitModule } from './modules/kit/kit.module';
+import { LateFeesModule } from './modules/late-fees/late-fees.module';
 import { LeasesModule } from './modules/leases/leases.module';
+import { MaintenanceRequestsModule } from './modules/maintenance-requests/maintenance-requests.module';
 import { OnboardingsModule } from './modules/onboardings/onboardings.module';
 import { ParkingAttendantsModule } from './modules/parking-attendants/parking-attendants.module';
 import { ParkingCatalogModule } from './modules/parking-catalog/parking-catalog.module';
@@ -66,11 +68,13 @@ import { VehicleTypesModule } from './modules/vehicle-types/vehicle-types.module
     TenantsModule,
     LeasesModule,
     BillsModule,
+    LateFeesModule,
     CalendarModule,
     SoaModule,
     OnboardingsModule,
     PaymentDestinationsModule,
     PaymentSubmissionsModule,
+    MaintenanceRequestsModule,
     PortalModule,
     ReportsModule,
     KitModule,

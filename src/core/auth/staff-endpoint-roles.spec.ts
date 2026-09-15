@@ -96,11 +96,27 @@ describe('staff and dedicated app authorization matrix', () => {
       '../../modules/tenants/tenant-accounts.controller.ts',
       '../../modules/payment-submissions/payment-submissions.controller.ts',
       '../../modules/parking-overview/parking-overview.controller.ts',
+      '../../modules/maintenance-requests/maintenance-requests.controller.ts',
     ];
     for (const relative of samples) {
       const source = readFileSync(join(__dirname, relative), 'utf8');
       expect(source).toMatch(/@OrgRoles\(\['owner', 'admin', 'member'\]\)/);
       expect(source).not.toMatch(/AllowAudience/);
     }
+  });
+
+  it('keeps filing a maintenance request on Residence Care, off the staff controller', () => {
+    const staff = readFileSync(
+      join(__dirname, '../../modules/maintenance-requests/maintenance-requests.controller.ts'),
+      'utf8',
+    );
+    // Staff never file on a tenant's behalf. The tenant files; staff start and resolve.
+    expect(staff).not.toMatch(/@Post\(\)/);
+    expect(staff).toMatch(/@Post\(':id\/start'\)/);
+    expect(staff).toMatch(/@Post\(':id\/resolve'\)/);
+
+    const portal = readFileSync(join(__dirname, '../../modules/portal/portal.controller.ts'), 'utf8');
+    expect(portal).toMatch(/@Post\('maintenance-requests'\)/);
+    expect(portal).not.toMatch(/maintenance-requests\/:id\/(start|resolve)/);
   });
 });

@@ -27,6 +27,7 @@ import { CreateUtilityRunDTO, PreviewUtilityRunDTO } from './dto/utility-run.dto
 import { ManualReminderResult, PaymentRemindersService } from './payment-reminders.service';
 import { RentBillingService, RentRunResult } from './rent-billing.service';
 import { UtilityRunPreviewRow, UtilityRunResult, UtilityRunsService } from './utility-runs.service';
+import { LateFeePostingService, LateFeeRunResult } from '../late-fees/late-fee-posting.service';
 
 // Creation nests under the owning lease; single-bill operations are flat
 // (org scoping + RLS already bound the rows to the caller's tenant).
@@ -36,6 +37,7 @@ export class BillsController {
   constructor(
     private readonly billsService: BillsService,
     private readonly rentBilling: RentBillingService,
+    private readonly lateFeePosting: LateFeePostingService,
     private readonly paymentReminders: PaymentRemindersService,
     private readonly utilityRuns: UtilityRunsService,
     private readonly openRouter: OpenRouterService,
@@ -59,6 +61,11 @@ export class BillsController {
   @Post('bills/rent-run')
   async runRentBilling(): Promise<RentRunResult> {
     return this.rentBilling.runForOrganization(this.tenantPrisma.organizationId);
+  }
+
+  @Post('bills/late-fee-run')
+  async runLateFeeBilling(): Promise<LateFeeRunResult> {
+    return this.lateFeePosting.runForOrganization(this.tenantPrisma.organizationId);
   }
 
   /** Rows for the utility billing run: active leases + carried-over readings. */

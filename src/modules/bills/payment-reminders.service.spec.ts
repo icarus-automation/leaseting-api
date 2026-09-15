@@ -158,6 +158,16 @@ describe('PaymentRemindersService.runForAllOrganizations', () => {
     expect(sentBody(sendSms)).toContain('7,000.00');
   });
 
+  it('never selects posted late fees for the ladder', async () => {
+    const { service, prisma } = setup({ today: '2026-07-15', bills: [bill()] });
+    await service.runForAllOrganizations();
+    expect((prisma as unknown as { bill: { findMany: jest.Mock } }).bill.findMany).toHaveBeenCalledWith(
+      containing({
+        where: containing({ sourceRentBillId: null }),
+      }),
+    );
+  });
+
   it('skips tenants without a valid PH mobile number, silently', async () => {
     const { service, sendSms, smsLogCreate } = setup({
       today: '2026-07-15',
@@ -264,6 +274,16 @@ describe('PaymentRemindersService.sendManualReminder', () => {
     });
 
     await expect(service.sendManualReminder('org-1', 'bill-1')).rejects.toThrow(/already settled/i);
+    expect(sendSms).not.toHaveBeenCalled();
+  });
+
+  it('refuses to chase a late fee bill', async () => {
+    const { service, sendSms } = setup({
+      today: '2026-07-15',
+      bill: bill({ sourceRentBillId: 'rent-1' }),
+    });
+
+    await expect(service.sendManualReminder('org-1', 'bill-1')).rejects.toThrow(/Late fees are not chased/i);
     expect(sendSms).not.toHaveBeenCalled();
   });
 

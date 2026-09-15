@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { BillType, ChargeItem, Prisma } from '@prisma/client';
 
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
@@ -48,6 +48,9 @@ export class ChargeItemsService {
 
   async updateChargeItem(id: string, body: UpdateChargeItemDTO): Promise<ChargeItemResponse> {
     await this.assertChargeItemExists(id);
+    if (body.billType === BillType.RENT) {
+      await this.assertNotArmedLateFeePostAs(id);
+    }
 
     try {
       const chargeItem = await this.tenantPrisma.client.chargeItem.update({
@@ -83,6 +86,18 @@ export class ChargeItemsService {
       data: { isArchived },
     });
     return this.toChargeItemResponse(chargeItem);
+  }
+
+  private async assertNotArmedLateFeePostAs(id: string): Promise<void> {
+    const armed = await this.tenantPrisma.client.lateFeeRule.findFirst({
+      where: { chargeItemId: id, isEnabled: true },
+      select: { id: true },
+    });
+    if (armed) {
+      throw new BadRequestException(
+        'Late fees cannot post as a Rent charge item. Rent generation would skip the month.',
+      );
+    }
   }
 
   private async assertChargeItemExists(id: string): Promise<void> {

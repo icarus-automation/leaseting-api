@@ -11,6 +11,7 @@ export const PRIVATE_MEDIA_PREFIXES = [
   'payment-proofs/',
   'payment-receipts/',
   'payment-destination-qr/',
+  'maintenance-request-photos/',
 ] as const;
 
 export function isPrivateMediaKey(key: string): boolean {

@@ -7,7 +7,6 @@ import {
   computeUtilityBreakdown,
   toUtilityDetailJson,
 } from '../../src/modules/bills/utility-detail.util';
-import { DEFAULT_CHARGE_ITEMS } from '../../src/modules/charge-items/charge-item.defaults';
 import { seedOrgParkingCatalog } from '../../src/modules/rate-plans/parking-catalog.seed';
 import { DEFAULT_PROPERTY_TYPE_NAMES } from '../../src/modules/property-types/property-type.defaults';
 
@@ -112,18 +111,6 @@ export function singleRentCharge(
   monthlyRent: number,
 ): { name: string; billType: BillType; amount: number }[] {
   return [{ name: 'Monthly Rent', billType: BillType.RENT, amount: monthlyRent }];
-}
-
-/** Creates the org's starter charge catalogue once. Safe to call repeatedly. */
-export async function ensureChargeItems(
-  tx: Tx,
-  organizationId: string,
-  createdAt: Date,
-): Promise<void> {
-  await tx.chargeItem.createMany({
-    data: DEFAULT_CHARGE_ITEMS.map((item) => ({ organizationId, ...item, createdAt })),
-    skipDuplicates: true,
-  });
 }
 
 /** Creates the org's default property types once, and returns the one asked for. */
@@ -465,6 +452,7 @@ export async function seedReminderLadder(
   const reminderBill: ReminderBill = {
     id: bill.id,
     type: bill.type,
+    chargeName: null,
     amount: new Prisma.Decimal(bill.amount),
     dueDate: bill.dueDate,
     payments: paidSoFar > 0 ? [{ amount: new Prisma.Decimal(paidSoFar) }] : [],

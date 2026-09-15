@@ -47,6 +47,8 @@ model User {
   parkingEntries         ParkingSession[]  @relation("ParkingSessionEntryAttendant")
   parkingExits           ParkingSession[]  @relation("ParkingSessionExitAttendant")
   voidedParkingSessions  ParkingSession[]  @relation("ParkingSessionVoidedBy")
+  startedMaintenanceRequests  MaintenanceRequest[] @relation("MaintenanceRequestStartedBy")
+  resolvedMaintenanceRequests MaintenanceRequest[] @relation("MaintenanceRequestResolvedBy")
 
   @@map("users")
 }
@@ -134,6 +136,7 @@ model Organization {
   tenantDocuments  TenantDocument[]
   leases           Lease[]
   bills            Bill[]
+  lateFeeRule      LateFeeRule?
   payments         Payment[]
   soaStatements    SoaStatement[]
   smsLogs          SmsLog[]
@@ -146,6 +149,7 @@ model Organization {
   tenantAccounts       TenantAccount[]
   paymentDestinations  PaymentDestination[]
   paymentSubmissions   PaymentSubmission[]
+  maintenanceRequests  MaintenanceRequest[]
 
   @@map("organizations")
 }
@@ -197,6 +201,11 @@ enum BillType {
   INTERNET
   ASSOCIATION_DUES
   OTHER
+}
+
+enum LateFeeBasis {
+  FIXED
+  PERCENT
 }
 
 enum BillStatus {
@@ -267,6 +276,15 @@ enum PaymentSource {
   SUBMISSION
   ONBOARDING
   LEGACY
+}
+
+// Where a tenant's maintenance request sits. Only staff move it, and only
+// forward: OPEN → IN_PROGRESS → RESOLVED. A problem that comes back is a new
+// request, never a reopened one.
+enum MaintenanceRequestStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
 }
 
 enum SoaSmsStatus {
@@ -379,9 +397,34 @@ model ChargeItem {
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
+  lateFeeRules LateFeeRule[] @relation("LateFeeRuleChargeItem")
+
   @@unique([organizationId, name])
   @@index([organizationId])
   @@map("charge_items")
+}
+
+// One row per org, created the first time an admin saves Settings → Late fees.
+// A missing row means off. Values survive being switched off so the next save
+// restores the last grace and fee instead of the defaults.
+model LateFeeRule {
+  id          String       @id @default(uuid())
+  isEnabled   Boolean      @default(false) @map("is_enabled")
+  graceDays   Int          @default(5) @map("grace_days")
+  basis       LateFeeBasis @default(FIXED)
+  fixedAmount Decimal?     @map("fixed_amount") @db.Decimal(12, 2)
+  percentRate Decimal?     @map("percent_rate") @db.Decimal(5, 4)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @unique @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  chargeItemId   String?      @map("charge_item_id")
+  chargeItem     ChargeItem?  @relation("LateFeeRuleChargeItem", fields: [chargeItemId], references: [id], onDelete: Restrict)
+
+  @@index([chargeItemId])
+  @@map("late_fee_rules")
 }
 
 // Org-managed vehicle categories accepted at the property ("Car",
@@ -756,6 +799,7 @@ model Unit {
 
   leases      Lease[]
   onboardings TenantOnboarding[]
+  maintenanceRequests MaintenanceRequest[]
 
   @@unique([propertyId, unitNo])
   @@index([organizationId])
@@ -784,6 +828,7 @@ model Tenant {
   onboardings TenantOnboarding[]
   account     TenantAccount?
   submissions PaymentSubmission[]
+  maintenanceRequests MaintenanceRequest[]
 
   @@index([organizationId])
   @@map("tenants")
@@ -842,6 +887,7 @@ model Lease {
   soaStatements SoaStatement[]
   onboardings   TenantOnboarding[]
   submissions   PaymentSubmission[]
+  maintenanceRequests MaintenanceRequest[]
 
   @@index([organizationId])
   @@index([unitId])
@@ -868,6 +914,12 @@ model Bill {
   // Postgres treats NULLs as distinct, so the unique below only bites for
   // generated bills — idempotency without a partial index.
   billingPeriod DateTime?  @map("billing_period") @db.Date
+  chargeName    String?    @map("charge_name")
+  // One late-fee bill per rent bill. SetNull so deleting mistyped rent does
+  // not take a collected fee with it. Unique is the idempotency key.
+  sourceRentBillId String? @unique @map("source_rent_bill_id")
+  sourceRentBill   Bill?   @relation("BillLateFee", fields: [sourceRentBillId], references: [id], onDelete: SetNull)
+  lateFeeBill      Bill?   @relation("BillLateFee")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -883,6 +935,7 @@ model Bill {
 
   @@unique([leaseId, type, billingPeriod])
   @@index([organizationId])
+  @@index([organizationId, type, status, dueDate])
   @@index([leaseId, status])
   @@map("bills")
 }
@@ -1018,6 +1071,57 @@ model PaymentSubmission {
   @@index([billId, status])
   @@index([tenantId, createdAt])
   @@map("payment_submissions")
+}
+
+// A tenant's report that something in their residence needs fixing, filed from
+// Residence Care. Tenant, lease and unit are copied from the lease in force at
+// filing, never taken from the client, and kept on the row so the staff queue
+// filters without walking the lease.
+//
+// Staff start it, then resolve it. Nothing else writes to it and nothing moves
+// it back. The CHECK constraints that tie status to its timestamps and cap the
+// photos at three live in prisma/rls/tenant-policies.sql, because Prisma has
+// no CHECK concept.
+model MaintenanceRequest {
+  id             String                   @id @default(uuid())
+  title          String
+  notes          String
+  status         MaintenanceRequestStatus @default(OPEN)
+  // R2 object keys in upload order, under the private
+  // maintenance-request-photos/ prefix. Served only through authenticated
+  // endpoints, never the anonymous media proxy: they show the inside of
+  // someone's home.
+  photoKeys      String[]                 @default([]) @map("photo_keys")
+  resolveNote    String?                  @map("resolve_note")
+  startedAt      DateTime?                @map("started_at")
+  resolvedAt     DateTime?                @map("resolved_at")
+  idempotencyKey String?                  @map("idempotency_key")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId   String       @map("organization_id")
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  tenantId         String       @map("tenant_id")
+  tenant           Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  leaseId          String       @map("lease_id")
+  lease            Lease        @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  unitId           String       @map("unit_id")
+  unit             Unit         @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  // SetNull: the trail outlives a deleted user, matching the Payment pattern.
+  startedByUserId  String?      @map("started_by_user_id")
+  startedBy        User?        @relation("MaintenanceRequestStartedBy", fields: [startedByUserId], references: [id], onDelete: SetNull)
+  resolvedByUserId String?      @map("resolved_by_user_id")
+  resolvedBy       User?        @relation("MaintenanceRequestResolvedBy", fields: [resolvedByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([organizationId, status, createdAt])
+  @@index([tenantId, createdAt])
+  @@index([leaseId])
+  @@index([unitId])
+  @@index([startedByUserId])
+  @@index([resolvedByUserId])
+  @@map("maintenance_requests")
 }
 
 // On-demand Statement of Account: a frozen snapshot of selected unpaid bills
