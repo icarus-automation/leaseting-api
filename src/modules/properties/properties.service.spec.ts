@@ -5,6 +5,20 @@ import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { PropertiesService } from './properties.service';
 
+const PIXEL_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+function imageFile(): Express.Multer.File {
+  return {
+    buffer: PIXEL_PNG,
+    originalname: 'a.png',
+    mimetype: 'image/png',
+    size: PIXEL_PNG.length,
+  } as Express.Multer.File;
+}
+
 describe('PropertiesService', () => {
   const client = {
     property: {
@@ -78,10 +92,22 @@ describe('PropertiesService', () => {
       await expect(
         service.createProperty(
           { name: 'Dup', propertyTypeId: 'type-1', addressLine: 'A', city: 'B' },
-          { buffer: Buffer.from(''), originalname: 'a.png', mimetype: 'image/png' } as Express.Multer.File,
+          imageFile(),
         ),
       ).rejects.toBeInstanceOf(ConflictException);
       expect(storage.deleteObject).toHaveBeenCalledWith('properties/img.png');
+    });
+
+    it('emits a thumb media URL for the stored image key', async () => {
+      storage.uploadObject.mockResolvedValue('properties/photo.png');
+      client.property.create.mockResolvedValue({ ...baseProperty, imageKey: 'properties/photo.png' });
+
+      const result = await service.createProperty(
+        { name: 'Brickstone Boarding House', propertyTypeId: 'type-1', addressLine: 'A', city: 'B' },
+        imageFile(),
+      );
+
+      expect(result.imageUrl).toBe('http://localhost:8000/api/v1/media/properties/photo.png?v=thumb&r=1');
     });
 
     it('rejects unknown or archived property types before uploading anything', async () => {
@@ -95,6 +121,37 @@ describe('PropertiesService', () => {
       ).rejects.toBeInstanceOf(NotFoundException);
       expect(storage.uploadObject).not.toHaveBeenCalled();
       expect(client.property.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getProperty', () => {
+    it('emits a photo thumb and floor map/thumb URLs that go null together', async () => {
+      client.property.findFirst.mockResolvedValue({
+        ...baseProperty,
+        imageKey: 'properties/photo.png',
+        floors: [
+          { id: 'floor-1', level: 1, name: null, planImageKey: 'floor-plans/plan.png' },
+          { id: 'floor-2', level: 2, name: 'Top', planImageKey: null },
+        ],
+      });
+
+      const result = await service.getProperty('prop-1');
+
+      expect(result.imageUrl).toBe('http://localhost:8000/api/v1/media/properties/photo.png?v=thumb&r=1');
+      expect(result.floors[0]).toEqual({
+        id: 'floor-1',
+        level: 1,
+        name: null,
+        planImageUrl: 'http://localhost:8000/api/v1/media/floor-plans/plan.png?v=map&r=1',
+        planThumbUrl: 'http://localhost:8000/api/v1/media/floor-plans/plan.png?v=thumb&r=1',
+      });
+      expect(result.floors[1]).toEqual({
+        id: 'floor-2',
+        level: 2,
+        name: 'Top',
+        planImageUrl: null,
+        planThumbUrl: null,
+      });
     });
   });
 

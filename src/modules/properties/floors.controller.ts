@@ -13,7 +13,7 @@ import {
 import { OrgRoles } from '@thallesp/nestjs-better-auth';
 import { FileInterceptor } from '@nestjs/platform-express';
 
-import { buildImageUploadPipe } from '../../common/pipes/image-upload.pipe';
+import { buildImageUploadPipe, MAX_IMAGE_SIZE_BYTES } from '../../common/pipes/image-upload.pipe';
 import { CreateFloorDTO } from './dto/create-floor.dto';
 import { UpdateFloorDTO } from './dto/update-floor.dto';
 import { FloorDetail, FloorResponse, FloorsService } from './floors.service';
@@ -24,7 +24,7 @@ export class FloorsController {
   constructor(private readonly floorsService: FloorsService) {}
 
   @Post('properties/:propertyId/floors')
-  @UseInterceptors(FileInterceptor('planImage'))
+  @UseInterceptors(FileInterceptor('planImage', { limits: { fileSize: MAX_IMAGE_SIZE_BYTES } }))
   async createFloor(
     @Param('propertyId', ParseUUIDPipe) propertyId: string,
     @Body() body: CreateFloorDTO,
@@ -39,7 +39,7 @@ export class FloorsController {
   }
 
   @Patch('floors/:id')
-  @UseInterceptors(FileInterceptor('planImage'))
+  @UseInterceptors(FileInterceptor('planImage', { limits: { fileSize: MAX_IMAGE_SIZE_BYTES } }))
   async updateFloor(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateFloorDTO,

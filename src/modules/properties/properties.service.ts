@@ -1,6 +1,8 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, Property } from '@prisma/client';
 
+import { constrainSourceImage } from '../../core/media/constrain-source-image';
+import { publicMediaUrl } from '../../core/media/media-registry';
 import { PaginationQueryDTO } from '../../common/dto/pagination-query.dto';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -32,6 +34,7 @@ export interface PropertyFloorItem {
   level: number;
   name: string | null;
   planImageUrl: string | null;
+  planThumbUrl: string | null;
 }
 
 export interface PropertyDetail extends PropertyResponse {
@@ -51,7 +54,7 @@ export class PropertiesService {
 
   async createProperty(body: CreatePropertyDTO, image: Express.Multer.File | undefined): Promise<PropertyResponse> {
     await this.assertActivePropertyType(body.propertyTypeId);
-    const imageKey = image ? await this.storage.uploadObject(image, 'properties') : null;
+    const imageKey = image ? await this.storage.uploadObject(await constrainSourceImage(image), 'properties') : null;
 
     try {
       const property = await this.tenantPrisma.client.property.create({
@@ -122,7 +125,8 @@ export class PropertiesService {
         id: floor.id,
         level: floor.level,
         name: floor.name,
-        planImageUrl: this.storage.publicUrl(floor.planImageKey),
+        planImageUrl: publicMediaUrl(floor.planImageKey, 'map'),
+        planThumbUrl: publicMediaUrl(floor.planImageKey, 'thumb'),
       })),
     };
   }
@@ -139,7 +143,9 @@ export class PropertiesService {
       await this.assertActivePropertyType(body.propertyTypeId);
     }
 
-    const imageKey = image ? await this.storage.uploadObject(image, 'properties') : undefined;
+    const imageKey = image
+      ? await this.storage.uploadObject(await constrainSourceImage(image), 'properties')
+      : undefined;
     const removeExisting = !image && body.removeImage === true;
 
     try {
@@ -198,7 +204,7 @@ export class PropertiesService {
       type: { id: property.propertyType.id, name: property.propertyType.name },
       addressLine: property.addressLine,
       city: property.city,
-      imageUrl: this.storage.publicUrl(property.imageKey),
+      imageUrl: publicMediaUrl(property.imageKey, 'thumb'),
       createdAt: property.createdAt,
       updatedAt: property.updatedAt,
     };

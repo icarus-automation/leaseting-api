@@ -15,7 +15,7 @@ import { OrgRoles } from '@thallesp/nestjs-better-auth';
 import { FileInterceptor } from '@nestjs/platform-express';
 
 import { PaginationQueryDTO } from '../../common/dto/pagination-query.dto';
-import { buildImageUploadPipe } from '../../common/pipes/image-upload.pipe';
+import { buildImageUploadPipe, MAX_IMAGE_SIZE_BYTES } from '../../common/pipes/image-upload.pipe';
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
 import { CreatePropertyDTO } from './dto/create-property.dto';
 import { UpdatePropertyDTO } from './dto/update-property.dto';
@@ -27,7 +27,7 @@ export class PropertiesController {
   constructor(private readonly propertiesService: PropertiesService) {}
 
   @Post()
-  @UseInterceptors(FileInterceptor('image'))
+  @UseInterceptors(FileInterceptor('image', { limits: { fileSize: MAX_IMAGE_SIZE_BYTES } }))
   async createProperty(
     @Body() body: CreatePropertyDTO,
     @UploadedFile(buildImageUploadPipe()) image?: Express.Multer.File,
@@ -46,7 +46,7 @@ export class PropertiesController {
   }
 
   @Patch(':id')
-  @UseInterceptors(FileInterceptor('image'))
+  @UseInterceptors(FileInterceptor('image', { limits: { fileSize: MAX_IMAGE_SIZE_BYTES } }))
   async updateProperty(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdatePropertyDTO,

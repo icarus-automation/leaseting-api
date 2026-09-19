@@ -1,6 +1,8 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Floor, Prisma } from '@prisma/client';
 
+import { constrainSourceImage } from '../../core/media/constrain-source-image';
+import { publicMediaUrl } from '../../core/media/media-registry';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -15,6 +17,7 @@ export interface FloorResponse {
   level: number;
   name: string | null;
   planImageUrl: string | null;
+  planThumbUrl: string | null;
   propertyId: string;
   createdAt: Date;
   updatedAt: Date;
@@ -54,7 +57,9 @@ export class FloorsService {
     });
     if (!property) throw new NotFoundException('Property not found');
 
-    const planImageKey = planImage ? await this.storage.uploadObject(planImage, 'floor-plans') : null;
+    const planImageKey = planImage
+      ? await this.storage.uploadObject(await constrainSourceImage(planImage), 'floor-plans')
+      : null;
 
     try {
       const floor = await this.tenantPrisma.client.floor.create({
@@ -124,7 +129,9 @@ export class FloorsService {
     const existing = await this.tenantPrisma.client.floor.findFirst({ where: { id } });
     if (!existing) throw new NotFoundException('Floor not found');
 
-    const planImageKey = planImage ? await this.storage.uploadObject(planImage, 'floor-plans') : undefined;
+    const planImageKey = planImage
+      ? await this.storage.uploadObject(await constrainSourceImage(planImage), 'floor-plans')
+      : undefined;
     const removeExisting = !planImage && body.removePlanImage === true;
 
     try {
@@ -166,7 +173,8 @@ export class FloorsService {
       id: floor.id,
       level: floor.level,
       name: floor.name,
-      planImageUrl: this.storage.publicUrl(floor.planImageKey),
+      planImageUrl: publicMediaUrl(floor.planImageKey, 'map'),
+      planThumbUrl: publicMediaUrl(floor.planImageKey, 'thumb'),
       propertyId: floor.propertyId,
       createdAt: floor.createdAt,
       updatedAt: floor.updatedAt,

@@ -3,7 +3,7 @@ import { extname } from 'node:path';
 
 import { Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { Readable } from 'node:stream';
-import { GetObjectCommand, DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, HeadObjectCommand, DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
 import { env } from '../config/env.config';
 
@@ -33,6 +33,35 @@ export class R2StorageService {
       const code = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
       if (code === 404 || code === 403) return null;
       this.logger.error(`Failed to get object ${key} from R2`, error instanceof Error ? error.stack : `${error}`);
+      throw error;
+    }
+  }
+
+  async putObjectIfMissing(key: string, body: Buffer, contentType: string): Promise<void> {
+    if (await this.objectExists(key)) return;
+
+    try {
+      await this.s3.send(
+        new PutObjectCommand({
+          Bucket: env.R2_BUCKET,
+          Key: key,
+          Body: body,
+          ContentType: contentType,
+        }),
+      );
+    } catch (error) {
+      this.logger.error(`Failed to upload object ${key} to R2`, error instanceof Error ? error.stack : `${error}`);
+      throw new InternalServerErrorException('Image upload failed');
+    }
+  }
+
+  private async objectExists(key: string): Promise<boolean> {
+    try {
+      await this.s3.send(new HeadObjectCommand({ Bucket: env.R2_BUCKET, Key: key }));
+      return true;
+    } catch (error) {
+      const code = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+      if (code === 404 || code === 403) return false;
       throw error;
     }
   }

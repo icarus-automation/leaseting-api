@@ -60,7 +60,8 @@ describe('FloorsService', () => {
 
       const floor = await service.getFloor('floor-1');
 
-      expect(floor.planImageUrl).toBe('https://cdn.test/floor-plans/plan.png');
+      expect(floor.planImageUrl).toBe('http://localhost:8000/api/v1/media/floor-plans/plan.png?v=map&r=1');
+      expect(floor.planThumbUrl).toBe('http://localhost:8000/api/v1/media/floor-plans/plan.png?v=thumb&r=1');
       expect(floor.units[0]).toMatchObject({
         status: 'OCCUPIED',
         hasOverdueBills: false,
@@ -69,6 +70,15 @@ describe('FloorsService', () => {
       expect(floor.units[1]).toMatchObject({ status: 'OCCUPIED', hasOverdueBills: true });
       expect(floor.units[2]).toMatchObject({ status: 'VACANT', activeLease: null });
       expect(floor.summary).toEqual({ total: 3, settled: 1, overdue: 1, vacant: 1 });
+    });
+
+    it('emits null plan URLs together when the floor has no plan', async () => {
+      client.floor.findFirst.mockResolvedValue({ ...baseFloor, planImageKey: null, units: [] });
+
+      const floor = await service.getFloor('floor-1');
+
+      expect(floor.planImageUrl).toBeNull();
+      expect(floor.planThumbUrl).toBeNull();
     });
 
     it('throws NotFound for unknown floors', async () => {
