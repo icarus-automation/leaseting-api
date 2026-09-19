@@ -8,7 +8,6 @@ import { FilterLeasesDTO } from './dto/filter-leases.dto';
 import { UpdateLeaseDTO } from './dto/update-lease.dto';
 import { LeaseDetail, LeaseListItem, LeaseResponse, LeasesService } from './leases.service';
 
-// No DELETE: leases are financial history. Early exits go through terminate.
 @Controller('leases')
 @OrgRoles(['owner', 'admin', 'member'])
 export class LeasesController {

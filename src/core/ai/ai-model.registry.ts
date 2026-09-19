@@ -6,7 +6,6 @@ import type { LanguageModel } from 'ai';
 import { env } from '../config/env.config';
 import { AI_ROLES, AiRole } from './ai.types';
 
-/** `provider:modelId` — the model id may itself contain slashes and colons. */
 const SPEC_PATTERN = /^([a-z][a-z0-9-]*):(.+)$/;
 
 const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
@@ -19,27 +18,12 @@ const ROLE_ENV: Readonly<Record<AiRole, string>> = {
   filter: env.KIT_MODEL_FILTER,
 };
 
-/** A model ready to call, plus the two labels every usage row is keyed by. */
 export interface ResolvedModel {
   model: LanguageModel;
   provider: string;
   modelId: string;
 }
 
-/**
- * Turns a role into a model.
- *
- * The point of this indirection is that nothing downstream names a vendor. Kit
- * used to reach DeepSeek through a service called DeepSeekService, which made
- * the provider a compile-time fact and the choice permanent in practice — you
- * cannot evaluate a model you would have to refactor four services to try.
- * Here it is a string in the environment.
- *
- * Both providers speak the same wire format, so `openrouter` is one
- * OpenAI-compatible client rather than a client per vendor: it fronts
- * Anthropic, OpenAI, Google and the open-weight models on a key this codebase
- * already holds for receipt scanning.
- */
 @Injectable()
 export class AiModelRegistry implements OnModuleInit {
   private readonly logger = new Logger(AiModelRegistry.name);
@@ -53,17 +37,10 @@ export class AiModelRegistry implements OnModuleInit {
         name: 'openrouter',
         baseURL: OPENROUTER_BASE_URL,
         apiKey: env.OPENROUTER_API_KEY,
-        // OpenRouter attributes traffic by these; without them the dashboard
-        // shows one anonymous lump and per-feature spend is unreadable.
         headers: { 'HTTP-Referer': env.APP_URL, 'X-Title': 'Leaseting' },
       })
     : null;
 
-  /**
-   * Fails fast on a misconfigured role rather than at the first user request.
-   * A typo in KIT_MODEL_DOCUMENT is a deploy-time mistake, and finding it at
-   * boot costs nothing next to finding it in a document that never built.
-   */
   onModuleInit(): void {
     this.installWarningLogger();
 
@@ -87,13 +64,11 @@ export class AiModelRegistry implements OnModuleInit {
     }
   }
 
-  /** Whether the provider this role points at actually has a key. */
   isConfigured(role: AiRole): boolean {
     const { provider } = parse(ROLE_ENV[role]);
     return Boolean(provider === 'deepseek' ? this.deepseek : this.openrouter);
   }
 
-  /** The model for a role. Throws when its provider is unconfigured. */
   resolve(role: AiRole): ResolvedModel {
     const { provider, modelId } = parse(ROLE_ENV[role]);
 
@@ -105,18 +80,6 @@ export class AiModelRegistry implements OnModuleInit {
     return { model: this.openrouter(modelId), provider, modelId };
   }
 
-  /**
-   * Routes the SDK's warnings through the app logger, once each.
-   *
-   * By default they go to process.emitWarning on *every* call, and DeepSeek
-   * raises one every time because it has no native structured-output mode —
-   * which would bury the log in a notice we already know about and accept.
-   *
-   * Deduped rather than silenced: the compatibility notice is expected and
-   * says so once, but a deprecation or an unsupported setting appearing later
-   * is exactly the signal that a model swap has quietly changed behaviour, and
-   * turning warnings off wholesale would take that away too.
-   */
   private installWarningLogger(): void {
     const seen = new Set<string>();
 
@@ -141,7 +104,6 @@ export class AiModelRegistry implements OnModuleInit {
   }
 }
 
-/** The warning shapes the SDK emits, all fields optional by provider. */
 interface SdkWarning {
   type: string;
   feature?: string;
@@ -153,7 +115,6 @@ interface SdkWarning {
 
 function parse(spec: string): { provider: string; modelId: string } {
   const match = SPEC_PATTERN.exec(spec);
-  // Unreachable past onModuleInit; kept total so resolve() never returns undefined.
   if (!match) return { provider: 'deepseek', modelId: spec };
   return { provider: match[1], modelId: match[2] };
 }

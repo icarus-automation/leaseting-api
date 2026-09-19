@@ -27,8 +27,6 @@ export class OnboardingsController {
     return this.onboardingsService.getOnboarding(id);
   }
 
-  // Step payloads are validated per-step inside the service — the endpoint is
-  // shared across all six steps, so the global pipe only sees { data }.
   @Patch(':id/steps/:stepKey')
   async updateOnboardingStep(
     @Param('id', ParseUUIDPipe) id: string,

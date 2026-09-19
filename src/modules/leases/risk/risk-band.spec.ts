@@ -12,7 +12,6 @@ function day(iso: string): Date {
   return new Date(`${iso}T00:00:00.000Z`);
 }
 
-/** Rent due on the 5th of each month, settled `lateBy` days after. */
 function rent(months: string[], lateBy: number[]): RentEvent[] {
   return months.map((month, index) => {
     const dueDate = day(`${month}-05`);
@@ -24,8 +23,6 @@ function rent(months: string[], lateBy: number[]): RentEvent[] {
 
 describe('readPaymentSignals', () => {
   it('reads the drift the feature exists to catch', () => {
-    // The 5th, then the 12th, then the 22nd — the pattern that is invisible to
-    // an arrears report because every one of these bills was paid.
     const signals = readPaymentSignals(
       rent(['2026-05', '2026-06', '2026-07'], [0, 7, 17]),
       today,
@@ -42,8 +39,6 @@ describe('readPaymentSignals', () => {
   });
 
   it('counts an unpaid bill as late by however long it has been open', () => {
-    // Otherwise a tenant who simply stopped paying drops out of the series and
-    // registers as improving.
     const signals = readPaymentSignals(
       [{ dueDate: day('2026-07-05'), settledOn: null }],
       today,
@@ -52,9 +47,6 @@ describe('readPaymentSignals', () => {
   });
 
   it('leaves out a bill that is not due yet', () => {
-    // Rent is raised about a week ahead of its due date, so one of these is
-    // almost always on the ledger. Scoring it as "12 days early" would flatten
-    // the trend of a tenant who is genuinely slipping.
     const signals = readPaymentSignals(
       [
         ...rent(['2026-05', '2026-06', '2026-07'], [0, 7, 17]),
@@ -150,7 +142,6 @@ describe('bandPayment', () => {
   });
 
   it('does not call small, flat lateness a drift', () => {
-    // Consistently two days late is a habit, not a slide.
     expect(band(rent(['2026-05', '2026-06', '2026-07'], [2, 2, 2])).band).toBe('STABLE');
   });
 
@@ -190,7 +181,6 @@ describe('bandPayment', () => {
       ).abandonmentWatch,
     ).toBe(true);
 
-    // Same empty-looking unit, nothing owed: they went on holiday.
     expect(
       bandPayment(
         { signals, maxDaysOverdue: 0, outstandingBalance: 0, monthlyRent: 10_000 },
@@ -210,8 +200,6 @@ describe('bandRetention', () => {
   };
 
   it('says nothing at all outside the renewal window', () => {
-    // A "likely to leave" badge eight months out is a label a manager acts on
-    // far too early, from signals that do not exist yet.
     expect(bandRetention({ ...base, daysToLeaseEnd: 200 })).toBeNull();
     expect(bandRetention({ ...base, daysToLeaseEnd: -5 })).toBeNull();
   });

@@ -19,9 +19,6 @@ describe('date.util', () => {
     });
 
     it("is Manila's calendar date, not UTC's, in the small hours PH time", () => {
-      // 2026-07-16 17:30 UTC = 2026-07-17 01:30 Manila. Read off the UTC clock
-      // this returns the 16th, which is what made a report run "today" from a
-      // Manila browser look like a report dated in the future.
       jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-07-16T17:30:00Z'));
       expect(dateOnlyToday().toISOString().slice(0, 10)).toBe('2026-07-17');
     });
@@ -39,8 +36,6 @@ describe('date.util', () => {
     });
 
     it('keeps the whole Manila day, including the graveyard shift', () => {
-      // 00:30 Manila on the 7th. A day boundary read off UTC would put this
-      // shift on the 6th and drop its cash out of "today".
       const start = manilaDayStart(new Date('2026-09-06T16:30:00Z'));
       expect(start.toISOString()).toBe('2026-09-06T16:00:00.000Z');
     });
@@ -60,6 +55,10 @@ describe('date.util', () => {
 
     it('goes negative when the second date is earlier', () => {
       expect(daysBetweenUtc(new Date('2026-07-17'), new Date('2026-07-01'))).toBe(-16);
+    });
+
+    it('uses the UTC calendar date, not a rounded millisecond span', () => {
+      expect(daysBetweenUtc(new Date('2026-07-01T18:00:00Z'), new Date('2026-07-02T06:00:00Z'))).toBe(1);
     });
   });
   describe('manilaDayRange', () => {

@@ -3,8 +3,6 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/database/prisma.service';
 import { RentBillingService } from './rent-billing.service';
 
-// withTenantContext is a Prisma client extension; for unit tests we just hand
-// back the same mock client so the service's queries are observable.
 jest.mock('../../core/database/tenant-context', () => ({
   withTenantContext: (prisma: unknown) => prisma,
 }));
@@ -17,7 +15,6 @@ interface LeaseRow {
   endDate: Date;
 }
 
-/** Typed view over the untyped jest mock call args. */
 const firstCallRows = (mock: jest.Mock): Prisma.BillCreateManyInput[] =>
   (mock.mock.calls as [[{ data: Prisma.BillCreateManyInput[] }]])[0][0].data;
 
@@ -38,7 +35,6 @@ describe('RentBillingService.runForOrganization', () => {
   }) => {
     jest
       .spyOn(Date, 'now')
-      // dateOnlyToday() reads the Manila clock, so anchor mid-day UTC to keep the +8h shift on the same day.
       .mockReturnValue(Date.parse(`${options.today}T04:00:00Z`));
 
     const createMany = jest.fn().mockImplementation(({ data }: { data: unknown[] }) => ({
@@ -60,7 +56,6 @@ describe('RentBillingService.runForOrganization', () => {
   it('creates the bill once inside the 7-day lead window', async () => {
     const { service, createMany } = setup({
       today: '2026-07-08',
-      // Starts this month, so the previous-month catch-up candidate is out of term.
       leases: [lease({ startDate: new Date('2026-07-01') })],
     });
     const result = await service.runForOrganization('org-1');
@@ -92,7 +87,6 @@ describe('RentBillingService.runForOrganization', () => {
     await service.runForOrganization('org-1');
 
     const rows = firstCallRows(createMany);
-    // July 3 already passed (catch-up) and Aug 3 is within 7 days.
     expect(rows.map((row) => (row.dueDate as Date).toISOString().slice(0, 10))).toEqual([
       '2026-07-03',
       '2026-08-03',
@@ -104,7 +98,6 @@ describe('RentBillingService.runForOrganization', () => {
     await service.runForOrganization('org-1');
 
     const rows = firstCallRows(createMany);
-    // June 20 was missed → caught up. May and earlier are never backfilled.
     expect(rows.map((row) => (row.dueDate as Date).toISOString().slice(0, 10))).toEqual(['2026-06-20']);
   });
 
@@ -125,7 +118,6 @@ describe('RentBillingService.runForOrganization', () => {
       today: '2026-07-08',
       leases: [
         lease({ id: 'starts-later', startDate: new Date('2026-07-20') }),
-        // Ends before its month's due day — July 15 falls outside the term.
         lease({ id: 'ends-first', startDate: new Date('2026-07-01'), endDate: new Date('2026-07-10') }),
       ],
     });

@@ -2,7 +2,7 @@ import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { BillStatus, BillType, Prisma } from '@prisma/client';
 
-import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../common/constants/confirmed-payment.const';
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { PrismaService } from '../../core/database/prisma.service';
 import { withTenantContext } from '../../core/database/tenant-context';
@@ -78,7 +78,6 @@ export class LateFeePostingService implements OnApplicationBootstrap {
     if (!rule?.isEnabled || !rule.chargeItem) return { posted: 0, skipped: 0 };
 
     const today = dateOnlyToday();
-    // Grace 0 means the day after due, never the due date itself.
     const cutoff = addDaysUtc(today, -Math.max(rule.graceDays, 1));
     const candidates = await db.bill.findMany({
       where: {

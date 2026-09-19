@@ -2,20 +2,6 @@ import { z } from 'zod';
 
 import { catalogPrompt } from './dataset-catalog';
 
-/**
- * What the router is allowed to come back with.
- *
- * `topic` is declared first on purpose: the model fills the object in order,
- * so deciding whether it will answer at all before deciding what to look up
- * costs nothing and stops it reasoning backwards from a dataset it already
- * picked.
- *
- * Both `.catch()`es bias the same way — toward answering. A router that
- * returns something unrecognisable has failed to make a decision, and locking
- * the user out of their own assistant on the strength of a garbled field is
- * worse than letting one odd question through to a prompt that will refuse it
- * anyway.
- */
 export const dataPlanSchema = z.object({
   topic: z.enum(['in_scope', 'off_topic']).catch('in_scope'),
   shape: z.enum(['list', 'letter']).nullish().catch(null),
@@ -25,13 +11,8 @@ export const dataPlanSchema = z.object({
 
 export type DataPlan = z.infer<typeof dataPlanSchema>;
 
-/**
- * What a requested file is, which is what decides the format it lands in.
- * Null when the turn asked for no file at all — most of them.
- */
 export type DocumentShape = NonNullable<DataPlan['shape']>;
 
-/** One line for the usage row, so a bad answer can be traced to its routing. */
 export function describePlan(plan: DataPlan): string {
   if (plan.topic === 'off_topic') return 'off_topic';
   const shape = plan.shape ? `, ${plan.shape}` : '';
@@ -39,27 +20,6 @@ export function describePlan(plan: DataPlan): string {
   return `in_scope${shape}, ${plan.dataset} ${JSON.stringify(plan.params ?? {})}`;
 }
 
-/**
- * The router's three jobs: decide whether Kit should answer at all, whether
- * answering needs the user's own records, and — when a file was asked for —
- * which of the two shapes it is.
- *
- * That last one is what makes the file format predictable. It used to be
- * decided by the model that wrote the document, from a prompt describing when
- * each medium suits, which meant two runs of the same request could hand back
- * a spreadsheet and a PDF. Here it is one classification at temperature 0,
- * turned into a format by a rule in code (see resolveFormat).
- *
- * It is deliberately a separate call from the one that writes the answer. The
- * alternative — one model call that both chooses data and reports it — puts a
- * language model in the path of a peso figure, and the figures are the part
- * that has to be right.
- *
- * Scope lives here rather than in the answering prompt because this is the
- * cheaper place to refuse: a call that stops at the router costs a couple of
- * hundred tokens, where one that reaches /document costs a completion, a
- * render and a file the user then has to be told to ignore.
- */
 export function planPrompt(today: string): string {
   return [
     'You route requests inside Leaseting, a property management app used in the Philippines.',

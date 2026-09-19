@@ -16,7 +16,6 @@ export class CreateTenantDTO {
   @MaxLength(254)
   email?: string;
 
-  // Local or international formats, digits with optional +, spaces, or dashes.
   @IsString()
   @Matches(/^\+?[0-9][0-9 -]{6,19}$/, {
     message: 'contactNo must be a valid phone number (digits, optional +, spaces or dashes)',

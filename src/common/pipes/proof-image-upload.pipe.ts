@@ -3,7 +3,6 @@ import { FileTypeValidator, MaxFileSizeValidator, ParseFilePipe } from '@nestjs/
 export const MAX_PROOF_IMAGE_SIZE_BYTES = 10 * 1024 * 1024;
 export const ALLOWED_PROOF_IMAGE_MIME_TYPES = /^image\/(png|jpe?g|webp)$/;
 
-/** Required payment-proof image. PDF and SVG are rejected. */
 export function buildProofImageUploadPipe(): ParseFilePipe {
   return new ParseFilePipe({
     fileIsRequired: true,
@@ -14,7 +13,6 @@ export function buildProofImageUploadPipe(): ParseFilePipe {
   });
 }
 
-/** Optional staff collection receipt. Same formats and size as tenant proof. */
 export function buildOptionalProofImageUploadPipe(): ParseFilePipe {
   return new ParseFilePipe({
     fileIsRequired: false,

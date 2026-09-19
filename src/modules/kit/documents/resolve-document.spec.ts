@@ -37,16 +37,11 @@ describe('resolveFormat', () => {
   });
 
   it('falls back to a page when the router did not classify it', () => {
-    // A request nobody could call a list is one meant to be read, and a page
-    // is the medium that degrades gracefully: prose in a spreadsheet is a mess,
-    // a small grid on a page is fine.
     expect(resolveFormat(null, null, 4)).toBe('PDF');
     expect(resolveFormat(null, undefined, 0)).toBe('PDF');
   });
 
   it('is the same answer every time for the same request', () => {
-    // The whole point. This used to be the model's choice, so two identical
-    // asks could come back as a spreadsheet and a PDF.
     const answers = Array.from({ length: 5 }, () => resolveFormat(null, 'list', 40));
     expect(new Set(answers).size).toBe(1);
   });

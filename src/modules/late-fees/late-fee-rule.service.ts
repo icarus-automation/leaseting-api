@@ -47,9 +47,6 @@ type RuleRow = Prisma.LateFeeRuleGetPayload<{ include: { chargeItem: true } }>;
 export class LateFeeRuleService {
   constructor(private readonly tenantPrisma: TenantPrismaService) {}
 
-  // A missing row is a complete answer (off, with defaults). Materialising
-  // one on GET would race two first loads and surprise a reader who only
-  // opened the page.
   async getLateFeeRule(): Promise<LateFeeRuleResponse> {
     const row = await this.tenantPrisma.client.lateFeeRule.findUnique({
       where: { organizationId: this.tenantPrisma.organizationId },

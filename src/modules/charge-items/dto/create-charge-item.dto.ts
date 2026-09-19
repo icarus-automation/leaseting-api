@@ -12,7 +12,6 @@ export class CreateChargeItemDTO {
   @IsEnum(BillType)
   billType?: BillType;
 
-  /** Pre-fills the amount when the item is picked in the wizard. */
   @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })

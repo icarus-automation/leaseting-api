@@ -60,8 +60,6 @@ describe('staff and dedicated app authorization matrix', () => {
       join(__dirname, '../../modules/parking-overview/parking-overview.controller.ts'),
       'utf8',
     );
-    // The web client monitors, voids and confirms. Opening a stay or collecting
-    // an exit happens at the gate, on the handheld, and nowhere else.
     expect(source).not.toMatch(/@Post\('sessions'\)/);
     expect(source).not.toMatch(/exit|fee-preview|declare/);
   });
@@ -91,7 +89,7 @@ describe('staff and dedicated app authorization matrix', () => {
       '../../modules/tenants/tenants.controller.ts',
       '../../modules/leases/leases.controller.ts',
       '../../modules/reports/reports.controller.ts',
-      '../../modules/kit/kit.controller.ts',
+      '../../modules/kit/events/kit-events.controller.ts',
       '../../modules/payment-destinations/payment-destinations.controller.ts',
       '../../modules/tenants/tenant-accounts.controller.ts',
       '../../modules/payment-submissions/payment-submissions.controller.ts',
@@ -110,7 +108,6 @@ describe('staff and dedicated app authorization matrix', () => {
       join(__dirname, '../../modules/maintenance-requests/maintenance-requests.controller.ts'),
       'utf8',
     );
-    // Staff never file on a tenant's behalf. The tenant files; staff start and resolve.
     expect(staff).not.toMatch(/@Post\(\)/);
     expect(staff).toMatch(/@Post\(':id\/start'\)/);
     expect(staff).toMatch(/@Post\(':id\/resolve'\)/);

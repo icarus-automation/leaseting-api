@@ -19,32 +19,10 @@ import { toDateOnly } from './report-format.util';
 
 const ZERO = new Prisma.Decimal(0);
 
-/**
- * The historical read of the gate: what was collected, what each till came to,
- * and what was struck off.
- *
- * Deliberately the other half of Parking Overview rather than a second copy of
- * it. The Overview answers "what is happening now" and carries the two actions
- * an admin can take. These three answer "what happened over a period", are
- * read-only, export, and print. Nothing here can void a stay or confirm a
- * till, and there is no endpoint for it to call if someone tried.
- *
- * Everything is dated by the moment it actually happened: an exit by when the
- * money was taken, a till by when the guard declared it, a void by when it was
- * struck. Windows are whole Manila days, because that is the clock the gate and
- * its reader are both on.
- */
 @Injectable()
 export class ParkingReportsService {
   constructor(private readonly tenantPrisma: TenantPrismaService) {}
 
-  /**
-   * Cash collected at the barrier, sliced six ways from one set of exits.
-   *
-   * Only PAID rows count. An open stay has no fee yet and a void never had
-   * one, so neither is revenue and neither appears. The takings on this page
-   * are money that is sitting in a till somewhere.
-   */
   async getRevenue(query: ParkingReportQueryDTO): Promise<ParkingRevenueReport> {
     const window = resolveWindow(query);
     const { start, end } = manilaDayRange(window.from, window.to);
@@ -75,14 +53,6 @@ export class ParkingReportsService {
     return buildParkingRevenueReport(sessions.map(toPaidExit), window);
   }
 
-  /**
-   * Expected against declared, per till.
-   *
-   * Only shifts that have been declared appear. An open shift has no figure a
-   * guard has stood behind, and pricing one live would put a number on this
-   * page that changes every time it is refreshed. That running total is the
-   * Overview's job, and a report that moves under the reader is not a report.
-   */
   async getShiftCashVariance(query: ParkingReportQueryDTO): Promise<ShiftCashVarianceReport> {
     const window = resolveWindow(query);
     const { start, end } = manilaDayRange(window.from, window.to);
@@ -107,9 +77,6 @@ export class ParkingReportsService {
         terminal: {
           select: { id: true, name: true, propertyId: true, property: { select: { name: true } } },
         },
-        // The exits that built `expectedCash`. Counted rather than summed: the
-        // amount is already snapshotted on the shift, and re-summing it here
-        // would invite the two figures to disagree.
         _count: { select: { exits: { where: { status: ParkingSessionStatus.PAID } } } },
       },
       orderBy: { declaredAt: 'desc' },
@@ -118,13 +85,6 @@ export class ParkingReportsService {
     return buildShiftCashVarianceReport(shifts.map(toDeclaredShift), window);
   }
 
-  /**
-   * Stays struck off the floor, with the reason and the person who decided it.
-   *
-   * A void is only ever an open stay, so there is no fee to report and none is
-   * invented. What this page is for is the pattern: the same gate, the same
-   * actor, or the same reason turning up repeatedly is the signal.
-   */
   async getVoids(query: ParkingReportQueryDTO): Promise<ParkingVoidReport> {
     const window = resolveWindow(query);
     const { start, end } = manilaDayRange(window.from, window.to);
@@ -156,11 +116,6 @@ export class ParkingReportsService {
   }
 }
 
-/**
- * Property and terminal both narrow through the terminal relation, because a
- * terminal is what binds a stay or a till to a property. The same rule the
- * Overview uses, so the two surfaces agree about what "Brickstone" contains.
- */
 function terminalScope(query: ParkingReportQueryDTO): {
   terminalId?: string;
   terminal?: { propertyId: string };
@@ -171,12 +126,6 @@ function terminalScope(query: ParkingReportQueryDTO): {
   };
 }
 
-/**
- * Defaults to the current month to date, matching the other period reports.
- *
- * A backwards range is refused rather than silently swapped: a report headed
- * with a window nobody asked for is one whose figures cannot be checked.
- */
 function resolveWindow(query: ParkingReportQueryDTO): { from: string; to: string } {
   const today = dateOnlyToday();
   const from =
@@ -208,8 +157,6 @@ function toPaidExit(
 ): PaidExit {
   return {
     id: session.id,
-    // A PAID row always carries these three; the columns are nullable only
-    // because they are empty while a stay is still open.
     exitAt: session.exitAt ?? new Date(0),
     billedMinutes: session.billedMinutes ?? 0,
     feeAmount: session.feeAmount ?? ZERO,
@@ -246,8 +193,6 @@ function toDeclaredShift(
     id: shift.id,
     status: shift.status,
     openedAt: shift.openedAt,
-    // Both are written in the same transaction as the DECLARED status, and the
-    // query only asks for declared shifts, so neither can be absent here.
     declaredAt: shift.declaredAt ?? shift.openedAt,
     confirmedAt: shift.confirmedAt,
     confirmedByName: shift.confirmedBy?.name ?? null,
@@ -264,12 +209,6 @@ function toDeclaredShift(
   };
 }
 
-/**
- * Returns zero or one row, so a void with no `voidedAt` drops out instead of
- * being dated to the epoch. The column is nullable for stays that were never
- * voided, and the query already excludes those; this is the belt to that
- * braces, and a void with no timestamp does not belong on a dated report.
- */
 function toVoidedSession(
   session: {
     id: string;

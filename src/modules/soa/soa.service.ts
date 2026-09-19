@@ -2,10 +2,10 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { BillStatus, BillType, Prisma, SmsLogStatus, SoaSmsStatus, SoaStatement } from '@prisma/client';
 import { Readable } from 'node:stream';
 
-import { BILL_TYPE_LABELS } from '../../common/constants/bill-type-labels.const';
-import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../common/constants/confirmed-payment.const';
+import { BILL_TYPE_LABELS } from '../bills/bill-type-labels.const';
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
-import { toRentCharges } from '../../common/utils/lease-rent-charges.util';
+import { toRentCharges } from '../leases/lease-rent-charges.util';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -24,7 +24,6 @@ interface StoredUtilityDetail {
   previousReading: string;
   presentReading: string;
   multiplier: string;
-  /** Absent on bills stored before admin fees existed — treat as 0. */
   adminFeeRate?: string;
   vatRate: string;
   whtRate: string;
@@ -38,7 +37,6 @@ export interface SoaResponse {
   smsStatus: SoaSmsStatus;
   leaseId: string;
   createdAt: Date;
-  /** Frozen statement lines, including any rent breakdown captured at generation. */
   lines: SoaLine[];
   lease: {
     id: string;
@@ -60,11 +58,17 @@ const soaLeaseSelect = {
 type SoaWithLease = Prisma.SoaStatementGetPayload<{ include: typeof soaLeaseSelect }>;
 
 function toSoaResponse(statement: SoaWithLease): SoaResponse {
-  // Rest-omit internal storage and tenant keys; expose the frozen line snapshot
-  // so both newly generated and historical statements can be rendered on screen.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { fileKey: _fileKey, organizationId: _org, lines, ...rest } = statement;
-  return { ...rest, lines: lines as unknown as SoaLine[] };
+  return {
+    id: statement.id,
+    soaNo: statement.soaNo,
+    statementDate: statement.statementDate,
+    totalDue: statement.totalDue,
+    smsStatus: statement.smsStatus,
+    leaseId: statement.leaseId,
+    createdAt: statement.createdAt,
+    lines: statement.lines as unknown as SoaLine[],
+    lease: statement.lease,
+  };
 }
 
 @Injectable()
@@ -101,7 +105,6 @@ export class SoaService {
 
     const rentCharges = toRentCharges(lease.rentCharges);
 
-    // Balances (not raw amounts): partially paid bills bill only what's left.
     const lines: SoaLine[] = bills.map((bill) => {
       const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
       const balance = bill.amount.minus(paid);
@@ -133,9 +136,6 @@ export class SoaService {
           netDue: balance.toFixed(2),
         };
       }
-      // The nested amounts describe the full monthly charge, while netDue is
-      // the remaining balance after payments. Keeping and explicitly labelling
-      // both is more useful than hiding the lease snapshot on partial payment.
       const breakdown =
         bill.type === BillType.RENT && rentCharges && rentCharges.length > 1
           ? rentCharges.map((charge) => ({
@@ -207,8 +207,6 @@ export class SoaService {
       throw error;
     }
 
-    // SMS is best-effort: the statement exists either way, the dialog shows
-    // the delivery result and offers a resend.
     if (body.sendSms) {
       const smsStatus = await this.sendSummarySms(statement, lease.tenant.contactNo, {
         unitNo: lease.unit.unitNo,
@@ -241,7 +239,6 @@ export class SoaService {
     return toPaginated(statements.map(toSoaResponse), total, query);
   }
 
-  /** Authenticated download — SOAs are financial documents, so no public proxy. */
   async openSoaFile(id: string): Promise<{ stream: Readable; fileName: string; contentType: string }> {
     const statement = await this.tenantPrisma.client.soaStatement.findFirst({ where: { id } });
     if (!statement) throw new NotFoundException('Statement not found');
@@ -279,10 +276,6 @@ export class SoaService {
     return toSoaResponse({ ...statement, smsStatus });
   }
 
-  /**
-   * Summary only, never the full breakdown (client's requirement): kept
-   * within one 160-char SMS credit where the org name allows.
-   */
   private async sendSummarySms(
     statement: SoaStatement,
     contactNo: string,
@@ -312,7 +305,6 @@ export class SoaService {
     return smsStatus;
   }
 
-  /** Per-org, per-year sequence — the upsert's row lock serializes callers. */
   private async nextSoaNo(year: number): Promise<string> {
     const counter = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, (tx) =>
       tx.soaCounter.upsert({

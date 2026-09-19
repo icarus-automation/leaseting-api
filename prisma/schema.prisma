@@ -1,8 +1,3 @@
-// Notes for AI / Contributors:
-// For fucks sake dipshit,
-// Follow existing formatting, (alignment, spacing, ordering)
-//
-// User/Session/Account/Verification/Organization/Member/Invitation below are
 // Better Auth's own tables (core + organization plugin). Field names/shapes
 // are dictated by Better Auth - do not rename Prisma fields without also
 // updating auth.ts. Table names (@@map) and snake_case column maps are ours
@@ -189,11 +184,6 @@ model Invitation {
   @@map("invitations")
 }
 
-// Core domain (tenant-owned tables). Every model below carries organization_id
-// and is protected by a Postgres RLS tenant_isolation policy - query them only
-// through TenantPrismaService. Unit occupancy/payment state is never stored:
-// it is derived from active leases and overdue bills at read time.
-
 enum BillType {
   RENT
   ELECTRICITY
@@ -221,36 +211,23 @@ enum PaymentMethod {
   OTHER
 }
 
-// Unit a parking rate plan charges in. Combined with `increment` so a plan
-// can be "every 15 minutes", "every hour", "every 7 days", and so on. The
-// plan name stays freeform ("Overnight", "Hourly").
 enum ParkingBillingBasis {
   PER_MINUTE
   PER_HOUR
   PER_DAY
 }
 
-// How billable stay is snapped onto the default transient plan's increment
-// at the gate. CEIL is typical parking (any time into the next slice is
-// charged). NEAREST is round-half-up. Lost-ticket surcharge is stored on
-// ParkingRules but unused in v1 — plate fallback uses this same duration fee.
 enum ParkingRoundingMode {
   CEIL
   NEAREST
 }
 
-// Where a guard's till sits in the hand-over chain. OPEN takes money; DECLARED
-// means the guard counted it and submitted the figure; CONFIRMED means an
-// admin reconciled it in the web client (Phase 2B). A shift never reopens.
 enum ParkingShiftStatus {
   OPEN
   DECLARED
   CONFIRMED
 }
 
-// A vehicle's stay. OPEN is in the park; PAID is a collected exit and is
-// immutable on the handheld. Correcting one is an admin VOID in the web client
-// (Phase 2B), never a second edit at the gate.
 enum ParkingSessionStatus {
   OPEN
   PAID
@@ -269,8 +246,6 @@ enum PaymentSubmissionStatus {
   CANCELLED
 }
 
-// How a confirmed Payment entered the ledger. LEGACY covers rows that existed
-// before Residence Care; never infer staff vs tenant from a missing source.
 enum PaymentSource {
   STAFF
   SUBMISSION
@@ -278,9 +253,6 @@ enum PaymentSource {
   LEGACY
 }
 
-// Where a tenant's maintenance request sits. Only staff move it, and only
-// forward: OPEN → IN_PROGRESS → RESOLVED. A problem that comes back is a new
-// request, never a reopened one.
 enum MaintenanceRequestStatus {
   OPEN
   IN_PROGRESS
@@ -299,10 +271,6 @@ enum SmsLogStatus {
   FAILED
 }
 
-// Who pushed the send. SCHEDULED is the nightly reminder ladder; MANUAL is a
-// human chasing from a report. Kept apart so "has anyone actually contacted
-// this tenant?" stays answerable, and so operator sends don't quietly skew the
-// per-stage effectiveness stats the ladder is measured on.
 enum SmsLogOrigin {
   SCHEDULED
   MANUAL
@@ -326,9 +294,6 @@ enum KitSeverity {
   URGENT
 }
 
-// DISMISSED = a human waved it off; RESOLVED = the underlying condition
-// cleared on its own. Kept apart so "was this ever seen before it lapsed?"
-// stays answerable. Rows are never hard-deleted.
 enum KitEventStatus {
   ACTIVE
   DISMISSED
@@ -340,25 +305,17 @@ enum KitChatRole {
   ASSISTANT
 }
 
-// What a /document turn produced. PDF for anything that reads as a document
-// (notices, letters, memos); XLSX when the point is a grid someone will sort,
-// filter or total.
 enum KitDocumentFormat {
   PDF
   XLSX
 }
 
-// PENDING is written before the model is called, so a turn that dies mid-flight
-// is still visible in the transcript rather than vanishing.
 enum KitDocumentStatus {
   PENDING
   READY
   FAILED
 }
 
-// Org-managed lookup (e.g. "Boardinghouse", "Apartment"); each organization
-// curates its own list. Archived types stay attached to existing properties
-// but are hidden from pickers - rows are never hard-deleted (Restrict FK).
 model PropertyType {
   id         String  @id @default(uuid())
   name       String
@@ -377,16 +334,9 @@ model PropertyType {
   @@map("property_types")
 }
 
-// Org-managed catalogue of things a lease can be charged for ("Monthly Rent",
-// "Parking", "Security Deposit"). Used by the onboarding wizard's rent-charge
-// and deposit steps and curated from Settings. Charge lines snapshot the name
-// and billType onto the lease/bill, so renaming an item never rewrites history
-// and archiving one only hides it from the pickers.
 model ChargeItem {
   id            String   @id @default(uuid())
   name          String
-  // Which Bill bucket a line built from this item posts into, so bills and
-  // reports stay meaningful no matter what the org calls the charge.
   billType      BillType @default(OTHER) @map("bill_type")
   defaultAmount Decimal? @map("default_amount") @db.Decimal(12, 2)
   isArchived    Boolean  @default(false) @map("is_archived")
@@ -404,9 +354,6 @@ model ChargeItem {
   @@map("charge_items")
 }
 
-// One row per org, created the first time an admin saves Settings → Late fees.
-// A missing row means off. Values survive being switched off so the next save
-// restores the last grace and fee instead of the defaults.
 model LateFeeRule {
   id          String       @id @default(uuid())
   isEnabled   Boolean      @default(false) @map("is_enabled")
@@ -427,10 +374,6 @@ model LateFeeRule {
   @@map("late_fee_rules")
 }
 
-// Org-managed vehicle categories accepted at the property ("Car",
-// "Motorcycle", "Truck"). Rate plans price each type separately. Archived
-// types stay on existing rate amounts and, later, parking stays; they are
-// hidden from pickers. Rows are never hard-deleted (Restrict FK).
 model VehicleType {
   id         String  @id @default(uuid())
   name       String
@@ -452,21 +395,11 @@ model VehicleType {
   @@map("vehicle_types")
 }
 
-// A named parking product ("Hourly", "Overnight") with one succeeding amount
-// per vehicle type. Billing is basis × increment (e.g. PER_HOUR × 1). Optional
-// duration tiers cover the opening bands (first 3 hours flat, then the
-// succeeding amount). Optional windowStart/End (minutes from midnight, may
-// span midnight) plus overtime amounts (always ₱/hour) cover overnight-style
-// products. Amounts live on child rows so one plan is one row. The gate uses
-// the org's default transient plan — weekly/monthly-style plans are not
-// forced as that default.
 model RatePlan {
   id            String              @id @default(uuid())
   name          String
   billingBasis  ParkingBillingBasis @map("billing_basis")
   increment     Int                 @default(1)
-  // Both null = no clock window. Both set = in-window uses tiers + succeeding
-  // amounts; outside uses overtimeAmounts at ₱/hour. Start > end spans midnight.
   windowStartMinute Int?            @map("window_start_minute")
   windowEndMinute   Int?            @map("window_end_minute")
   isArchived    Boolean             @default(false) @map("is_archived")
@@ -488,8 +421,6 @@ model RatePlan {
   @@map("rate_plans")
 }
 
-// The price a rate plan charges for one vehicle type. Missing row = that
-// type is not offered on the plan. organizationId is denormalized for RLS.
 model RatePlanAmount {
   id     String  @id @default(uuid())
   amount Decimal @db.Decimal(12, 2)
@@ -510,9 +441,6 @@ model RatePlanAmount {
   @@map("rate_plan_amounts")
 }
 
-// One opening band on a rate plan, in billed increments (sortOrder 0 is the
-// first band). Any time that falls inside the band costs amounts[] once (flat),
-// not per increment — "first 3 hours ₱50" even if the stay is 1 hour.
 model RatePlanDurationTier {
   id             String @id @default(uuid())
   sortOrder      Int    @map("sort_order")
@@ -553,8 +481,6 @@ model RatePlanDurationTierAmount {
   @@map("rate_plan_duration_tier_amounts")
 }
 
-// ₱ per hour charged for minutes that fall outside RatePlan's clock window.
-// Unused when the plan has no window.
 model RatePlanOvertimeAmount {
   id     String  @id @default(uuid())
   amount Decimal @db.Decimal(12, 2)
@@ -575,11 +501,6 @@ model RatePlanOvertimeAmount {
   @@map("rate_plan_overtime_amounts")
 }
 
-// One row per org. Gate fee = grace → split stay by the default plan's
-// optional clock window → in-window duration (opening tiers + succeeding
-// increment) → out-window overtime ₱/hour. Rounding snaps each side. See
-// parking-fee.util.ts. lostTicketFee is out of v1 runtime (plate fallback
-// uses the duration fee) but kept so the Settings field can exist disabled.
 model ParkingRules {
   id                         String               @id @default(uuid())
   graceMinutes               Int                  @default(0) @map("grace_minutes")
@@ -598,9 +519,6 @@ model ParkingRules {
   @@map("parking_rules")
 }
 
-// A named attendant handheld bound to one property (Brickstone → "Basement").
-// No lot/zone entity in this phase. Disabled terminals stay on the list;
-// they are hidden from the future terminal app's picker.
 model ParkingTerminal {
   id       String  @id @default(uuid())
   name     String
@@ -623,15 +541,7 @@ model ParkingTerminal {
   @@map("parking_terminals")
 }
 
-// One guard's turn at one terminal, and the till that goes with it. Opening a
-// shift is what gives the handheld somewhere to hang entries and collected
-// exits; declaring it hands the cash over. `expectedCash` is snapshotted at
-// declare rather than derived later, so an admin reconciling in the web client
-// sees the figure the guard was shown.
-//
-// Only one shift per terminal may be OPEN at a time. The partial unique index
-// that enforces it lives in prisma/rls/tenant-policies.sql, because Prisma has
-// no partial-index concept.
+// Prisma has no partial-index concept. One OPEN shift per terminal is in prisma/rls/tenant-policies.sql.
 model ParkingShift {
   id           String             @id @default(uuid())
   status       ParkingShiftStatus @default(OPEN)
@@ -663,16 +573,6 @@ model ParkingShift {
   @@map("parking_shifts")
 }
 
-// One vehicle's stay, from printed stub to collected exit.
-//
-// Everything the fee was built from is snapshotted at exit — plan id and name,
-// billed minutes, the amount charged — because an admin reprices plans in the
-// web client whenever they like, and a collected exit must not move with them.
-// Nothing on a PAID row is ever rewritten by the terminal.
-//
-// `ticketCode` is the short code printed on the stub and encoded in its QR. A
-// guard reads it back by hand when the QR will not scan, which is why it is
-// not the UUID.
 model ParkingSession {
   id          String               @id @default(uuid())
   ticketCode  String               @map("ticket_code")
@@ -681,7 +581,6 @@ model ParkingSession {
   entryAt     DateTime             @default(now()) @map("entry_at")
   exitAt      DateTime?            @map("exit_at")
 
-  // Priced once, at exit. Null while OPEN.
   ratePlanId     String?  @map("rate_plan_id")
   ratePlanName   String?  @map("rate_plan_name")
   billedMinutes  Int?     @map("billed_minutes")
@@ -689,9 +588,6 @@ model ParkingSession {
   amountTendered Decimal? @map("amount_tendered") @db.Decimal(12, 2)
   changeGiven    Decimal? @map("change_given") @db.Decimal(12, 2)
 
-  // Written by the Phase 2B admin void, never by the handheld. The actor is
-  // kept alongside the reason: a void erases a stay from the floor, and "who
-  // decided that" is half of what makes it auditable.
   voidedAt     DateTime? @map("voided_at")
   voidedReason String?   @map("voided_reason")
 
@@ -780,9 +676,7 @@ model Floor {
 model Unit {
   id             String   @id @default(uuid())
   unitNo         String   @map("unit_no")
-  // Asking rent; the contracted rent lives on Lease as a signing-time snapshot.
   monthlyRent    Decimal? @map("monthly_rent") @db.Decimal(12, 2)
-  // Floor-plan overlay polygon: { points: [[x, y], ...] }, normalized 0-1.
   mapCoordinates Json?    @map("map_coordinates")
   notes          String?
   isArchived     Boolean  @default(false) @map("is_archived")
@@ -834,8 +728,6 @@ model Tenant {
   @@map("tenants")
 }
 
-// Uploaded files attached to a tenant (lease contracts, IDs — pdf or image).
-// Hard-deleted with the tenant row; the R2 object is removed best-effort.
 model TenantDocument {
   id        String  @id @default(uuid())
   fileKey   String  @map("file_key")
@@ -861,14 +753,8 @@ model Lease {
   startDate    DateTime  @map("start_date") @db.Date
   endDate      DateTime  @map("end_date") @db.Date
   monthlyRent  Decimal   @map("monthly_rent") @db.Decimal(12, 2)
-  // Day of month (1-31) rent falls due, e.g. "every 5th of the month".
   dueDay       Int       @map("due_day")
-  // Itemised breakdown of monthlyRent, snapshotted from the org's ChargeItem
-  // catalogue at onboarding: [{ chargeItemId, name, billType, description,
-  // amount }] where the amounts sum to monthlyRent. Display/SOA only —
-  // monthlyRent stays the single source of truth for rent generation.
   rentCharges  Json?     @map("rent_charges")
-  // Early termination marker; active = null and today within start/end dates.
   terminatedAt DateTime? @map("terminated_at")
   notes        String?
 
@@ -877,7 +763,6 @@ model Lease {
 
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  // Restrict: lease history is financial record - units/tenants archive, never cascade away.
   unitId         String       @map("unit_id")
   unit           Unit         @relation(fields: [unitId], references: [id], onDelete: Restrict)
   tenantId       String       @map("tenant_id")
@@ -903,20 +788,11 @@ model Bill {
   status        BillStatus @default(UNPAID)
   paidAt        DateTime?  @map("paid_at")
   notes         String?
-  // Meter-reading breakdown for utility bills (electricity/water):
-  // { periodFrom, periodTo, previousReading, presentReading, multiplier,
-  //   adminFeeRate, vatRate, whtRate, totalBillAmount?, totalConsumption? }
-  // — numeric values stored as strings for precision.
-  // When present, `amount` is server-computed from it (net due).
   utilityDetail Json?      @map("utility_detail")
-  // First day of the month this bill charges for. Set by automated rent
-  // generation and utility billing runs; NULL for manually entered bills.
-  // Postgres treats NULLs as distinct, so the unique below only bites for
-  // generated bills — idempotency without a partial index.
+  // Postgres treats NULLs as distinct, so the unique below only bites when
+  // billingPeriod is set — idempotency without a partial index.
   billingPeriod DateTime?  @map("billing_period") @db.Date
   chargeName    String?    @map("charge_name")
-  // One late-fee bill per rent bill. SetNull so deleting mistyped rent does
-  // not take a collected fee with it. Unique is the idempotency key.
   sourceRentBillId String? @unique @map("source_rent_bill_id")
   sourceRentBill   Bill?   @relation("BillLateFee", fields: [sourceRentBillId], references: [id], onDelete: SetNull)
   lateFeeBill      Bill?   @relation("BillLateFee")
@@ -940,9 +816,6 @@ model Bill {
   @@map("bills")
 }
 
-// Money received against a bill. Partial payments are allowed; the bill flips
-// to PAID once confirmed (non-voided) payments cover its amount. Incorrect
-// entries are voided with an audit trail — rows are never hard-deleted.
 model Payment {
   id          String        @id @default(uuid())
   amount      Decimal       @db.Decimal(12, 2)
@@ -950,8 +823,6 @@ model Payment {
   method      PaymentMethod
   referenceNo String?      @map("reference_no")
   notes       String?
-  // Proof of payment (receipt/deposit slip photo) in R2. Served only through
-  // authenticated endpoints — never the anonymous media proxy.
   receiptKey  String?      @map("receipt_key")
   source      PaymentSource @default(LEGACY)
   voidedAt    DateTime?    @map("voided_at")
@@ -977,7 +848,6 @@ model Payment {
   @@map("payments")
 }
 
-// One-to-one Better Auth user linked to exactly one Tenant for Residence Care.
 model TenantAccount {
   id                  String              @id @default(uuid())
   status              TenantAccountStatus @default(ACTIVE)
@@ -999,8 +869,6 @@ model TenantAccount {
   @@map("tenant_accounts")
 }
 
-// Configured QR/account destination a tenant is instructed to pay. Property
-// ownership is optional: null is the organization-level fallback.
 model PaymentDestination {
   id            String        @id @default(uuid())
   displayName   String         @map("display_name")
@@ -1027,8 +895,6 @@ model PaymentDestination {
   @@map("payment_destinations")
 }
 
-// A tenant's claim that money was sent for one bill. Pending rows never
-// change balances. Approval creates exactly one Payment.
 model PaymentSubmission {
   id     String                   @id @default(uuid())
   status PaymentSubmissionStatus @default(PENDING_REVIEW)
@@ -1039,8 +905,6 @@ model PaymentSubmission {
   proofKey    String             @map("proof_key")
   proofMime   String             @map("proof_mime")
   proofBytes  Int               @map("proof_bytes")
-  // Snapshot of the destination at submit time so later edits do not rewrite
-  // where the tenant says they paid.
   destinationName String        @map("destination_name")
   accountName     String        @map("account_name")
   accountNumber   String        @map("account_number")
@@ -1073,24 +937,12 @@ model PaymentSubmission {
   @@map("payment_submissions")
 }
 
-// A tenant's report that something in their residence needs fixing, filed from
-// Residence Care. Tenant, lease and unit are copied from the lease in force at
-// filing, never taken from the client, and kept on the row so the staff queue
-// filters without walking the lease.
-//
-// Staff start it, then resolve it. Nothing else writes to it and nothing moves
-// it back. The CHECK constraints that tie status to its timestamps and cap the
-// photos at three live in prisma/rls/tenant-policies.sql, because Prisma has
-// no CHECK concept.
+// Prisma has no CHECK concept. Status/timestamp consistency lives in prisma/rls/tenant-policies.sql.
 model MaintenanceRequest {
   id             String                   @id @default(uuid())
   title          String
   notes          String
   status         MaintenanceRequestStatus @default(OPEN)
-  // R2 object keys in upload order, under the private
-  // maintenance-request-photos/ prefix. Served only through authenticated
-  // endpoints, never the anonymous media proxy: they show the inside of
-  // someone's home.
   photoKeys      String[]                 @default([]) @map("photo_keys")
   resolveNote    String?                  @map("resolve_note")
   startedAt      DateTime?                @map("started_at")
@@ -1108,7 +960,6 @@ model MaintenanceRequest {
   lease            Lease        @relation(fields: [leaseId], references: [id], onDelete: Restrict)
   unitId           String       @map("unit_id")
   unit             Unit         @relation(fields: [unitId], references: [id], onDelete: Restrict)
-  // SetNull: the trail outlives a deleted user, matching the Payment pattern.
   startedByUserId  String?      @map("started_by_user_id")
   startedBy        User?        @relation("MaintenanceRequestStartedBy", fields: [startedByUserId], references: [id], onDelete: SetNull)
   resolvedByUserId String?      @map("resolved_by_user_id")
@@ -1124,9 +975,6 @@ model MaintenanceRequest {
   @@map("maintenance_requests")
 }
 
-// On-demand Statement of Account: a frozen snapshot of selected unpaid bills
-// rendered to a styled .xlsx in R2. Lines are copied at generation time so the
-// file stays auditable even after bills change or get paid.
 model SoaStatement {
   id            String       @id @default(uuid())
   soaNo         String       @map("soa_no")
@@ -1140,7 +988,6 @@ model SoaStatement {
 
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  // Restrict: statements are financial records, same as the leases they bill.
   leaseId        String       @map("lease_id")
   lease          Lease        @relation(fields: [leaseId], references: [id], onDelete: Restrict)
 
@@ -1152,8 +999,6 @@ model SoaStatement {
   @@map("soa_statements")
 }
 
-// Per-organization, per-year sequence behind "SOA-2026-0001" numbers. The row
-// lock taken by the upsert-increment serializes concurrent generations.
 model SoaCounter {
   organizationId String @map("organization_id")
   year           Int
@@ -1163,15 +1008,10 @@ model SoaCounter {
   @@map("soa_counters")
 }
 
-// Resumable move-in workflow. Steps are workflow state - a Json blob shaped by
-// per-step DTOs - not queryable domain data. The lease (and its opening bills
-// and payments) is only created by the completion transaction, so unit
-// occupancy never flips before the tenant actually moves in.
 model TenantOnboarding {
   id             String           @id @default(uuid())
   status         OnboardingStatus @default(IN_PROGRESS)
   currentStepKey String           @default("overview") @map("current_step_key")
-  // { [stepKey]: { completedAt, data } } - see onboarding step DTOs.
   stepsState     Json             @default("{}") @map("steps_state")
 
   createdAt DateTime @default(now()) @map("created_at")
@@ -1179,8 +1019,6 @@ model TenantOnboarding {
 
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  // SetNull: the wizard survives a deleted tenant/unit draft pick - the row
-  // simply loses the reference and the step must be redone.
   tenantId       String?      @map("tenant_id")
   tenant         Tenant?      @relation(fields: [tenantId], references: [id], onDelete: SetNull)
   unitId         String?      @map("unit_id")
@@ -1192,7 +1030,6 @@ model TenantOnboarding {
   @@map("tenant_onboardings")
 }
 
-// Outbound SMS audit trail (Semaphore). Body is the summary actually sent.
 model SmsLog {
   id                String       @id @default(uuid())
   recipient         String
@@ -1200,10 +1037,6 @@ model SmsLog {
   status            SmsLogStatus @default(PENDING)
   providerMessageId String?      @map("provider_message_id")
   error             String?
-  // Payment-reminder trail: which ladder stage this SMS was (PRE_DUE, DUE,
-  // OVERDUE_n). The dedupe check queries (billId, reminderStage, SENT) — a
-  // manual send records the stage it stood in for, so it suppresses the
-  // scheduler's duplicate the next morning instead of double-texting.
   reminderStage     String?      @map("reminder_stage")
   origin            SmsLogOrigin @default(SCHEDULED)
 
@@ -1213,7 +1046,6 @@ model SmsLog {
   organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   soaId          String?       @map("soa_id")
   soa            SoaStatement? @relation(fields: [soaId], references: [id], onDelete: SetNull)
-  // SetNull: the audit trail outlives deleted bills, matching the soaId pattern.
   billId         String?       @map("bill_id")
   bill           Bill?         @relation(fields: [billId], references: [id], onDelete: SetNull)
 
@@ -1222,33 +1054,16 @@ model SmsLog {
   @@map("sms_logs")
 }
 
-// What Kit (the dashboard mascot) has noticed. Written only by the nightly
-// KitRulesService sweep - never by user action - and read one row at a time:
-// the dashboard shows the highest-ranked ACTIVE row, not a feed.
-//
-// `message` is templated at detection time so every figure a manager acts on
-// is deterministic; `flavor` is an optional LLM commentary line that stays
-// NULL whenever DeepSeek is unset, times out, or errors. The card renders
-// fully without it - the AI is never load-bearing.
 model KitEvent {
   id          String         @id @default(uuid())
   type        KitEventType
   severity    KitSeverity
   status      KitEventStatus @default(ACTIVE)
-  // Loose (type, id) pair rather than three nullable FKs - the rules point at
-  // three different models and the card only needs a deep link.
   entityType  String         @map("entity_type")
   entityId    String         @map("entity_id")
-  // Stable identity for one *stage* of one issue, e.g.
-  // "LEASE_EXPIRING:<leaseId>:30d". The unique below makes the nightly sweep
-  // idempotent (and safe if it ever runs on two replicas at once), while the
-  // stage suffix lets an escalation 60d -> 30d open a new, louder row instead
-  // of being swallowed as a duplicate.
   dedupeKey   String         @map("dedupe_key")
   message     String
   flavor      String?
-  // Precomputed priority: severity band + within-band urgency. Stored so the
-  // index below can order without a sort.
   rank        Int
   dismissedAt DateTime?      @map("dismissed_at")
   resolvedAt  DateTime?      @map("resolved_at")
@@ -1258,7 +1073,6 @@ model KitEvent {
 
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  // SetNull: the trail outlives a deleted user, matching the SmsLog pattern.
   dismissedById  String?      @map("dismissed_by_id")
   dismissedBy    User?        @relation(fields: [dismissedById], references: [id], onDelete: SetNull)
 
@@ -1267,18 +1081,11 @@ model KitEvent {
   @@map("kit_events")
 }
 
-// A saved conversation with Kit. Private to the user who held it, not shared
-// across the organization: people ask an assistant things they would not put
-// in a team channel, and a shared transcript would quietly punish that.
-// organization_id is still carried so the RLS tenant policy applies.
 model KitConversation {
-  // First words of the opening question, so the history list is scannable
-  // without an extra summarising round-trip.
   title String
 
   id        String   @id @default(uuid())
   createdAt DateTime @default(now()) @map("created_at")
-  // Bumped on every reply so "most recent" ordering is a plain index scan.
   updatedAt DateTime @updatedAt @map("updated_at")
 
   organizationId String       @map("organization_id")
@@ -1310,44 +1117,20 @@ model KitMessage {
   @@map("kit_messages")
 }
 
-// A file Kit built from a /document turn.
-//
-// The bytes are NOT here and NOT in object storage — they live in the API
-// process only, for as long as expiresAt (see KitDocumentStore). This row is
-// the transcript's memory of what was made, so reopening the conversation
-// later still explains itself instead of showing an assistant turn that
-// references a file nobody can account for.
 model KitDocument {
   id     String            @id @default(uuid())
   status KitDocumentStatus @default(PENDING)
 
-  // NULL until the request names a format or the model settles on one — a
-  // provisional guess here would show the wrong icon on the pending card.
   format KitDocumentFormat?
 
-  // Seeded from the request so a failed turn still has something to call
-  // itself; replaced by the model's own title once it answers.
   title String
 
-  // What the user actually asked for, trigger stripped. Kept so "Refine" can
-  // build on the original request instead of making the user retype it: a
-  // refinement is only ever "that, but also X", and X alone routes to nothing.
-  //
-  // Defaulted so the column can be added to a live table without a reset. Rows
-  // written before it existed carry "" and fall back to their title, which is
-  // the same sentence truncated - and every one of them expired within half an
-  // hour of being created anyway.
   instruction String @default("")
 
-  // NULL until bytes exist. Extension included.
   fileName String? @map("file_name")
 
-  // Set only on FAILED. Shown verbatim on the card, so it must stay
-  // user-readable — never a stack trace or an upstream status code.
   error String?
 
-  // When the in-memory bytes lapse. Past this the card offers a re-run
-  // instead of a dead download link.
   expiresAt DateTime @map("expires_at")
 
   createdAt DateTime @default(now()) @map("created_at")
@@ -1355,7 +1138,6 @@ model KitDocument {
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
-  // One document per assistant turn — the card renders inside that bubble.
   messageId String     @unique @map("message_id")
   message   KitMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
 
@@ -1363,45 +1145,25 @@ model KitDocument {
   @@map("kit_documents")
 }
 
-// One row per model call Kit makes, successful or not.
-//
-// Written for the question that has no other answer: "Kit gave me the wrong
-// list — why?". Without a record of which model ran, what it was asked to
-// decide and what it decided, that is unanswerable after the fact, and the
-// routing decision is exactly the step most likely to be at fault.
-//
-// It doubles as the bill. Cost is derived at write time from a hand-kept price
-// sheet rather than read back from the provider, so it is an estimate — close
-// enough to spot a model change that tripled spend, not an invoice.
 model KitAiCall {
   id String @id @default(uuid())
 
-  // router | chat | document | flavor | filter — which job, not which feature.
   role String
 
   provider String
   model    String
 
-  // ok | invalid | timeout | error. Kept as a string rather than an enum
-  // because a new failure mode should not need a migration to be recorded.
   outcome String
 
   inputTokens  Int @default(0) @map("input_tokens")
   outputTokens Int @default(0) @map("output_tokens")
-  // The portion of inputTokens the provider billed at its cache rate.
   cachedTokens Int @default(0) @map("cached_tokens")
 
-  // NULL when the model has no entry in the price sheet. Deliberately not 0 —
-  // "unpriced" and "free" would otherwise be indistinguishable when summed.
   costUsd Decimal? @map("cost_usd") @db.Decimal(12, 6)
 
   latencyMs Int @map("latency_ms")
-  // More than one means the first reply was unusable and was asked again.
   attempts Int @default(1)
 
-  // What the call decided, or why it failed. Never the prompt or the reply —
-  // this table is diagnostics, and a transcript belongs in kit_messages where
-  // the user can see and delete it.
   detail String?
 
   createdAt DateTime @default(now()) @map("created_at")

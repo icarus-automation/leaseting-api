@@ -5,7 +5,6 @@ import { billTypeLabel, fullName, paymentMethodLabel } from '../../reports/repor
 import { formatValue, toNumber } from './dataset-format.util';
 import { addDays, dateSchema, defineDataset, idSchema, resolveAsOf, resolveDate } from './dataset.types';
 
-/** A quarter back — long enough to cover "recent", short enough to stay fast. */
 const DEFAULT_WINDOW_DAYS = 90;
 
 const params = z.object({
@@ -16,7 +15,6 @@ const params = z.object({
   method: z.enum(PaymentMethod).optional().catch(undefined),
 });
 
-/** Money received, newest first. The other half of the unpaid_bills picture. */
 export const paymentsDataset = defineDataset({
   id: 'payments',
   title: 'Payments Received',

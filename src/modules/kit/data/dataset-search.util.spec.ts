@@ -1,9 +1,6 @@
 import { matchesName, nameWhere } from './dataset-search.util';
 
 describe('matchesName', () => {
-  // The regression: "Felix Aguilar" matched nobody, because the whole name is
-  // not a substring of either half. Kit then reported "0 rows" for a tenant
-  // sitting on screen.
   it('matches a full name against separate first and last name fields', () => {
     expect(matchesName('Felix Aguilar', 'Felix Aguilar')).toBe(true);
   });

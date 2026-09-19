@@ -11,12 +11,9 @@ export class MediaController {
 
   constructor(private readonly storage: R2StorageService) {}
 
-  // Public: object keys are unguessable UUIDs, and <img>/canvas loads can't
-  // carry the session cookie reliably cross-origin.
   @Get('media/*key')
   @AllowAnonymous()
   async serveMedia(@Param('key') key: string | string[], @Res() res: Response): Promise<void> {
-    // Express 5 binds wildcard params as an array of path segments.
     const objectKey = Array.isArray(key) ? key.join('/') : key;
     if (isPrivateMediaKey(objectKey)) throw new NotFoundException('File not found');
     const obj = await this.storage.getObject(objectKey);

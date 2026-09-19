@@ -15,8 +15,6 @@ describe('OnboardingsService', () => {
     tenantDocument: { findFirst: jest.fn() },
     tenantOnboarding: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn() },
   };
-  // completeOnboarding runs inside runInTenantTransaction — hand the callback
-  // a tx backed by the same mocks so the assertions below keep working.
   const prisma = {
     $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
       fn({ ...client, $executeRaw: jest.fn() }),
@@ -32,7 +30,6 @@ describe('OnboardingsService', () => {
   const TENANT_ID = 'a1a5a111-1111-4111-8111-111111111111';
 
   const overviewData = { unitId: UNIT_ID, startDate: '2026-08-01', endDate: '2027-08-01' };
-  // 6500 + 1500 = 8000/mo — every up-front figure below is a multiple of it.
   const termsData = {
     dueDay: 5,
     charges: [
@@ -40,7 +37,6 @@ describe('OnboardingsService', () => {
       { name: 'Parking', billType: 'OTHER', description: 'Slot B2', amount: 1500 },
     ],
   };
-  // 1 month advance (8000) + 2 months deposit (16000).
   const depositData = { collectsAdvance: true, advanceMonths: 1, holdsDeposit: true, depositMonths: 2 };
   const moveInData = { advanceAmount: 8000, depositAmount: 16000, paidOn: '2026-08-01', method: 'CASH' };
 
@@ -68,7 +64,6 @@ describe('OnboardingsService', () => {
     updatedAt: new Date(),
   };
 
-  /** Every lookup completion needs, wired for the happy path. */
   const mockCompletionLookups = (): void => {
     client.unit.findFirst.mockResolvedValue({ id: UNIT_ID });
     client.tenant.findFirst.mockResolvedValue({ id: TENANT_ID });
@@ -250,7 +245,6 @@ describe('OnboardingsService', () => {
       const result = await service.completeOnboarding('ob-1');
 
       expect(result.status).toBe(OnboardingStatus.COMPLETED);
-      // Advance (1 × 8000) and security deposit (2 × 8000).
       const bills = billData();
       expect(bills.map((bill) => Number(bill.amount))).toEqual([8000, 16000]);
       expect(bills.every((bill) => bill.status === BillStatus.PAID)).toBe(true);
@@ -315,8 +309,6 @@ describe('OnboardingsService', () => {
     });
   });
 
-  // Onboardings started before the wizard was reorganised carry the old
-  // lease-terms blob. They must resume, not 404 on a step key that is gone.
   describe('legacy stepsState', () => {
     const legacyState = {
       tenant: { completedAt: at, data: { tenantId: TENANT_ID } },
@@ -374,7 +366,6 @@ describe('OnboardingsService', () => {
 
       const [[{ data }]] = client.lease.create.mock.calls as [[{ data: { monthlyRent: unknown } }]];
       expect(Number(data.monthlyRent)).toBe(8000);
-      // Advance (1 × 8000) and the translated deposit (2 × 8000).
       expect(billData().map((bill) => Number(bill.amount))).toEqual([8000, 16000]);
     });
   });

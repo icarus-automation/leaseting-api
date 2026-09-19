@@ -3,14 +3,14 @@ import { BillStatus, BillType, Prisma } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { overdueBillFilter } from '../../common/utils/lease-filters.util';
+import { overdueBillFilter } from '../leases/lease-filters.util';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { CreateBillDTO } from './dto/create-bill.dto';
 import { FilterBillsDTO } from './dto/filter-bills.dto';
 import { UpdateBillDTO } from './dto/update-bill.dto';
-import { billLabel } from '../../common/constants/bill-type-labels.const';
-import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../common/constants/confirmed-payment.const';
+import { billLabel } from './bill-type-labels.const';
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from './confirmed-payment.const';
 import { PaymentResponse, toPaymentResponse } from './payments.service';
 import {
   UTILITY_BILL_TYPES,
@@ -30,13 +30,10 @@ export interface BillResponse {
   leaseId: string;
   createdAt: Date;
   updatedAt: Date;
-  /** Meter-reading breakdown for utility bills; null for flat amounts. */
   utilityDetail: Prisma.JsonValue | null;
   chargeName: string | null;
   label: string;
-  /** Sum of recorded payments; bills settled before payments existed show 0. */
   paidAmount: Prisma.Decimal;
-  /** What's still owed. Always 0 on PAID bills, even legacy ones. */
   balance: Prisma.Decimal;
 }
 
@@ -54,7 +51,6 @@ export interface BillDetail extends BillListItem {
 
 interface BillsSummaryBucket {
   count: number;
-  /** Outstanding balance (amount − payments), not face value. */
   amountDue: Prisma.Decimal;
 }
 
@@ -96,14 +92,6 @@ function withPaymentTotals(bill: BillWithPaymentAmounts): BillListItem {
   };
 }
 
-/**
- * The lease-side narrowings, merged into one clause.
- *
- * Kept together because Prisma takes a single `lease` key: spreading tenant,
- * property and name filters separately would leave only the last one standing,
- * so a search for one tenant inside one property would quietly return every
- * tenant in it.
- */
 function buildLeaseWhere(query: FilterBillsDTO): Prisma.LeaseWhereInput {
   return {
     ...(query.tenantId && { tenantId: query.tenantId }),
@@ -119,12 +107,6 @@ function buildLeaseWhere(query: FilterBillsDTO): Prisma.LeaseWhereInput {
   };
 }
 
-/**
- * Due-date bounds, merged for the same reason as the lease clause above — and
- * because `overdue` and `dueToday` also write to `dueDate`. Those two win when
- * present: they are one-click views, and a quick filter that silently loses to
- * a leftover date range is worse than one that overrides it.
- */
 function buildDueDateWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
   const today = dateOnlyToday();
   if (query.dueToday) return { status: BillStatus.UNPAID, dueDate: today };
@@ -165,8 +147,6 @@ export class BillsService {
     private readonly storage: R2StorageService,
   ) {}
 
-  // Bills may target ended/terminated leases too - final utility readings
-  // usually arrive after move-out.
   async createBill(leaseId: string, body: CreateBillDTO): Promise<BillListItem> {
     const lease = await this.tenantPrisma.client.lease.findFirst({ where: { id: leaseId }, select: { id: true } });
     if (!lease) throw new NotFoundException('Lease not found');
@@ -206,8 +186,6 @@ export class BillsService {
     return toPaginated(bills.map(withPaymentTotals), total, query);
   }
 
-  // One query, derived in JS: open-bill volumes are small and the buckets
-  // overlap (overdue ⊂ unpaid), which SQL grouping expresses poorly.
   async getBillsSummary(): Promise<BillsSummary> {
     const today = dateOnlyToday();
     const bills = await this.tenantPrisma.client.bill.findMany({
@@ -268,7 +246,6 @@ export class BillsService {
       amount = undefined;
     } else if (existing.utilityDetail !== null) {
       if (!UTILITY_BILL_TYPES.includes(finalType)) {
-        // Type moved away from utility — the reading no longer applies.
         utilityDetail = Prisma.DbNull;
       } else if (body.amount !== undefined) {
         throw new BadRequestException('This amount comes from the meter reading. Edit the reading, or clear it first.');
@@ -289,8 +266,6 @@ export class BillsService {
     return withPaymentTotals(bill);
   }
 
-  // Hard delete is for wrongly-entered bills only; paid bills and bills with
-  // any payment history (including voided) stay as financial record.
   async deleteBill(id: string): Promise<BillResponse> {
     const existing = await this.tenantPrisma.client.bill.findFirst({
       where: { id },

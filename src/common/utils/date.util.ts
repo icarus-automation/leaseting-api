@@ -32,15 +32,10 @@ export function manilaDayStart(now: Date = new Date()): Date {
   return new Date(Math.floor(manila / DAY_MS) * DAY_MS - MANILA_OFFSET_MS);
 }
 
-/**
- * Whole days from `from` to `to`, positive when `to` is later.
- *
- * Both sides are expected to be date-only (UTC midnight). Rounding rather than
- * flooring keeps the answer honest across a DST-shifted input that slipped in
- * with a non-zero time component.
- */
 export function daysBetweenUtc(from: Date, to: Date): number {
-  return Math.round((to.getTime() - from.getTime()) / (24 * 60 * 60 * 1000));
+  const fromUtc = Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate());
+  const toUtc = Date.UTC(to.getUTCFullYear(), to.getUTCMonth(), to.getUTCDate());
+  return (toUtc - fromUtc) / DAY_MS;
 }
 
 /**
@@ -61,12 +56,6 @@ export function manilaDayRange(fromIso: string, toIso: string): { start: Date; e
   };
 }
 
-/**
- * The Manila calendar date an instant falls on, yyyy-MM-dd.
- *
- * How a timestamp is bucketed into a day on a report. An exit collected at
- * 1am Manila belongs to that Manila day, not to the UTC day before it.
- */
 export function manilaDateOnly(at: Date): string {
   return new Date(at.getTime() + MANILA_OFFSET_MS).toISOString().slice(0, 10);
 }

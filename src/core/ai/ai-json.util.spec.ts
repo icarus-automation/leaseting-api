@@ -5,8 +5,6 @@ describe('unwrapJson', () => {
     expect(unwrapJson('{"topic":"in_scope"}')).toBeNull();
   });
 
-  // How Anthropic answers through OpenRouter. Without this every model but
-  // DeepSeek fails on nearly every call.
   it('unwraps a ```json fence', () => {
     const fenced = '```json\n{\n  "topic": "in_scope",\n  "dataset": null\n}\n```';
     expect(unwrapJson(fenced)).toBe('{\n  "topic": "in_scope",\n  "dataset": null\n}');

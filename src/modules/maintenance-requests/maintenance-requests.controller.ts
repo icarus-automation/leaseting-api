@@ -24,10 +24,6 @@ import {
   StaffMaintenanceRequestResponse,
 } from './maintenance-requests.service';
 
-/**
- * Staff side of maintenance requests. There is deliberately no create here:
- * requests are filed by tenants from Residence Care (see PortalController).
- */
 @Controller('maintenance-requests')
 @OrgRoles(['owner', 'admin', 'member'])
 export class MaintenanceRequestsController {

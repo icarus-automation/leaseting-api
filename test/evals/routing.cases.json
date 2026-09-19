@@ -45,6 +45,7 @@
   { "ask": "what is Felix Aguilar contact number I need to contact him", "topic": "in_scope", "dataset": "tenants", "search": "Felix Aguilar" },
   { "ask": "when does Grace Lim's lease end?", "topic": "in_scope", "dataset": "leases", "search": "Grace Lim" },
 
+  { "ask": "Export unpaid tenants to Excel", "topic": "in_scope", "dataset": "*", "shape": "list", "requireParams": { "tenants": { "hasBalance": true } } },
   { "ask": "/document a list of unpaid tenants with their contact numbers", "topic": "in_scope", "dataset": "*", "shape": "list", "requireParams": { "tenants": { "hasBalance": true } } },
   { "ask": "/document an overdue accounts report I can show the owner", "topic": "in_scope", "dataset": "*", "shape": "list" },
   { "ask": "/document export all my tenants", "topic": "in_scope", "dataset": "tenants", "shape": "list" },

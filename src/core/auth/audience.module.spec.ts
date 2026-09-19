@@ -1,13 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-/**
- * Nest runs global guards in provider-registration order, and a module's own
- * providers are registered before the modules it imports. AudienceGuard reads
- * `request.session`, which the Better Auth guard attaches — so registering it
- * ahead of AuthModule does not fail loudly, it just makes the guard allow
- * everything. This test pins the order that keeps it enforcing.
- */
 describe('AudienceModule registration', () => {
   const appModule = readFileSync(join(__dirname, '../../app.module.ts'), 'utf8');
 

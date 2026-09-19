@@ -7,12 +7,6 @@ import { GetObjectCommand, DeleteObjectCommand, PutObjectCommand, S3Client } fro
 
 import { env } from '../config/env.config';
 
-/**
- * Cloudflare R2 object storage (S3-compatible). Stores only object keys in the
- * database; public URLs are composed per response via publicUrl(). Images are
- * served through the NestJS media proxy so the canvas (Konva) gets proper CORS
- * headers — no direct R2 URLs exposed to the frontend.
- */
 @Injectable()
 export class R2StorageService {
   private readonly logger = new Logger(R2StorageService.name);
@@ -43,7 +37,6 @@ export class R2StorageService {
     }
   }
 
-  // Returns the stored object key, e.g. "floor-plans/<uuid>.png".
   async uploadObject(file: Express.Multer.File, keyPrefix: string): Promise<string> {
     const extension = extname(file.originalname).toLowerCase() || '.bin';
     const key = `${keyPrefix}/${randomUUID()}${extension}`;
@@ -64,8 +57,6 @@ export class R2StorageService {
     }
   }
 
-  // Best-effort cleanup (e.g. replacing an image); a leaked object is not
-  // worth failing the request over, so errors are logged and swallowed.
   async deleteObject(key: string): Promise<void> {
     try {
       await this.s3.send(new DeleteObjectCommand({ Bucket: env.R2_BUCKET, Key: key }));

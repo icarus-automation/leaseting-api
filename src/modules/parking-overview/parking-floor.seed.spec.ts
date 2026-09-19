@@ -6,11 +6,11 @@ import {
   Prisma,
 } from '@prisma/client';
 
-import { ParkingFeePlan, computeParkingFee } from '../../common/utils/parking-fee.util';
+import { ParkingFeePlan, computeParkingFee } from '../parking-operations/parking-fee.util';
 import { ensureParkingFloor } from '../../../prisma/seeds/parking-floor';
 import { Tx } from '../../../prisma/seeds/support';
 
-const NOW = new Date('2026-09-08T04:00:00.000Z'); // noon in Manila
+const NOW = new Date('2026-09-08T04:00:00.000Z');
 
 describe('parking floor production seed', () => {
   it('keeps one open shift per terminal and serializes transaction queries', async () => {
@@ -34,8 +34,6 @@ describe('parking floor production seed', () => {
     expect(days.size).toBeGreaterThan(35);
     expect(fixture.sessions.length).toBeGreaterThan(200);
 
-    // Some days the gate does not trade at all, which is the empty state every
-    // report has to survive.
     expect(days.size).toBeLessThan(60);
   });
 
@@ -50,7 +48,6 @@ describe('parking floor production seed', () => {
     for (const row of voids) {
       expect(row.voidedById).toBeTruthy();
       expect(row.voidedReason).toBeTruthy();
-      // A void only ever strikes an open stay, so it was never priced.
       expect(row.exitAt).toBeNull();
       expect(row.feeAmount).toBeNull();
     }
@@ -79,7 +76,6 @@ describe('parking floor production seed', () => {
       expect(shift.expectedCash?.toFixed(2)).toBe(expected.toFixed(2));
     }
 
-    // Some tills balanced and some did not, in both directions.
     const variances = closed.map((shift) =>
       Number(shift.declaredCash ?? 0) - Number(shift.expectedCash ?? 0),
     );
@@ -142,8 +138,6 @@ describe('parking floor production seed', () => {
       expect(Number(row.feeAmount)).toBe(Math.min(...quotes));
     }
 
-    // Which means the long tail of the board is actually reached, rather than
-    // every stay quietly landing on the hourly rate.
     const plans = new Set(priced.map((row) => row.ratePlanName));
     expect(plans.has('Hourly')).toBe(true);
     expect(plans.has('Daily')).toBe(true);
@@ -217,7 +211,6 @@ interface RecordedSession {
 
 type BoardRow = (typeof BOARD)[number];
 
-/** The board row as the fee math wants it, so the spec quotes it the same way. */
 function feePlanOf(row: BoardRow): ParkingFeePlan {
   return {
     billingBasis: row.basis,

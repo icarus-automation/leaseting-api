@@ -22,9 +22,6 @@ type VehicleTypeWithCount = VehicleType & { _count: { ratePlanAmounts: number } 
 export class VehicleTypesService {
   constructor(private readonly tenantPrisma: TenantPrismaService) {}
 
-  // Counts rate amounts that price this type — the number Settings shows as
-  // "used in n rate plans". One amount row per plan, so the count is the
-  // number of plans that currently charge this type.
   private readonly ratePlanCountInclude = {
     _count: { select: { ratePlanAmounts: true } },
   } as const;
@@ -44,9 +41,6 @@ export class VehicleTypesService {
     }
   }
 
-  // Full list, unpaginated: an org curates a handful of types, and both
-  // Settings and the (future) operations picker want them all. Pickers filter
-  // archived ones client-side.
   async getAllVehicleTypes(): Promise<VehicleTypeResponse[]> {
     const vehicleTypes = await this.tenantPrisma.client.vehicleType.findMany({
       include: this.ratePlanCountInclude,
@@ -69,8 +63,6 @@ export class VehicleTypesService {
     }
   }
 
-  // Archive instead of delete — rate amounts keep pointing at the type (FK is
-  // Restrict), it just leaves the pickers. Reversible via restore.
   async archiveVehicleType(id: string): Promise<VehicleTypeResponse> {
     return this.setArchived(id, true);
   }

@@ -3,15 +3,14 @@ import { BillStatus, BillType, Prisma } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { activeLeaseFilter } from '../../common/utils/lease-filters.util';
+import { activeLeaseFilter } from './lease-filters.util';
 import {
   LeaseRentCharge,
   toRentCharges,
-} from '../../common/utils/lease-rent-charges.util';
+} from './lease-rent-charges.util';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
-// Pure date helper — no billing behaviour comes along with it.
 import { addDaysUtc } from '../bills/billing-period.util';
 import { CreateLeaseDTO } from './dto/create-lease.dto';
 import { FilterLeasesDTO } from './dto/filter-leases.dto';
@@ -22,7 +21,6 @@ export interface LeaseResponse {
   startDate: Date;
   endDate: Date;
   monthlyRent: Prisma.Decimal;
-  /** null for older, hand-entered, or malformed rent charge snapshots. */
   rentCharges: LeaseRentCharge[] | null;
   dueDay: number;
   terminatedAt: Date | null;
@@ -63,13 +61,6 @@ function withValidatedRentCharges<T extends { rentCharges: Prisma.JsonValue | nu
   return { ...rest, rentCharges: toRentCharges(rentCharges) };
 }
 
-/**
- * End-date bounds for the renewal queue.
- *
- * `expiringInDays` is expressed as a window starting today rather than as a
- * bare upper bound, so a lease that ended last March cannot surface in a list
- * headed "expiring in the next 30 days".
- */
 function buildEndDateWhere(query: FilterLeasesDTO, today: Date): Prisma.LeaseWhereInput {
   if (query.expiringInDays !== undefined) {
     return {
@@ -87,14 +78,6 @@ function buildEndDateWhere(query: FilterLeasesDTO, today: Date): Prisma.LeaseWhe
   };
 }
 
-/**
- * Every narrowing the grid offers, merged into one clause.
- *
- * `active` and the end-date filters both write `terminatedAt` and `endDate`,
- * so they are composed through an `AND` rather than spread over each other —
- * "active leases expiring in 30 days" has to mean both conditions, not
- * whichever one was written last.
- */
 function buildLeaseWhere(query: FilterLeasesDTO, today: Date): Prisma.LeaseWhereInput {
   const conditions: Prisma.LeaseWhereInput[] = [];
   if (query.active === true) conditions.push(activeLeaseFilter(today));
@@ -131,8 +114,6 @@ export class LeasesService {
     const endDate = new Date(body.endDate);
     this.validateDateRange(startDate, endDate);
 
-    // Atomic check-then-create: without the transaction, two concurrent
-    // requests could both pass the overlap check and double-book the unit.
     return runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
       const [unit, tenant] = await Promise.all([
         tx.unit.findFirst({ where: { id: body.unitId, isArchived: false }, select: { id: true } }),
@@ -219,7 +200,6 @@ export class LeasesService {
   }
 
   async terminateLease(id: string): Promise<LeaseResponse> {
-    // Date-only compare: a lease ending today must still be terminable.
     const today = dateOnlyToday();
     const existing = await this.tenantPrisma.client.lease.findFirst({ where: { id } });
     if (!existing) throw new NotFoundException('Lease not found');
@@ -239,9 +219,6 @@ export class LeasesService {
     }
   }
 
-  // One lease per unit per period. Terminated leases vacated the unit early,
-  // so they never block a new lease. Takes the DB handle so it can run on a
-  // transaction connection (create) or the tenant client (update).
   private async assertNoOverlappingLease(
     db: { lease: { findFirst(args: Prisma.LeaseFindFirstArgs): Promise<unknown> } },
     unitId: string,

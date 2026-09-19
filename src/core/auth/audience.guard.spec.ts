@@ -22,7 +22,6 @@ describe('AudienceGuard', () => {
     }),
   };
 
-  /** Reflector stub: PUBLIC off, plus whatever metadata the route declares. */
   const routeMetadata = (metadata: Record<string, unknown>) =>
     reflector.getAllAndOverride.mockImplementation((key: string) =>
       key === 'PUBLIC' ? false : metadata[key],

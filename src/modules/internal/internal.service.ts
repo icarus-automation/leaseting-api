@@ -19,8 +19,6 @@ export interface ProvisionOrganizationResult {
 export class InternalService {
   constructor(private readonly prisma: PrismaService) {}
 
-  // Onboards a new tenant: creates the organization plus its first owner (Better Auth credential
-  // user + an 'owner' membership), atomically. Identity tables only -- no RLS involved yet.
   async createOrganization(body: CreateOrganizationDTO): Promise<ProvisionOrganizationResult> {
     const slug = body.slug ?? this.slugify(body.name);
 
@@ -35,9 +33,6 @@ export class InternalService {
           data: { organizationId: organization.id, userId: admin.id, role: 'owner' },
         });
 
-        // Starter lookups. Both tables are FORCE-RLS, so when the app runs as
-        // the non-superuser app_user the inserts only pass WITH CHECK if
-        // app.current_org_id is set on this transaction's connection.
         await tx.$executeRaw`SELECT set_config('app.current_org_id', ${organization.id}, true)`;
         await tx.propertyType.createMany({
           data: DEFAULT_PROPERTY_TYPE_NAMES.map((name) => ({ organizationId: organization.id, name })),
@@ -59,8 +54,6 @@ export class InternalService {
     return this.prisma.organization.findMany({ orderBy: { createdAt: 'desc' } });
   }
 
-  // Adds an account to an existing organization on request. role maps to the organization member
-  // role: ADMIN -> 'admin', MEMBER (default) -> 'member'.
   async createOrganizationUser(organizationId: string, body: CreateOrganizationUserDTO): Promise<User> {
     const organization = await this.prisma.organization.findUnique({ where: { id: organizationId } });
     if (!organization) throw new NotFoundException('Organization not found');

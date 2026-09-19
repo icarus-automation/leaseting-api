@@ -6,7 +6,7 @@ import {
 import { BillStatus, PaymentSubmissionStatus, Prisma } from '@prisma/client';
 import { hashPassword, verifyPassword } from 'better-auth/crypto';
 
-import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../common/constants/confirmed-payment.const';
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { PrismaService } from '../../core/database/prisma.service';

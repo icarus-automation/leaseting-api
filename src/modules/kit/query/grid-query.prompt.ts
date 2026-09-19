@@ -1,16 +1,5 @@
 import type { GridGrammar } from './grid-query.types';
 
-/**
- * What the model is asked to do: fill in one form, for one grid.
- *
- * It is never asked which grid to use. The bar lives on a table the manager is
- * already looking at, so the destination is a fact rather than a decision —
- * and removing that decision removes the failure where a sentence typed on
- * Bills quietly answers about Tenants.
- *
- * The prompt is assembled from the grammar rather than written beside it, so a
- * filter cannot be described here without existing in the DTO that runs it.
- */
 export function filterPrompt(grammar: GridGrammar, today: string): string {
   return [
     'You turn a property manager\'s sentence into filters for one table in Leaseting,',

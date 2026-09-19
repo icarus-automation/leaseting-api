@@ -6,7 +6,7 @@ import { PaginatedResponse, toPaginated } from '../../common/responses/paginated
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { activeLeaseFilter, overdueBillFilter } from '../../common/utils/lease-filters.util';
+import { activeLeaseFilter, overdueBillFilter } from '../leases/lease-filters.util';
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { CreatePropertyDTO } from './dto/create-property.dto';
 import { UpdatePropertyDTO } from './dto/update-property.dto';
@@ -135,8 +135,6 @@ export class PropertiesService {
     const existing = await this.tenantPrisma.client.property.findFirst({ where: { id, isArchived: false } });
     if (!existing) throw new NotFoundException('Property not found');
 
-    // Re-assigning to an archived type is rejected; leaving the field untouched
-    // keeps whatever type the property already has (archived or not).
     if (body.propertyTypeId && body.propertyTypeId !== existing.propertyTypeId) {
       await this.assertActivePropertyType(body.propertyTypeId);
     }

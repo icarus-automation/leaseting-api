@@ -19,24 +19,11 @@ const params = z.object({
   scope: scopeSchema,
   propertyId: idSchema,
   search: searchSchema,
-  /**
-   * Narrows the directory to tenants who currently owe something.
-   *
-   * Exists because "a list of unpaid tenants" is a real request that routes
-   * here whenever the user also wants contact or lease details, and without it
-   * the answer was a directory of everyone under a title promising arrears —
-   * rows reading ₱0.00 in a document headed "Unpaid Tenants".
-   */
   hasBalance: flagSchema,
 });
 
-/** Enough recent leases to find the live one without loading a whole history. */
 const LEASE_LOOKBACK = 5;
 
-/**
- * The tenant directory, each row carrying its current lease and what that
- * tenant currently owes — the two things every list of tenants gets used for.
- */
 export const tenantsDataset = defineDataset({
   id: 'tenants',
   title: 'Tenants',
@@ -74,10 +61,6 @@ export const tenantsDataset = defineDataset({
   async fetch(client, filters, limit) {
     const today = dateOnlyToday();
 
-    // Balances first when they are a filter, so the row cap applies to the
-    // tenants that survive it. Narrowing after `take` would silently return a
-    // short list — the first N tenants alphabetically, minus whoever among them
-    // happened to be square.
     const balances = await balancesByTenant(client, today, filters.propertyId);
 
     const tenants = await client.tenant.findMany({
@@ -112,8 +95,6 @@ export const tenantsDataset = defineDataset({
     });
 
     return tenants.map((tenant) => {
-      // The live lease when there is one, otherwise the most recent — a former
-      // tenant's row should still say which unit they were in.
       const lease =
         tenant.leases.find(
           (candidate) =>
@@ -139,10 +120,6 @@ export const tenantsDataset = defineDataset({
   },
 });
 
-/**
- * Outstanding balance per tenant, from the same query the AR report and the
- * unpaid_bills dataset use — a directory and a chase list must not disagree.
- */
 async function balancesByTenant(
   client: TenantClient,
   asOf: Date,

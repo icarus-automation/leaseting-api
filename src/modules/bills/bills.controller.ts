@@ -23,31 +23,18 @@ import { BillDetail, BillListItem, BillResponse, BillsService, BillsSummary } fr
 import { CreateBillDTO } from './dto/create-bill.dto';
 import { FilterBillsDTO } from './dto/filter-bills.dto';
 import { UpdateBillDTO } from './dto/update-bill.dto';
-import { CreateUtilityRunDTO, PreviewUtilityRunDTO } from './dto/utility-run.dto';
 import { ManualReminderResult, PaymentRemindersService } from './payment-reminders.service';
-import { RentBillingService, RentRunResult } from './rent-billing.service';
-import { UtilityRunPreviewRow, UtilityRunResult, UtilityRunsService } from './utility-runs.service';
-import { LateFeePostingService, LateFeeRunResult } from '../late-fees/late-fee-posting.service';
 
-// Creation nests under the owning lease; single-bill operations are flat
-// (org scoping + RLS already bound the rows to the caller's tenant).
 @Controller()
 @OrgRoles(['owner', 'admin', 'member'])
 export class BillsController {
   constructor(
     private readonly billsService: BillsService,
-    private readonly rentBilling: RentBillingService,
-    private readonly lateFeePosting: LateFeePostingService,
     private readonly paymentReminders: PaymentRemindersService,
-    private readonly utilityRuns: UtilityRunsService,
     private readonly openRouter: OpenRouterService,
     private readonly tenantPrisma: TenantPrismaService,
   ) {}
 
-  /**
-   * OCR a provider bill photo into prefill values. 501 when OPENROUTER_API_KEY
-   * is unset. Nothing is saved — staff verify every extracted field.
-   */
   @Post('bills/receipt-scan')
   @UseInterceptors(FileInterceptor('image'))
   async scanReceipt(
@@ -55,28 +42,6 @@ export class BillsController {
   ): Promise<ReceiptScanResult> {
     if (!image) throw new BadRequestException('Attach the bill photo as "image"');
     return this.openRouter.extractReceipt(image.buffer, image.mimetype);
-  }
-
-  /** Manual trigger for the daily rent generation — same idempotent run. */
-  @Post('bills/rent-run')
-  async runRentBilling(): Promise<RentRunResult> {
-    return this.rentBilling.runForOrganization(this.tenantPrisma.organizationId);
-  }
-
-  @Post('bills/late-fee-run')
-  async runLateFeeBilling(): Promise<LateFeeRunResult> {
-    return this.lateFeePosting.runForOrganization(this.tenantPrisma.organizationId);
-  }
-
-  /** Rows for the utility billing run: active leases + carried-over readings. */
-  @Get('bills/utility-run/preview')
-  async previewUtilityRun(@Query() query: PreviewUtilityRunDTO): Promise<UtilityRunPreviewRow[]> {
-    return this.utilityRuns.previewRun(query);
-  }
-
-  @Post('bills/utility-run')
-  async createUtilityRun(@Body() body: CreateUtilityRunDTO): Promise<UtilityRunResult> {
-    return this.utilityRuns.createRun(body);
   }
 
   @Post('leases/:leaseId/bills')
@@ -92,7 +57,6 @@ export class BillsController {
     return this.billsService.getAllBills(query);
   }
 
-  // Declared before bills/:id so "summary" never reaches the UUID pipe.
   @Get('bills/summary')
   async getBillsSummary(): Promise<BillsSummary> {
     return this.billsService.getBillsSummary();

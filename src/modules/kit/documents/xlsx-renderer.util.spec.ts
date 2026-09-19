@@ -20,8 +20,6 @@ function allValues(sheet: Sheet): unknown[] {
 }
 
 describe('renderXlsx', () => {
-  // Rendered once and shared: every assertion below reads the same workbook,
-  // and re-rendering per case is the whole cost of this suite.
   let sheet: Sheet;
 
   beforeAll(async () => {
@@ -43,7 +41,6 @@ describe('renderXlsx', () => {
     expect(values).toContain('1.  First step');
     expect(values).toContain('Tenant');
     expect(values).toContain('BILLS');
-    // A level-3 heading is set in caps, matching the PDF.
     expect(values).toContain('DETAIL');
     expect(values).toContain('Prepared by A. Cruz · Aug 28, 2026, 6:00 PM');
   });
@@ -69,7 +66,6 @@ describe('renderXlsx', () => {
     const short = await readBack({ ...fixtureRenderInput(), spec });
 
     expect(short.views[0]).toMatchObject({ state: 'frozen', ySplit: 7 });
-    // Read back as a range: the header row across both dataset columns.
     expect(short.autoFilter).toBe('A7:B7');
   }, 60000);
 });

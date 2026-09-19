@@ -61,12 +61,6 @@ const onboardingRelationsSelect = {
   unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
 } as const;
 
-/**
- * Drives the resumable move-in wizard. Steps persist into stepsState as they
- * are filled; the lease — and its opening bills and payments — only exist once
- * completeOnboarding's transaction runs, so a half-done onboarding never flips
- * a unit to occupied or leaves orphaned financial rows.
- */
 @Injectable()
 export class OnboardingsService {
   constructor(
@@ -155,11 +149,6 @@ export class OnboardingsService {
     return this.toDetail(updated);
   }
 
-  /**
-   * The point of no return: creates the lease, posts the opening bills (rent
-   * advance + security deposit) and the move-in payments against them, then
-   * marks the onboarding COMPLETED — all in one transaction.
-   */
   async completeOnboarding(id: string): Promise<OnboardingDetail> {
     const completed = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
       const onboarding = await tx.tenantOnboarding.findFirst({ where: { id } });
@@ -207,8 +196,6 @@ export class OnboardingsService {
         },
       });
 
-      // Advance rent and security deposit are both multiples of the monthly
-      // rent, so each posts as a single opening bill.
       const advanceMonths = this.advanceMonths(deposit);
       const depositMonths = this.depositMonths(deposit);
 
@@ -245,8 +232,6 @@ export class OnboardingsService {
       throw new ConflictException(`Onboarding is already ${onboarding.status.toLowerCase().replace('_', ' ')}`);
     }
 
-    // Uploaded documents stay on the tenant profile on purpose — they are real
-    // records (IDs, contracts) regardless of whether this move-in fell through.
     const cancelled = await this.tenantPrisma.client.tenantOnboarding.update({
       where: { id },
       data: { status: OnboardingStatus.CANCELLED },
@@ -255,7 +240,6 @@ export class OnboardingsService {
     return this.toDetail(cancelled);
   }
 
-  /** Runs each step's schema DTO (the endpoint is shared, so not the global pipe). */
   private async validateStepData(stepKey: OnboardingStepKey, data: Record<string, unknown>): Promise<object> {
     const instance = plainToInstance(ONBOARDING_STEP_DTOS[stepKey], data);
     const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
@@ -266,7 +250,6 @@ export class OnboardingsService {
     return instance;
   }
 
-  /** Charge-line failures nest one level down; surface those, not just the array. */
   private flattenValidationMessages(errors: NestedValidationError[]): string[] {
     return errors.flatMap((error) => [
       ...Object.values(error.constraints ?? {}),
@@ -274,7 +257,6 @@ export class OnboardingsService {
     ]);
   }
 
-  /** Cross-record checks + row column updates that individual steps demand. */
   private async applyStepSideEffects(
     onboarding: TenantOnboarding,
     stepsState: StepsState,
@@ -292,7 +274,6 @@ export class OnboardingsService {
       const startDate = new Date(overview.startDate);
       const endDate = new Date(overview.endDate);
       if (endDate <= startDate) throw new BadRequestException('endDate must be after startDate');
-      // Early warning; completion re-checks atomically before creating the lease.
       await this.assertNoOverlappingLease(this.tenantPrisma.client, overview.unitId, startDate, endDate);
       return { unit: { connect: { id: overview.unitId } } };
     }
@@ -334,7 +315,6 @@ export class OnboardingsService {
 
     if (stepKey === 'deposit') {
       const deposit = stepData as DepositStepDTO;
-      // "Yes, but zero months" is a half-answered question, not a valid lease.
       if (deposit.collectsAdvance && deposit.advanceMonths < 1) {
         throw new BadRequestException('Advance rent must be at least 1 month, or answer "No"');
       }
@@ -358,7 +338,6 @@ export class OnboardingsService {
     return {};
   }
 
-  /** Opening bill + the money captured against it; skipped when it charges nothing. */
   private async postOpeningBill(
     tx: Prisma.TransactionClient,
     leaseId: string,
@@ -402,10 +381,6 @@ export class OnboardingsService {
     }
   }
 
-  /**
-   * What the move-in step is allowed to collect: the advance bill total and the
-   * sum of every deposit line. Null until both steps behind it are filled.
-   */
   private openingAmounts(stepsState: StepsState): { advanceDue: Prisma.Decimal; depositDue: Prisma.Decimal } | null {
     const termsEntry = stepsState['lease-terms'];
     const depositEntry = stepsState.deposit;
@@ -445,9 +420,6 @@ export class OnboardingsService {
     }
   }
 
-  // Same rule LeasesService enforces: one lease per unit per period, with
-  // terminated leases ignored. Duplicated here so it can run on this module's
-  // transaction handle without exporting Leases internals.
   private async assertNoOverlappingLease(
     db: { lease: { findFirst(args: Prisma.LeaseFindFirstArgs): Promise<unknown> } },
     unitId: string,
@@ -465,12 +437,10 @@ export class OnboardingsService {
     return (ONBOARDING_STEP_KEYS as readonly string[]).includes(value);
   }
 
-  /** Steps as the current wizard sees them — older rows are translated on read. */
   private readStepsState(onboarding: TenantOnboarding): StepsState {
     return normalizeLegacyStepsState((onboarding.stepsState ?? {}) as StepsState);
   }
 
-  /** First unfinished step in walk order; the last step once everything is done. */
   private nextStepKey(stepsState: StepsState): OnboardingStepKey {
     return (
       ONBOARDING_STEP_KEYS.find((key) => !stepsState[key]?.completedAt) ??
@@ -483,8 +453,6 @@ export class OnboardingsService {
     return {
       id: onboarding.id,
       status: onboarding.status,
-      // A row written before the reorg can name a step that no longer exists —
-      // recompute the resume point rather than sending the client nowhere.
       currentStepKey: this.isStepKey(onboarding.currentStepKey)
         ? onboarding.currentStepKey
         : this.nextStepKey(stepsState),

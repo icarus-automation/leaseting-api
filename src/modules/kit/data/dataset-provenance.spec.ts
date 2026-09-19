@@ -5,15 +5,6 @@ import { tenantsDataset } from './tenants.dataset';
 import { unitsDataset } from './units.dataset';
 import { unpaidBillsDataset } from './unpaid-bills.dataset';
 
-/**
- * The provenance line has one job: never describe a filter that did not run.
- *
- * A document once carried "only tenants with a balance greater than zero are
- * included" over six rows, two of them at ₱0.00, because a language model
- * wrote that sentence. These check the replacement — a line the query writes
- * about itself — including the case the old bug came from: a filter the
- * planner asked for that the schema threw away.
- */
 describe('describeFilters', () => {
   const DATASETS = [
     unpaidBillsDataset,
@@ -25,8 +16,6 @@ describe('describeFilters', () => {
   ];
 
   it('every dataset says something about an unfiltered read', () => {
-    // A blank line under a table is worse than none: it reads as a rendering
-    // fault rather than as "this is everything".
     for (const dataset of DATASETS) {
       expect(dataset.describeFilters({}).length).toBeGreaterThan(0);
     }
@@ -50,8 +39,6 @@ describe('describeFilters', () => {
     });
 
     it('does not claim it when the planner sent something unusable', () => {
-      // The exact shape of the original bug: a filter asserted in prose that
-      // the query never ran. Zod drops it, so the line must drop it too.
       expect(tenantsDataset.describeFilters({ hasBalance: 'maybe' })).toContain('all tenants');
       expect(tenantsDataset.describeFilters({ hasBalance: 'false' })).toContain('all tenants');
     });
@@ -63,8 +50,6 @@ describe('describeFilters', () => {
     });
 
     it('says nothing about a property when the id was invented', () => {
-      // An id that is not a uuid is dropped before the query, so a document
-      // saying "one property" over the whole portfolio would be a lie.
       const applied = tenantsDataset.describeFilters({ propertyId: 'the-sunrise-property' });
       expect(applied).not.toContain('one property');
     });
@@ -106,8 +91,6 @@ describe('describeFilters', () => {
 
   describe('leases', () => {
     it('states the default horizon rather than leaving it implied', () => {
-      // "Which leases end soon" silently means 90 days. A reader who is not
-      // told that reads the list as every lease there is.
       expect(leasesDataset.describeFilters({})).toEqual([
         'leases in force',
         'ending within 90 days',

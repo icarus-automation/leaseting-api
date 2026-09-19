@@ -1,10 +1,10 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { BillStatus, Prisma } from '@prisma/client';
 
-import { CONFIRMED_PAYMENT_AMOUNT_SELECT, CONFIRMED_PAYMENT_WHERE } from '../../common/constants/confirmed-payment.const';
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT, CONFIRMED_PAYMENT_WHERE } from '../bills/confirmed-payment.const';
 
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { activeLeaseFilter } from '../../common/utils/lease-filters.util';
+import { activeLeaseFilter } from '../leases/lease-filters.util';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { CollectionsQueryDTO } from './dto/collections-query.dto';
 import { RevenueBasis, RevenueByTenantQueryDTO } from './dto/revenue-by-tenant-query.dto';
@@ -20,17 +20,14 @@ import {
 import { RevenueByTenantReport, TenantRow, groupByTenant, totalsOf } from './revenue-by-tenant.util';
 
 export interface CollectionsMonth {
-  /** yyyy-MM. */
   month: string;
   total: string;
   count: number;
 }
 
 export interface AgingBucket {
-  /** e.g. "1-30" or "90+" (days overdue). */
   bucket: string;
   count: number;
-  /** Outstanding balance, not face value. */
   amount: string;
 }
 
@@ -39,7 +36,6 @@ export interface PropertyOccupancy {
   propertyName: string;
   totalUnits: number;
   occupiedUnits: number;
-  /** 0–100, one decimal. */
   rate: number;
 }
 
@@ -50,15 +46,10 @@ const AGING_BUCKETS = [
   { label: '90+', min: 91, max: Number.POSITIVE_INFINITY },
 ] as const;
 
-/**
- * Portfolio reports, aggregated in JS: volumes are small (one org's rows) and
- * raw SQL would bypass the RLS tenant extension.
- */
 @Injectable()
 export class ReportsService {
   constructor(private readonly tenantPrisma: TenantPrismaService) {}
 
-  /** Payments received per month, zero-filled so charts have no gaps. */
   async getCollections(query: CollectionsQueryDTO): Promise<CollectionsMonth[]> {
     const today = dateOnlyToday();
     const from = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - (query.months - 1), 1));
@@ -87,7 +78,6 @@ export class ReportsService {
     return months;
   }
 
-  /** Outstanding unpaid amounts bucketed by how long they're overdue. */
   async getAging(): Promise<AgingBucket[]> {
     const today = dateOnlyToday();
     const bills = await this.tenantPrisma.client.bill.findMany({
@@ -115,7 +105,6 @@ export class ReportsService {
     return buckets.map((bucket) => ({ ...bucket, amount: bucket.amount.toFixed(2) }));
   }
 
-  /** Units under an active lease vs total, per property. */
   async getOccupancy(): Promise<PropertyOccupancy[]> {
     const today = dateOnlyToday();
     const properties = await this.tenantPrisma.client.property.findMany({
@@ -144,11 +133,6 @@ export class ReportsService {
     });
   }
 
-  /**
-   * Every revenue transaction in a window, grouped under the tenant it came
-   * from. `basis` picks which ledger is being read: BILLED reports the bills
-   * raised, COLLECTED reports the payments received against them.
-   */
   async getRevenueByTenant(query: RevenueByTenantQueryDTO): Promise<RevenueByTenantReport> {
     const { from, to } = resolveWindow(query);
     const rows =
@@ -166,7 +150,6 @@ export class ReportsService {
     };
   }
 
-  /** Bills raised in the window, dated by due date. */
   private async billedRows(from: Date, to: Date, propertyId?: string): Promise<TenantRow[]> {
     const bills = await this.tenantPrisma.client.bill.findMany({
       where: {
@@ -210,7 +193,6 @@ export class ReportsService {
     });
   }
 
-  /** Payments received in the window, dated by when the money landed. */
   private async collectedRows(from: Date, to: Date, propertyId?: string): Promise<TenantRow[]> {
     const payments = await this.tenantPrisma.client.payment.findMany({
       where: {
@@ -258,7 +240,6 @@ export class ReportsService {
   }
 }
 
-/** Defaults to the current month to date — the window a manager opens this for. */
 function resolveWindow(query: RevenueByTenantQueryDTO): { from: Date; to: Date } {
   const today = dateOnlyToday();
   const from = query.from

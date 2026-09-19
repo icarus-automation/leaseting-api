@@ -35,7 +35,6 @@ export class UpdateRatePlanDTO {
   @Max(365)
   increment?: number;
 
-  /** Replace-all when present. Omit to leave prices unchanged. */
   @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })

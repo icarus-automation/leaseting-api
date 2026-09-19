@@ -1,15 +1,9 @@
 import { ParkingRoundingMode, Prisma } from '@prisma/client';
 
-import { pickDefaultTransientRatePlan } from '../../common/utils/rate-plan-order.util';
+import { pickDefaultTransientRatePlan } from './rate-plan-order.util';
 import { DEFAULT_RATE_PLANS } from './rate-plan.defaults';
 import { DEFAULT_VEHICLE_TYPE_NAMES } from '../vehicle-types/vehicle-type.defaults';
 
-/**
- * Idempotent starter parking catalogue: vehicle types, rate plans (with
- * per-type amounts), and org parking rules. Safe to call on an org that
- * already has some or all of these rows (unique names / unique plan+type
- * amounts skip; existing rules are left alone).
- */
 export async function seedOrgParkingCatalog(
   tx: Prisma.TransactionClient,
   organizationId: string,

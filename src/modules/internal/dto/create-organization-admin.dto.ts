@@ -1,7 +1,6 @@
 import { Transform } from 'class-transformer';
 import { IsEmail, IsString, MaxLength, MinLength } from 'class-validator';
 
-// Initial owner account for the new organization.
 export class CreateOrganizationAdminDTO {
   @IsString()
   @MinLength(1)

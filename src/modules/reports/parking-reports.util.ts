@@ -3,27 +3,12 @@ import { ParkingShiftStatus, Prisma } from '@prisma/client';
 import { manilaDateOnly } from '../../common/utils/date.util';
 import { manilaTimestampLabel } from './report-format.util';
 
-/**
- * Shaping and totals for the three gate-cash reports.
- *
- * Pure on purpose. Every figure here is arithmetic over rows the service has
- * already fetched, which makes the awkward cases testable without a database:
- * a shift with no exits, a void by a user who has since been deleted, a window
- * with nothing in it.
- *
- * Money is `Prisma.Decimal` throughout and only becomes a string at the edge.
- * A report that quotes a total the rows underneath it cannot reproduce is
- * worse than no report, and floating point is the usual way that happens.
- */
 
 const ZERO = new Prisma.Decimal(0);
 
-/** Where a row lands when the column it groups by is null. */
 const UNASSIGNED = 'unassigned';
 
-// ── Parking Revenue ─────────────────────────────────────────────────────────
 
-/** One collected exit, flattened out of its relations. */
 export interface PaidExit {
   id: string;
   exitAt: Date;
@@ -35,16 +20,13 @@ export interface PaidExit {
   terminalName: string;
   vehicleTypeId: string;
   vehicleTypeName: string;
-  /** Null only if the attendant's account was deleted after the exit. */
   attendantId: string | null;
   attendantName: string | null;
   shiftId: string | null;
   shiftOpenedAt: Date | null;
-  /** The plan name snapshotted at exit, not the plan's name today. */
   ratePlanName: string | null;
 }
 
-/** How the revenue table is sliced. All seven ship in one response. */
 export type ParkingRevenueGrouping =
   | 'day'
   | 'property'
@@ -55,16 +37,13 @@ export type ParkingRevenueGrouping =
   | 'shift';
 
 export interface ParkingRevenueGroupRow {
-  /** Stable within its breakdown: an id, or the ISO date for `day`. */
   key: string;
   label: string;
-  /** The context that disambiguates the label, e.g. a terminal's property. */
   sublabel: string | null;
   exits: number;
   collected: string;
   billedMinutes: number;
   averageFee: string;
-  /** Percent of the period's cash, one decimal. */
   share: number;
 }
 
@@ -77,19 +56,12 @@ export interface ParkingRevenueTotals {
 }
 
 export interface ParkingRevenueReport {
-  /** The resolved window, echoed back so the printout can be labelled. */
   from: string;
   to: string;
   totals: ParkingRevenueTotals;
   breakdowns: Record<ParkingRevenueGrouping, ParkingRevenueGroupRow[]>;
 }
 
-/**
- * Every breakdown is built from the same list of exits, so each one totals to
- * the same cash as the tiles above it. A row whose grouping column is null is
- * bucketed rather than dropped. A deleted attendant must not quietly make a
- * period's takings smaller than the period's takings.
- */
 export function buildParkingRevenueReport(
   exits: PaidExit[],
   window: { from: string; to: string },
@@ -154,14 +126,6 @@ const vehicleTypeKey = (exit: PaidExit): GroupKey => ({
   sublabel: null,
 });
 
-/**
- * Grouped by the name snapshotted on the row rather than by the plan's id.
- *
- * A plan renamed or repriced since the exit must not restate what was charged,
- * and two exits billed under the same name belong together even if one of those
- * plans has since been deleted. This reports what drivers were actually charged
- * under, which is the point of asking.
- */
 const ratePlanKey = (exit: PaidExit): GroupKey => ({
   key: exit.ratePlanName ?? UNASSIGNED,
   label: exit.ratePlanName ?? 'Rate plan not recorded',
@@ -185,12 +149,6 @@ interface Bucket {
   billedMinutes: number;
 }
 
-/**
- * `day` orders by its key so the period reads forwards; every other breakdown
- * orders by cash, because the question those answer is which gate, guard, or
- * vehicle brought the money in. Ties fall back to the label so two identical
- * totals never swap places between runs of the same report.
- */
 function group(
   exits: PaidExit[],
   total: Prisma.Decimal,
@@ -232,14 +190,11 @@ function group(
     );
 }
 
-// ── Shift Cash Variance ─────────────────────────────────────────────────────
 
-/** Anything other than an exact match is called out, in either direction. */
 export type ShiftVarianceState = 'balanced' | 'short' | 'over';
 
 export interface ShiftCashRow {
   shiftId: string;
-  /** DECLARED is a till still waiting on an admin; CONFIRMED is signed off. */
   status: ParkingShiftStatus;
   propertyId: string;
   propertyName: string;
@@ -251,13 +206,10 @@ export interface ShiftCashRow {
   declaredAt: Date;
   confirmedAt: Date | null;
   confirmedByName: string | null;
-  /** Snapshotted when the guard declared, never re-derived. */
   expectedCash: string;
   declaredCash: string;
-  /** Declared minus expected. Negative is short, positive is over. */
   variance: string;
   state: ShiftVarianceState;
-  /** Collected exits that landed on this till: what expected was built from. */
   paidExits: number;
   note: string | null;
 }
@@ -266,9 +218,7 @@ export interface ShiftCashTotals {
   shifts: number;
   expected: string;
   declared: string;
-  /** Declared less expected across the period: the net the books are out by. */
   variance: string;
-  /** Shortfalls and overages kept apart: they cancel in the net and must not. */
   shortAmount: string;
   overAmount: string;
   shortCount: number;
@@ -285,7 +235,6 @@ export interface ShiftCashVarianceReport {
   rows: ShiftCashRow[];
 }
 
-/** A declared till, flattened, with the exit count that backs its expected. */
 export interface DeclaredShift {
   id: string;
   status: ParkingShiftStatus;
@@ -305,14 +254,6 @@ export interface DeclaredShift {
   paidExits: number;
 }
 
-/**
- * Shortfalls and overages are summed separately as well as netted.
- *
- * A period where one guard is a thousand short and another a thousand over
- * nets to zero, and reporting only the net would describe that as a clean
- * month. It is two counting failures, and the two gross figures are what say
- * so.
- */
 export function buildShiftCashVarianceReport(
   shifts: DeclaredShift[],
   window: { from: string; to: string },
@@ -384,19 +325,12 @@ function varianceState(variance: Prisma.Decimal): ShiftVarianceState {
   return variance.isNegative() ? 'short' : 'over';
 }
 
-/**
- * Off tills first, largest gap first, then the balanced ones newest first.
- *
- * The report exists to be worked top-down: a reader who never scrolls past the
- * first screen should still have seen every till that did not add up.
- */
 function compareShiftRows(a: ShiftCashRow, b: ShiftCashRow): number {
   const gap = Math.abs(Number(b.variance)) - Math.abs(Number(a.variance));
   if (gap !== 0) return gap;
   return b.declaredAt.getTime() - a.declaredAt.getTime();
 }
 
-// ── Void Audit ──────────────────────────────────────────────────────────────
 
 export interface ParkingVoidRow {
   sessionId: string;
@@ -404,7 +338,6 @@ export interface ParkingVoidRow {
   plateNumber: string;
   entryAt: Date;
   voidedAt: Date;
-  /** How long the stub had been open when it was struck. */
   minutesInPark: number;
   propertyId: string;
   propertyName: string;
@@ -421,7 +354,6 @@ export interface ParkingVoidActorRow {
   actorId: string;
   actorName: string;
   voids: number;
-  /** Percent of the period's voids, one decimal. */
   share: number;
 }
 
@@ -438,7 +370,6 @@ export interface ParkingVoidReport {
   rows: ParkingVoidRow[];
 }
 
-/** A voided stay, flattened. Fees are absent because one was never charged. */
 export interface VoidedSession {
   id: string;
   ticketCode: string;
@@ -456,12 +387,6 @@ export interface VoidedSession {
   voidedByName: string | null;
 }
 
-/**
- * There is no money column here and that is not an omission. A void strikes an
- * open stay, which by definition was never priced and never collected on, so
- * any peso figure on this page would be one this system invented. What a void
- * costs is the stay it erased; the audit is who erased it, when, and why.
- */
 export function buildParkingVoidReport(
   voids: VoidedSession[],
   window: { from: string; to: string },
@@ -503,8 +428,6 @@ function toVoidRow(session: VoidedSession): ParkingVoidRow {
     vehicleTypeName: session.vehicleTypeName,
     entryAttendantName: session.entryAttendantName,
     voidedById: session.voidedById,
-    // A deleted account nulls the relation but leaves the void standing. The
-    // row still has to name someone; a blank would read as "nobody did this".
     voidedByName: session.voidedByName ?? 'Account no longer on file',
     reason: session.reason?.trim() || 'No reason recorded',
   };
@@ -529,7 +452,6 @@ function groupVoidsByActor(rows: ParkingVoidRow[]): ParkingVoidActorRow[] {
     .sort((a, b) => b.voids - a.voids || a.actorName.localeCompare(b.actorName));
 }
 
-// ── Shared arithmetic ───────────────────────────────────────────────────────
 
 function sumFees(exits: PaidExit[]): Prisma.Decimal {
   return exits.reduce((sum, exit) => sum.plus(exit.feeAmount), ZERO);

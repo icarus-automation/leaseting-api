@@ -11,12 +11,10 @@ export interface TenantDocumentResponse {
   mimeType: string;
   sizeBytes: number;
   label: string | null;
-  /** Served through the media proxy (same as images). */
   url: string;
   createdAt: Date;
 }
 
-/** Shared with TenantsService, which embeds documents in the tenant detail. */
 export function toTenantDocumentResponse(
   document: TenantDocument,
   storage: R2StorageService,
@@ -75,7 +73,6 @@ export class TenantDocumentsService {
     if (!existing) throw new NotFoundException('Document not found');
 
     await this.tenantPrisma.client.tenantDocument.delete({ where: { id } });
-    // Row is gone; a leaked object is not worth failing the request over.
     await this.storage.deleteObject(existing.fileKey);
     return toTenantDocumentResponse(existing, this.storage);
   }

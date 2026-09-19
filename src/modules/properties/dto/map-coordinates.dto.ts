@@ -17,8 +17,6 @@ export class IsNormalizedPolygonConstraint implements ValidatorConstraintInterfa
   }
 }
 
-// Floor-plan overlay polygon, normalized 0-1 relative to the plan image so the
-// shape survives any render size. Example: { "points": [[0.1, 0.2], [0.3, 0.2], [0.3, 0.5]] }
 export class MapCoordinatesDTO {
   @Validate(IsNormalizedPolygonConstraint)
   points!: number[][];

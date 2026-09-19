@@ -18,14 +18,11 @@ import { CreateFloorDTO } from './dto/create-floor.dto';
 import { UpdateFloorDTO } from './dto/update-floor.dto';
 import { FloorDetail, FloorResponse, FloorsService } from './floors.service';
 
-// Creation nests under the owning property; single-floor operations are flat
-// (org scoping + RLS already bound the rows to the caller's tenant).
 @Controller()
 @OrgRoles(['owner', 'admin', 'member'])
 export class FloorsController {
   constructor(private readonly floorsService: FloorsService) {}
 
-  // multipart/form-data; optional `planImage` file (the floor plan).
   @Post('properties/:propertyId/floors')
   @UseInterceptors(FileInterceptor('planImage'))
   async createFloor(

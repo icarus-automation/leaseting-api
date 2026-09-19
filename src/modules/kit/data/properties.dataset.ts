@@ -7,7 +7,6 @@ import { SCOPE_PHRASE, archivedFilter, defineDataset, scopeSchema } from './data
 
 const params = z.object({ scope: scopeSchema });
 
-/** One row per property: size, occupancy, what it bills, what it is owed. */
 export const propertiesDataset = defineDataset({
   id: 'properties',
   title: 'Properties',
@@ -56,8 +55,6 @@ export const propertiesDataset = defineDataset({
         isArchived: true,
         propertyType: { select: { name: true } },
         units: {
-          // Archived units are not stock; counting them would understate every
-          // occupancy rate on the page.
           where: { isArchived: false },
           select: {
             leases: {
@@ -88,7 +85,6 @@ export const propertiesDataset = defineDataset({
         unitCount,
         occupiedCount: occupied.length,
         vacantCount: unitCount - occupied.length,
-        // A property with no units has no rate — 0% would read as a problem.
         occupancyRate: unitCount === 0 ? null : occupied.length / unitCount,
         rentRoll,
         openBalance: balances.get(property.name) ?? 0,
@@ -98,7 +94,6 @@ export const propertiesDataset = defineDataset({
   },
 });
 
-/** Property names are unique per organization, so they key this safely. */
 async function balancesByProperty(
   client: Parameters<typeof fetchOutstandingBills>[0],
   asOf: Date,

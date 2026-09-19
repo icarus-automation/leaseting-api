@@ -15,13 +15,11 @@ import { buildDocumentUploadPipe } from '../../common/pipes/document-upload.pipe
 import { UploadTenantDocumentDTO } from './dto/upload-tenant-document.dto';
 import { TenantDocumentResponse, TenantDocumentsService } from './tenant-documents.service';
 
-// Nested create under the owning tenant, flat delete — same URL shape as floors.
 @Controller()
 @OrgRoles(['owner', 'admin', 'member'])
 export class TenantDocumentsController {
   constructor(private readonly tenantDocumentsService: TenantDocumentsService) {}
 
-  // multipart/form-data; required `file` field (pdf or image, ≤10 MB).
   @Post('tenants/:tenantId/documents')
   @UseInterceptors(FileInterceptor('file'))
   async uploadTenantDocument(

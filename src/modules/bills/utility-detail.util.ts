@@ -11,16 +11,9 @@ export interface UtilityBreakdown {
   adminFee: Prisma.Decimal;
   vat: Prisma.Decimal;
   wht: Prisma.Decimal;
-  /** total + admin fee + VAT − withholding tax — becomes the bill amount. */
   netDue: Prisma.Decimal;
 }
 
-/**
- * Mirrors the client's manual SOA math: consumed × rate = total, admin fee and
- * VAT added on top (both computed on the consumption subtotal), withholding
- * tax deducted. Each figure is rounded to centavos the same way their
- * spreadsheet did.
- */
 export function computeUtilityBreakdown(detail: UtilityDetailDTO): UtilityBreakdown {
   const previous = new Prisma.Decimal(detail.previousReading);
   const present = new Prisma.Decimal(detail.presentReading);
@@ -43,7 +36,6 @@ export function assertUtilityBillType(type: BillType): void {
   }
 }
 
-/** Numbers stored as strings so the Json column never loses precision. */
 export function toUtilityDetailJson(detail: UtilityDetailDTO): Prisma.InputJsonObject {
   return {
     periodFrom: detail.periodFrom,

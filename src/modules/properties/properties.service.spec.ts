@@ -53,9 +53,9 @@ describe('PropertiesService', () => {
         {
           ...baseProperty,
           units: [
-            { id: 'u1', leases: [{ bills: [] }] }, // occupied, settled
-            { id: 'u2', leases: [{ bills: [{ id: 'b1' }] }] }, // occupied, overdue
-            { id: 'u3', leases: [] }, // vacant
+            { id: 'u1', leases: [{ bills: [] }] },
+            { id: 'u2', leases: [{ bills: [{ id: 'b1' }] }] },
+            { id: 'u3', leases: [] },
           ],
         },
       ]);

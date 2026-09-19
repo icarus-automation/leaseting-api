@@ -2,10 +2,6 @@ import { z } from 'zod';
 
 import { type DatasetResult, type DatasetRow, defineDataset } from './dataset.types';
 
-/**
- * A stand-in dataset for tests, shaped like a real one: a name to read, a date
- * to sort, two money columns to total, and a count.
- */
 export const fixtureDataset = defineDataset({
   id: 'fixture',
   title: 'Fixture Rows',

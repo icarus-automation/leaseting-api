@@ -25,38 +25,19 @@ import {
 } from './render-theme.const';
 
 const PAGE_MARGIN = 48;
-/** Room for the footer rule and its one line of text. */
 const FOOTER_MARGIN = 54;
-/** A4 width (595.28pt) less both margins — canvas nodes need a real number. */
 const CONTENT_WIDTH = 595.28 - PAGE_MARGIN * 2;
-/** Columns of figures read better at a fixed width than fighting over `*`. */
 const NUMERIC_COLUMN_WIDTH = 70;
-/**
- * Cell padding and rules, which pdfmake adds *outside* the widths it is given.
- *
- * Must match TABLE_LAYOUT below. Leaving it out is what pushed a six-column
- * table off the right edge of the page: the widths summed to exactly the
- * content width, and then 14pt of padding per column was added on top.
- */
 const CELL_PADDING_X = 14;
 const V_LINE_WIDTH = 0.4;
-/** Narrow enough for "4B", wide enough not to wrap it. */
 const MIN_TEXT_COLUMN_WIDTH = 44;
-/** Past this a column is long prose; more width buys nothing but empty page. */
 const MAX_TEXT_WEIGHT = 45;
-/** The gutter between signature columns, and what the rules under them lose. */
 const SIGNATURE_GUTTER = 24;
-/** The heading level that reads as a minor sub-head, set in small caps. */
 const SUBHEAD_LEVEL = 3;
 
 const FONT_DIR = resolve(dirname(require.resolve('pdfmake/fonts/Roboto.js')), 'Roboto') + sep;
 
 pdfMake.setFonts(robotoFonts as never);
-// The document definition is assembled from model output. Neither policy is
-// reachable through the spec as it stands — no block carries a URL or a path —
-// but they are what guarantees that stays true if a block type ever gains an
-// image, rather than leaving the process one schema change away from fetching
-// an attacker-chosen URL or reading an arbitrary file off the box.
 pdfMake.setUrlAccessPolicy(() => false);
 pdfMake.setLocalAccessPolicy((path) => resolve(path).startsWith(FONT_DIR));
 
@@ -75,11 +56,9 @@ const STYLES: Record<string, Style> = {
   fieldValue: { fontSize: 9.5, color: INK },
   note: { fontSize: 9.5, color: INK, lineHeight: 1.35 },
   runningHead: { fontSize: 8, color: MUTED },
-  /** The provenance line under a table — deliberately quieter than a note. */
   scope: { fontSize: 8, color: MUTED, italics: true },
 };
 
-/** Hairline grid in the border tone, with the header row underlined properly. */
 const TABLE_LAYOUT: ContentTable['layout'] = {
   hLineWidth: (index, node) => (index === 0 || index === node.table.body.length ? 0.7 : 0.4),
   vLineWidth: () => V_LINE_WIDTH,
@@ -91,7 +70,6 @@ const TABLE_LAYOUT: ContentTable['layout'] = {
   paddingRight: () => CELL_PADDING_X / 2,
   fillColor: (rowIndex, node) => {
     if (rowIndex < (node.table.headerRows ?? 0)) return TINT;
-    // Zebra only past the header, so the first data row never reads as one.
     return rowIndex % 2 === 0 ? ZEBRA : null;
   },
 };
@@ -99,14 +77,11 @@ const TABLE_LAYOUT: ContentTable['layout'] = {
 export interface PdfRenderInput {
   spec: DocumentSpec;
   organizationName: string;
-  /** Signed-in user; printed in the footer so a stray copy is traceable. */
   preparedBy: string;
   generatedAt: Date;
-  /** Rows behind the spec's dataset block, already projected to columns. */
   data: RenderTable | null;
 }
 
-/** Renders the spec to PDF bytes. */
 export async function renderPdf(input: PdfRenderInput): Promise<Buffer> {
   const created = pdfMake.createPdf(buildDefinition(input));
   return created.getBuffer();
@@ -132,10 +107,6 @@ function buildDefinition(input: PdfRenderInput): TDocumentDefinitions {
   };
 }
 
-/**
- * Page 1 carries the letterhead in the body, so it only needs the running head
- * from page 2 on.
- */
 function runningHead(currentPage: number, title: string, organizationName: string): Content | undefined {
   if (currentPage === 1) return undefined;
   return {
@@ -181,14 +152,6 @@ function titleBlock(spec: DocumentSpec): Content[] {
   return [title, { text: spec.subtitle, style: 'subtitle', margin: [0, 0, 0, 12] }];
 }
 
-/**
- * One block, drawn.
- *
- * A lookup keyed by block type rather than a switch, and typed as a total
- * `Record` over the union: a block type added to the spec is then a compile
- * error here and in the spreadsheet renderer, instead of a block that silently
- * renders as nothing in one of the two files.
- */
 const BLOCK_RENDERERS: {
   [Type in DocumentBlock['type']]: (
     block: Extract<DocumentBlock, { type: Type }>,
@@ -203,10 +166,6 @@ const BLOCK_RENDERERS: {
 
   paragraph: (block) => ({ text: block.text, style: 'body', margin: [0, 0, 0, 8] }),
 
-  // Copied, not passed through: pdfmake rewrites the array it is handed,
-  // replacing each string with its own inline object. Handing it the spec's own
-  // array leaves the caller holding a mutated document — invisible while only
-  // one renderer runs per request, and a corrupted spec the moment that changes.
   bullets: (block) => ({ ul: [...block.items], style: 'body', margin: [0, 0, 0, 8] }),
 
   numbered: (block) => ({ ol: [...block.items], style: 'body', margin: [0, 0, 0, 8] }),
@@ -231,16 +190,11 @@ const BLOCK_RENDERERS: {
 
   table: (block) => renderTable(fromTableBlock(block)),
 
-  // Null when retrieval came back empty-handed. The service drops the block in
-  // that case, so this is only a belt against a spec that reached the renderer
-  // unresolved.
   dataset: (_block, data) => (data ? renderTable(data) : { text: '' }),
 
   note: (block) => ({
     margin: [0, 2, 0, 10],
     table: { widths: ['*'], body: [[{ text: block.text, style: 'note', margin: [4, 2, 2, 2] }]] },
-    // Accent bar down the left edge only — the box reads as an aside without a
-    // full border boxing it in.
     layout: {
       hLineWidth: () => 0,
       vLineWidth: (index) => (index === 0 ? 2.5 : 0),
@@ -270,13 +224,10 @@ const BLOCK_RENDERERS: {
 };
 
 function renderBlock(block: DocumentBlock, data: RenderTable | null): Content {
-  // The map is keyed by the same union the block came from, so the handler and
-  // the block it is given always describe the same block type.
   const render: (block: never, data: RenderTable | null) => Content = BLOCK_RENDERERS[block.type];
   return render(block as never, data);
 }
 
-/** Each signature column loses its share of the gutters between them. */
 function signatureRuleWidth(columns: number): number {
   return (CONTENT_WIDTH - SIGNATURE_GUTTER * (columns - 1)) / columns;
 }
@@ -284,8 +235,6 @@ function signatureRuleWidth(columns: number): number {
 function renderTable(table: RenderTable): Content {
   const grid = tableGrid(table);
 
-  // Directly under the rows it describes, not in a page footer: a reader who
-  // acts on the table has already passed this line by the time it matters.
   const stack: Content[] = [
     ...(table.caption ? [{ text: table.caption, style: 'h3', margin: [0, 6, 0, 5] } as Content] : []),
     grid,
@@ -295,7 +244,6 @@ function renderTable(table: RenderTable): Content {
   return stack.length === 1 ? grid : { stack };
 }
 
-/** The ruled grid itself, without the caption or provenance line around it. */
 function tableGrid(table: RenderTable): Content {
   const numeric = numericColumns(table);
   const lastRowIndex = table.rows.length - 1;
@@ -319,7 +267,6 @@ function tableGrid(table: RenderTable): Content {
     margin: [0, 0, 0, table.scope ? 4 : 10],
     table: {
       headerRows: 1,
-      // Repeat the header when a long table spills onto the next page.
       keepWithHeaderRows: 1,
       dontBreakRows: true,
       widths: columnWidths(table, numeric),
@@ -329,31 +276,16 @@ function tableGrid(table: RenderTable): Content {
   };
 }
 
-/** Alignment is decided per column upstream; this reads it back for the header. */
 function numericColumns(table: RenderTable): boolean[] {
   return table.columns.map(
     (_, index) => table.rows.length > 0 && table.rows.every((row) => row[index]?.align === 'right'),
   );
 }
 
-/**
- * Figures get a fixed width; text columns split what is left in proportion to
- * how much text they actually hold.
- *
- * An even split is what `'*'` would give, and it is wrong in the common case:
- * a "Unit" column of "4B" and a "Tenant" column of full names are not worth
- * the same page. Sharing by content keeps names on one line and stops a table
- * running to three times the pages it needs.
- *
- * Widths are explicit numbers rather than `'auto'` so the total can never
- * exceed the page, whatever ends up in the cells.
- */
 function columnWidths(table: RenderTable, numeric: boolean[]): (string | number)[] {
   const textIndexes = numeric.flatMap((isNumeric, index) => (isNumeric ? [] : [index]));
   const available = gridWidth(numeric.length) - numeric.filter(Boolean).length * NUMERIC_COLUMN_WIDTH;
 
-  // A table that is almost all figures, or one too narrow to give text columns
-  // a usable share — an even split is the honest fallback for both.
   if (textIndexes.length === 0 || available < textIndexes.length * MIN_TEXT_COLUMN_WIDTH) {
     return numeric.map(() => '*');
   }
@@ -363,8 +295,6 @@ function columnWidths(table: RenderTable, numeric: boolean[]): (string | number)
   );
   const totalWeight = [...weights.values()].reduce((sum, weight) => sum + weight, 0) || 1;
 
-  // Floor every text column first, then share only the surplus by weight, so
-  // a narrow column stays readable instead of being squeezed to nothing.
   const surplus = available - textIndexes.length * MIN_TEXT_COLUMN_WIDTH;
   return numeric.map((isNumeric, index) =>
     isNumeric
@@ -373,18 +303,10 @@ function columnWidths(table: RenderTable, numeric: boolean[]): (string | number)
   );
 }
 
-/**
- * What is actually left for cell *content* once the grid takes its share.
- *
- * pdfmake treats `widths` as content widths and adds padding and rules around
- * them, so the page budget has to be reduced before anything is distributed —
- * otherwise every table is over by 14pt per column and the last one is clipped.
- */
 function gridWidth(columns: number): number {
   return CONTENT_WIDTH - columns * CELL_PADDING_X - (columns + 1) * V_LINE_WIDTH;
 }
 
-/** Longest value in a column, header included — the width it wants. */
 function longestCell(table: RenderTable, index: number): number {
   return table.rows.reduce(
     (longest, row) => Math.max(longest, row[index]?.text.length ?? 0),

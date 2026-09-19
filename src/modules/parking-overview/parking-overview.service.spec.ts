@@ -263,7 +263,6 @@ describe('ParkingOverviewService', () => {
         data: expect.objectContaining({ confirmedById: ADMIN }) as object,
       });
       expect(result.confirmedByName).toBe('Admin One');
-      // The snapshot is what the guard was held to; confirming does not move it.
       expect(result.expectedCash).toBe('500.00');
       expect(result.variance).toBe('-20.00');
     });
@@ -295,11 +294,11 @@ describe('ParkingOverviewService', () => {
   describe('getSummary', () => {
     it('counts the floor and totals the cash taken today', async () => {
       client.parkingSession.count
-        .mockResolvedValueOnce(4) // in park
-        .mockResolvedValueOnce(1); // voids today
+        .mockResolvedValueOnce(4)
+        .mockResolvedValueOnce(1);
       client.parkingShift.count
-        .mockResolvedValueOnce(2) // open shifts
-        .mockResolvedValueOnce(3); // pending confirm
+        .mockResolvedValueOnce(2)
+        .mockResolvedValueOnce(3);
       client.parkingSession.aggregate.mockResolvedValue({
         _count: { _all: 7 },
         _sum: { feeAmount: new Prisma.Decimal('910.50') },

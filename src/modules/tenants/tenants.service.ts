@@ -3,7 +3,7 @@ import { BillStatus, BillType, Prisma, Tenant } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { activeLeaseFilter } from '../../common/utils/lease-filters.util';
+import { activeLeaseFilter } from '../leases/lease-filters.util';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { TenantArrears, fetchTenantArrears, tenantIdsOwingAtLeast } from '../reports/tenant-arrears.query';
@@ -24,19 +24,9 @@ export interface TenantResponse {
   updatedAt: Date;
 }
 
-/**
- * A tenant as the grid renders them: the record, plus what they owe right now.
- *
- * The balance rides on the list rather than being fetched per row because it
- * is the one thing every list of tenants is read for, and because the filters
- * that narrow this grid ("owes more than ₱1,000") have to agree with the
- * number printed beside them.
- */
 export interface TenantListItem extends TenantResponse {
-  /** Outstanding across every lease, netted against payments. */
   outstandingBalance: Prisma.Decimal;
   unpaidBillCount: number;
-  /** Days past due on the oldest open bill; 0 when nothing is late. */
   maxDaysOverdue: number;
 }
 
@@ -61,26 +51,17 @@ export interface TenantLeaseItem {
     unitNo: string;
     property: { id: string; name: string };
   };
-  /** Ordered by dueDate descending — powers the profile's billing history. */
   bills: TenantLeaseBillItem[];
 }
 
 export interface TenantDetail extends TenantResponse {
   leases: TenantLeaseItem[];
   documents: TenantDocumentResponse[];
-  /** Sum of UNPAID bill amounts across all of the tenant's leases. */
   outstandingBalance: Prisma.Decimal;
   unpaidBillCount: number;
-  /** Earliest UNPAID due date (past-due counts), or null when settled. */
   nextDueDate: Date | null;
 }
 
-/**
- * Archived tenants are real records a manager may legitimately want back —
- * last year's occupants, a move-out list — so the scope is offered rather than
- * the flag being hidden. Anything unrecognised reads as "active", matching the
- * behaviour every existing caller already relies on.
- */
 function archivedWhere(scope: TenantScope | undefined): Prisma.TenantWhereInput {
   if (scope === 'all') return {};
   return { isArchived: scope === 'archived' };
@@ -117,17 +98,12 @@ export class TenantsService {
 
   async getAllTenants(query: FilterTenantsDTO): Promise<PaginatedResponse<TenantListItem>> {
     const today = dateOnlyToday();
-    // A floor on a balance is meaningless against tenants who have none, so it
-    // implies the flag rather than needing both to be sent.
     const wantsArrears =
       query.hasBalance === true ||
       query.balanceMin !== undefined ||
       query.billType !== undefined ||
       query.overdueOnly === true;
 
-    // Computed over the whole organization only when arrears actually narrow
-    // the list. Otherwise the page is selected first and priced after, which
-    // keeps an unfiltered grid off a full read of every open bill.
     const narrowing = wantsArrears
       ? await fetchTenantArrears(this.tenantPrisma.client, {
           asOf: today,
@@ -154,8 +130,6 @@ export class TenantsService {
     const [tenants, total] = await Promise.all([
       this.tenantPrisma.client.tenant.findMany({
         where,
-        // Newest first — a freshly added tenant lands at the top of the list
-        // instead of popping in mid-table under alphabetical order.
         orderBy: [{ createdAt: 'desc' }, { lastName: 'asc' }],
         skip: (query.page - 1) * query.limit,
         take: query.limit,

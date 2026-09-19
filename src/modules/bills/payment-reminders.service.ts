@@ -8,8 +8,8 @@ import {
 import { Cron } from '@nestjs/schedule';
 import { BillStatus, Prisma, SmsLogOrigin, SmsLogStatus } from '@prisma/client';
 
-import { billLabel } from '../../common/constants/bill-type-labels.const';
-import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../common/constants/confirmed-payment.const';
+import { billLabel } from './bill-type-labels.const';
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from './confirmed-payment.const';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { PrismaService } from '../../core/database/prisma.service';
 import { withTenantContext } from '../../core/database/tenant-context';
@@ -17,20 +17,10 @@ import { normalizePhMobile } from '../../core/sms/ph-mobile.util';
 import { SmsService } from '../../core/sms/sms.service';
 import { addDaysUtc, diffDaysUtc } from './billing-period.util';
 
-/** Reminders start this many days before the due date. */
 const PRE_DUE_LEAD_DAYS = 3;
-/** Overdue nudges repeat weekly… */
 const OVERDUE_INTERVAL_DAYS = 7;
-/** …up to ~90 days, after which a bill stops texting forever. */
 const MAX_OVERDUE_STAGE = 12;
 
-/**
- * The single reminder stage a bill is eligible for on a given day, or null
- * when it isn't due for any. Each stage is sent at most once (SmsLog dedupe),
- * and only the HIGHEST eligible stage is ever considered — so a bill gets at
- * most one SMS per day and downtime never causes a catch-up burst: missed
- * stages are simply superseded by the current one.
- */
 export function reminderStage(dueDate: Date, today: Date): string | null {
   const daysOverdue = diffDaysUtc(dueDate, today);
   if (daysOverdue >= OVERDUE_INTERVAL_DAYS) {
@@ -42,22 +32,14 @@ export function reminderStage(dueDate: Date, today: Date): string | null {
   return null;
 }
 
-/** What a hand-sent chase reports back, so the caller can toast the outcome. */
 export interface ManualReminderResult {
   ok: boolean;
-  /** Ladder stage the send stood in for, or MANUAL when outside the ladder. */
   stage: string;
   recipient: string;
   body: string;
   error: string | null;
 }
 
-/**
- * Stage recorded when a manual chase happens outside the ladder's reach — more
- * than PRE_DUE_LEAD_DAYS before the due date. It deliberately matches no
- * scheduled stage, so texting someone early never suppresses the reminder they
- * are still due to get.
- */
 const MANUAL_STAGE = 'MANUAL';
 
 export type ReminderBill = Prisma.BillGetPayload<{
@@ -77,13 +59,6 @@ export type ReminderBill = Prisma.BillGetPayload<{
   };
 }>;
 
-/**
- * Daily 09:00 Manila payment-reminder texts over the existing Semaphore
- * gateway. Same org-iteration pattern as RentBillingService; a no-op when the
- * gateway isn't configured. Delivery attempts land in SmsLog with the bill and
- * stage, which doubles as the "already sent" marker — only SENT counts, so a
- * FAILED attempt retries on the next run.
- */
 @Injectable()
 export class PaymentRemindersService {
   private readonly logger = new Logger(PaymentRemindersService.name);
@@ -126,19 +101,6 @@ export class PaymentRemindersService {
     }
   }
 
-  /**
-   * Chase one bill now, from a report, outside the daily run.
-   *
-   * The log records the ladder stage the bill currently stands at rather than a
-   * marker of its own, so tonight's scheduled text for that same stage is
-   * suppressed by the existing dedupe — a tenant chased by hand is not also
-   * chased by the cron a few hours later. `origin` is what keeps the two
-   * distinguishable afterwards.
-   *
-   * Provider failures come back as `ok: false` rather than throwing: the
-   * attempt is a real, logged event and the caller needs to report it, not
-   * retry it. Only refusals that the operator can act on throw.
-   */
   async sendManualReminder(organizationId: string, billId: string): Promise<ManualReminderResult> {
     if (!this.sms.isConfigured) {
       throw new ServiceUnavailableException('The SMS gateway is not configured for this environment');
@@ -233,7 +195,6 @@ export class PaymentRemindersService {
     });
     if (bills.length === 0) return 0;
 
-    // One query instead of per-bill lookups: every stage already SENT.
     const sentLogs = await db.smsLog.findMany({
       where: {
         billId: { in: bills.map((bill) => bill.id) },
@@ -248,8 +209,6 @@ export class PaymentRemindersService {
     for (const bill of bills) {
       const stage = reminderStage(bill.dueDate, today);
       if (!stage || alreadySent.has(`${bill.id}:${stage}`)) continue;
-      // Silently skip numbers Semaphore can't deliver to — logging a FAILED
-      // row every day for a landline would just be noise.
       if (!normalizePhMobile(bill.lease.tenant.contactNo)) continue;
 
       const body = buildReminderBody(bill, organizationName, today);
@@ -273,11 +232,6 @@ export class PaymentRemindersService {
   }
 }
 
-/**
- * Summary only, ≤160 chars where the org name allows (one SMS credit). The
- * wording follows the actual calendar, not the stage name — a DUE stage that
- * fires late (server was off on the due date) still reads "overdue".
- */
 export function buildReminderBody(bill: ReminderBill, organizationName: string, today: Date): string {
   const orgTag = organizationName.slice(0, 24);
   const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));

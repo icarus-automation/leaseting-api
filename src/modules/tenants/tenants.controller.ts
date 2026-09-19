@@ -30,7 +30,6 @@ export class TenantsController {
     private readonly leaseRisk: LeaseRiskService,
   ) {}
 
-  // multipart/form-data; optional `photo` file (tenant portrait).
   @Post()
   @UseInterceptors(FileInterceptor('photo'))
   async createTenant(
@@ -45,13 +44,6 @@ export class TenantsController {
     return this.tenantsService.getAllTenants(query);
   }
 
-  /**
-   * How this tenant is paying, and whether the lease looks like it will renew.
-   *
-   * A separate call from the profile on purpose: the bands need a year of
-   * bills and their payments, which is a heavier read than the profile itself,
-   * and the page is useful before the badge arrives.
-   */
   @Get(':id/risk')
   async getTenantRisk(@Param('id', ParseUUIDPipe) id: string): Promise<TenantRiskProfile> {
     return this.leaseRisk.getTenantRisk(id);

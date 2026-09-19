@@ -1,25 +1,3 @@
-/**
- * Measures /document quality against real model calls.
- *
- * Not in the jest suite, for the same reasons as routing.eval.ts: it costs
- * money and is allowed to be flaky. Run after any change to the document
- * prompt or to KIT_MODEL_DOCUMENT:
- *
- *   bun test/evals/document.eval.ts
- *   bun test/evals/document.eval.ts --model openrouter:anthropic/claude-haiku-4.5
- *
- * The checks are deliberately mechanical. "Is this a good document" is not
- * something a script can judge, but the four failures that actually shipped
- * are all structural and all detectable:
- *
- *  - retyping rows into a literal table instead of placing a dataset block,
- *    which puts a language model back in the path of a peso figure;
- *  - filling a document with em-dashes when real records were supplied — the
- *    blank notice addressed to a named tenant;
- *  - reaching for a blank fill-in form when a lookup returned nothing, rather
- *    than reporting that nothing matched;
- *  - ignoring the format the user asked for.
- */
 import 'dotenv/config';
 import { createDeepSeek } from '@ai-sdk/deepseek';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
@@ -44,7 +22,6 @@ import type { DatasetResult, DatasetRow } from '../../src/modules/kit/data/datas
 
 const CONCURRENCY = 3;
 
-/** Anything that renders as "there is nothing here". */
 const PLACEHOLDER = /^(|—|–|-{1,3}|n\/?a|tbd|to be filled|_+|\[.*\]|\{.*\}|x{2,}|\.{2,})$/i;
 
 type Fixture = 'many' | 'one' | 'empty' | 'none';
@@ -52,31 +29,12 @@ type Fixture = 'many' | 'one' | 'empty' | 'none';
 interface DocCase {
   ask: string;
   fixture: Fixture;
-  /**
-   * The medium this document will be rendered in.
-   *
-   * An input, not an assertion. resolveFormat() decides it from the router's
-   * shape before the design call ever runs, and it is unit-tested there — what
-   * is worth measuring here is whether the model writes something that suits
-   * the container once told.
-   */
   format: 'PDF' | 'XLSX';
   expect: {
-    /** Whether the spec must place (true) or must omit (false) a dataset block. */
     datasetBlock?: boolean;
-    /** Literal table rows the model typed itself. */
     maxTypedRows?: number;
-    /** Empty-looking cells. A blank form is allowed them; a real document is not. */
     maxPlaceholders?: number;
-    /**
-     * Figures the model wrote into prose while a dataset block carries the
-     * real ones. Zero for any multi-row document: this is the check for the
-     * note reading "Total outstanding: ₱7,525.00" sitting directly above a
-     * table whose own total row read ₱13,403.56, because the model had added
-     * up the three sample rows it was shown.
-     */
     maxProseFigures?: number;
-    /** Header fields duplicating what the renderer stamps on every page. */
     maxStampFields?: number;
   };
 }
@@ -118,9 +76,6 @@ const CASES: DocCase[] = [
       maxStampFields: 0,
     },
   },
-  // The blank-notice regression: one real row, and the document must use it.
-  // Prose figures are expected here — a notice that does not say what is owed
-  // is the bug this case was written for.
   {
     ask: 'for Maria Santos create a notice that I can send to her, with her balance included',
     fixture: 'one',
@@ -133,14 +88,12 @@ const CASES: DocCase[] = [
     format: 'PDF',
     expect: { maxPlaceholders: 1, maxStampFields: 0 },
   },
-  // Looked, found nothing: report it, do not hand back an empty grid to fill.
   {
     ask: 'a list of unpaid tenants',
     fixture: 'empty',
     format: 'XLSX',
     expect: { datasetBlock: false, maxTypedRows: 0, maxPlaceholders: 2 },
   },
-  // A blank form is the one case where placeholders are the point.
   {
     ask: 'a blank move-in inspection checklist I can print',
     fixture: 'none',
@@ -192,10 +145,8 @@ function systemFor(testCase: DocCase): string {
   );
 }
 
-/** A peso amount, or a bare figure with grouping — what a total looks like. */
 const PROSE_FIGURE = /₱\s?\d|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b/g;
 
-/** Header labels the renderer already stamps on every page of every file. */
 const STAMP_FIELD = /^(prepared\s*(by|for)|date|generated(\s*on)?|company|report\s*date)$/i;
 
 function inspect(spec: DocumentSpec) {
@@ -207,8 +158,6 @@ function inspect(spec: DocumentSpec) {
   const cells = [...typedRows.flat(), ...fields.map((item) => item.value)];
   const placeholders = cells.filter((cell) => PLACEHOLDER.test(cell.trim())).length;
 
-  // Prose only: the title, the running text and the field values. Table cells
-  // are excluded because a figure there is a figure the model was given.
   const prose = [
     spec.title,
     spec.subtitle ?? '',
@@ -285,7 +234,6 @@ async function runCase(model: ReturnType<typeof resolveModel>, testCase: DocCase
       messages: [{ role: 'user', content: testCase.ask }],
       maxOutputTokens: 8_000,
       maxRetries: 2,
-      // Must match AiService, or the eval measures a pipeline nobody runs.
       experimental_repairText: ({ text }) => Promise.resolve(unwrapJson(text)),
       abortSignal: AbortSignal.timeout(120_000),
     });

@@ -12,25 +12,10 @@ const params = z.object({
   propertyId: idSchema,
   tenantId: idSchema,
   search: searchSchema,
-  /** "who is more than a month late" — 30, not a separate dataset. */
   minDaysOverdue: z.coerce.number().int().min(0).optional().catch(undefined),
-  /**
-   * Drop bills that are not yet due.
-   *
-   * The dataset is "money owed", which includes rent raised ahead of its due
-   * date — correct for a statement, wrong for a chase list, and the reason a
-   * collection PDF once carried a row reading "-20 days overdue". Set it when
-   * the request is about lateness rather than about balances.
-   */
   overdueOnly: flagSchema,
 });
 
-/**
- * Money owed, worst first.
- *
- * Reads through the same query as the AR aging report, so a balance Kit prints
- * and a balance the Reports screen shows are the same number by construction.
- */
 export const unpaidBillsDataset = defineDataset({
   id: 'unpaid_bills',
   title: 'Unpaid Bills',
@@ -100,7 +85,6 @@ export const unpaidBillsDataset = defineDataset({
           (!filters.overdueOnly || row.daysOverdue > 0) &&
           matchesName(row.tenantName, filters.search),
       )
-      // Oldest debt first: the list exists to be worked from the top down.
       .sort((a, b) => b.daysOverdue - a.daysOverdue)
       .slice(0, limit);
   },

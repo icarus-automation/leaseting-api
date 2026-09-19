@@ -30,7 +30,6 @@ export class CreateBillDTO {
   @MaxLength(2000)
   notes?: string;
 
-  // When present (electricity/water), the server computes `amount` from it.
   @IsOptional()
   @ValidateNested()
   @Type(() => UtilityDetailDTO)

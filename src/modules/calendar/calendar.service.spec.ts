@@ -32,7 +32,6 @@ describe('CalendarService', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
-    // Already Sep 5 in Manila while the UTC date is still Sep 4.
     jest.useFakeTimers().setSystemTime(new Date('2026-09-04T16:30:00Z'));
     client.lease.findMany.mockResolvedValue([]);
     client.bill.findMany.mockResolvedValue([]);

@@ -17,7 +17,6 @@ export interface CurrentUserResponse {
   image?: string | null;
   role?: string | null;
   organizationRole: string | null;
-  /** Which client app this session belongs to. Clients reject the ones that are not theirs. */
   audience: Audience;
   features: { sms: boolean };
 }

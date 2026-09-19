@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { Prisma } from '@prisma/client';
 
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { activeLeaseFilter } from '../../common/utils/lease-filters.util';
+import { activeLeaseFilter } from '../leases/lease-filters.util';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -19,11 +19,8 @@ export interface UtilityRunPreviewRow {
   leaseId: string;
   unitNo: string;
   tenantName: string;
-  /** The lease's monthly due day — each bill falls due on it, like rent. */
   dueDay: number;
-  /** The last utility bill's present reading — this run's starting point. */
   previousReading: string | null;
-  /** End of the period that reading covered, for staff sanity checks. */
   lastPeriodTo: string | null;
 }
 
@@ -44,11 +41,6 @@ interface StoredReading {
   periodTo?: string;
 }
 
-/**
- * Batch monthly utility billing for one property: staff enter this month's
- * meter readings against auto-carried previous readings, and every bill is
- * computed and created in one transaction.
- */
 @Injectable()
 export class UtilityRunsService {
   constructor(
@@ -67,7 +59,6 @@ export class UtilityRunsService {
     const leases = await this.activePropertyLeases(query.propertyId);
     if (leases.length === 0) return [];
 
-    // Latest reading-carrying bill per lease in one query.
     const lastBills = await this.tenantPrisma.client.bill.findMany({
       where: {
         type: query.type,
@@ -113,9 +104,6 @@ export class UtilityRunsService {
     const organizationId = this.tenantPrisma.organizationId;
 
     return runInTenantTransaction(this.prisma, organizationId, async (tx) => {
-      // Rerunning a month must not double-bill: rows already billed for this
-      // period are reported back as skipped, everything else is created. The
-      // (leaseId, type, billingPeriod) unique backstops concurrent runs.
       const existing = await tx.bill.findMany({
         where: { type: body.type, billingPeriod, leaseId: { in: body.rows.map((row) => row.leaseId) } },
         select: { leaseId: true },
@@ -161,8 +149,6 @@ export class UtilityRunsService {
             leaseId: row.leaseId,
             type: body.type,
             amount: breakdown.netDue,
-            // Utilities fall due on the tenant's own lease due day, in the
-            // billed month — exactly like rent (dueDay clamped to month length).
             dueDate: rentDueDate(billingPeriod, lease.dueDay),
             billingPeriod,
             utilityDetail: toUtilityDetailJson(detail),
@@ -176,7 +162,6 @@ export class UtilityRunsService {
     });
   }
 
-  /** Exactly one rate source: direct ₱/unit, or provider total ÷ consumption. */
   private resolveRate(body: CreateUtilityRunDTO): { perUnit: number; derived: boolean } {
     const hasDirect = body.ratePerUnit != null;
     const hasDerived = body.totalBillAmount != null && body.totalConsumption != null;

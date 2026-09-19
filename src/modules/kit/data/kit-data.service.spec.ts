@@ -7,9 +7,6 @@ import { findDataset } from './dataset-catalog';
 import { KitDataService } from './kit-data.service';
 import type { DatasetRow, KitDataset } from './dataset.types';
 
-// Only findDataset is faked. catalogPrompt has to stay real: planPrompt builds
-// the router's system message from it, and a stubbed module would make these
-// tests pass against a prompt that does not exist.
 jest.mock('./dataset-catalog', () => ({
   ...jest.requireActual<typeof import('./dataset-catalog')>('./dataset-catalog'),
   findDataset: jest.fn(),
@@ -25,12 +22,6 @@ const request = {
   limit: 25,
 };
 
-/**
- * The queries themselves are exercised by the dataset suites; what matters
- * here is the classification. Every one of these branches owes the user a
- * different answer, and two of them were previously indistinguishable — which
- * is what produced a blank spreadsheet that read as a finished list.
- */
 function build(options: {
   plan?: DataPlan;
   planError?: Error;
@@ -92,6 +83,25 @@ describe('KitDataService.read', () => {
     expect(outcome.shape).toBeNull();
   });
 
+  it('executes a supplied plan without routing the request again', async () => {
+    const plan: DataPlan = {
+      topic: 'in_scope',
+      shape: 'list',
+      dataset: 'unpaid_bills',
+      params: { overdueOnly: true },
+    };
+    const { service, object, run } = build({
+      plan: { topic: 'off_topic', dataset: null, params: null },
+      rows: [{ tenantName: 'J. Santos' }],
+    });
+
+    const outcome = await service.read({ ...request, plan });
+
+    expect(object).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledWith(expect.anything(), { overdueOnly: true }, 26);
+    expect(outcome.kind).toBe('records');
+  });
+
   it('reports records when the router picks a dataset that returns rows', async () => {
     const { service } = build({
       plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: {} },
@@ -129,8 +139,6 @@ describe('KitDataService.read', () => {
     expect(outcome.result.truncated).toBe(true);
   });
 
-  // The blank-notice regression: a misspelled name found nothing, and the
-  // document was built anyway with every figure left as an em-dash.
   it('reports no_match when a named lookup finds nobody', async () => {
     const { service } = build({
       plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: { search: 'Felix Angular' } },
@@ -147,7 +155,6 @@ describe('KitDataService.read', () => {
       plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: { minDaysOverdue: 30 } },
       rows: [],
     });
-    // "Nobody is 30 days overdue" is a finding worth putting in a document.
     expect((await service.read(request)).kind).toBe('records');
   });
 
@@ -176,9 +183,6 @@ describe('KitDataService.read', () => {
     expect((await service.read(request)).kind).toBe('no_records_needed');
   });
 
-  // The regression that produced a blank fill-it-in spreadsheet: a router that
-  // failed used to be indistinguishable from one that said "no data needed",
-  // and /document went on to build a template as if none had been wanted.
   it('reports unavailable — not "no records needed" — when the router call fails', async () => {
     const { service } = build({
       planError: new ServiceUnavailableException('Kit came back empty. Try rephrasing.'),

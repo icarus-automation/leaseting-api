@@ -9,12 +9,6 @@ interface StepEntry {
 
 type StepsState = Partial<Record<OnboardingStepKey, StepEntry>>;
 
-/**
- * Shape of the pre-reorg `lease-terms` step: one unit, one rent figure, and
- * advance/deposit expressed as multiples of it. The wizard now splits that
- * across `overview` (unit + dates), `lease-terms` (itemised rent charges) and
- * `deposit` (advance + deposit months).
- */
 interface LegacyLeaseTerms {
   unitId?: string;
   startDate?: string;
@@ -25,7 +19,6 @@ interface LegacyLeaseTerms {
   depositMonths?: number;
 }
 
-/** Short-lived interim shape where the deposit was an itemised charge list. */
 interface ItemisedDeposit {
   advanceMonths?: number;
   holdsDeposit?: boolean;
@@ -40,22 +33,11 @@ function line(name: string, billType: BillType, amount: number): ChargeLineDTO {
   return { name, billType, amount };
 }
 
-/** Months of rent a fixed amount represents, rounded up so nothing is lost. */
 function monthsFor(amount: number, monthlyRent: number): number {
   if (amount <= 0 || monthlyRent <= 0) return 0;
   return Math.min(12, Math.max(1, Math.round(amount / monthlyRent)));
 }
 
-/**
- * Reads a stepsState written before the wizard was reorganised and returns it
- * in the current shape. It runs on read so an onboarding half-finished under
- * the old flow resumes instead of 404-ing on an unknown step key, and the
- * translated data is only persisted the next time the user saves a step.
- *
- * Always returns a fresh object, even when nothing needed translating:
- * callers write the step they just saved into the result, and that must never
- * reach back into the row they read it from.
- */
 export function normalizeLegacyStepsState(stepsState: StepsState): StepsState {
   const next = normalizeItemisedDeposit({ ...stepsState });
 
@@ -98,11 +80,6 @@ export function normalizeLegacyStepsState(stepsState: StepsState): StepsState {
   return next;
 }
 
-/**
- * The deposit step briefly took an itemised list instead of months. Fold those
- * amounts back into a month count against the rent the same onboarding agreed,
- * so the step still validates and completion still bills the right total.
- */
 function normalizeItemisedDeposit(stepsState: StepsState): StepsState {
   const entry = stepsState.deposit;
   if (!entry || !('deposits' in entry.data)) return stepsState;

@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { ParkingRoundingMode, Prisma } from '@prisma/client';
 
-import { pickDefaultTransientRatePlan } from '../../common/utils/rate-plan-order.util';
+import { pickDefaultTransientRatePlan } from '../rate-plans/rate-plan-order.util';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { UpdateParkingRulesDTO } from './dto/update-parking-rules.dto';
 
@@ -10,7 +10,6 @@ export interface ParkingRulesResponse {
   graceMinutes: number;
   roundingMode: ParkingRoundingMode;
   defaultTransientRatePlanId: string | null;
-  /** Prisma Decimal serialises as a string. Unused in v1 runtime. */
   lostTicketFee: string | null;
   createdAt: Date;
   updatedAt: Date;

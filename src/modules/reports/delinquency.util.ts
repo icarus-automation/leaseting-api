@@ -3,35 +3,15 @@ import { Prisma, SmsLogOrigin, SmsLogStatus } from '@prisma/client';
 import { daysBetweenUtc } from '../../common/utils/date.util';
 import { toDateOnly } from './report-format.util';
 
-/**
- * Delinquency: who is habitually late, and what has already been said to them.
- *
- * Aging answers "how much is owed". This answers "who is the problem, and have
- * we done anything about it yet" — the two questions a manager actually has
- * before picking up the phone. Lateness is measured from settled history so it
- * describes behaviour rather than a single bad month, and every reminder the
- * ladder has ever fired is reported next to it so nobody gets chased twice or
- * chased never.
- */
-
-/** Three or more late bills in the window stops being bad luck. */
 const CHRONIC_LATE_THRESHOLD = 3;
-/** Six, or two months past due, is a different conversation. */
 const CRITICAL_LATE_THRESHOLD = 6;
 const CRITICAL_DAYS_OVERDUE = 60;
-/** One late bill is a slip; the list starts at two, or at anything open. */
 const MIN_LATE_TO_LIST = 2;
 
-/**
- * How long after a text a payment still counts as answering it. A week matches
- * the ladder's own cadence, so each stage is judged over the interval it owns
- * before the next one fires.
- */
 export const REMINDER_ATTRIBUTION_DAYS = 7;
 
 export type DelinquencyTier = 'watch' | 'chronic' | 'critical';
 
-/** A bill that has reached its due date within the look-back window. */
 export interface DelinquencyBill {
   billId: string;
   tenantId: string;
@@ -44,7 +24,6 @@ export interface DelinquencyBill {
   payments: { amount: Prisma.Decimal; paidOn: Date }[];
 }
 
-/** One delivery attempt from the reminder ladder. */
 export interface ReminderLog {
   id: string;
   billId: string | null;
@@ -58,7 +37,6 @@ export interface ReminderLog {
 
 export interface ReminderEntry {
   id: string;
-  /** yyyy-MM-dd. */
   sentAt: string;
   stage: string;
   stageLabel: string;
@@ -75,22 +53,15 @@ export interface DelinquencyTenant {
   units: string[];
   tier: DelinquencyTier;
 
-  /** Bills past their due date in the window — the denominator for the rest. */
   billsConsidered: number;
-  /** Settled late, plus everything still open past due. */
   lateCount: number;
   onTimeCount: number;
-  /**
-   * Averaged over settled-late bills only. An open bill has no final lateness
-   * yet, and counting its running total would flatter nobody honestly.
-   */
   avgDaysLate: number | null;
   maxDaysLate: number;
 
   openOverdueCount: number;
   openOverdueAmount: string;
   oldestDaysOverdue: number;
-  /** Oldest open overdue bill — what the Send reminder action targets. */
   chaseBillId: string | null;
 
   reminders: ReminderEntry[];
@@ -103,9 +74,7 @@ export interface ReminderStageStat {
   stage: string;
   stageLabel: string;
   sent: number;
-  /** Sends followed by a payment on that bill inside the attribution window. */
   converted: number;
-  /** 0–100, one decimal. */
   rate: number;
 }
 
@@ -123,11 +92,9 @@ export interface DelinquencyReport {
     openOverdue: string;
     remindersSent: number;
   };
-  /** False when the SMS gateway is unconfigured — the send action hides. */
   smsEnabled: boolean;
 }
 
-/** "Overdue · week 3" beats "OVERDUE_3" on a page a human reads. */
 export function stageLabel(stage: string): string {
   if (stage === 'PRE_DUE') return 'Before due';
   if (stage === 'DUE') return 'On due date';
@@ -136,7 +103,6 @@ export function stageLabel(stage: string): string {
   return week ? `Overdue · week ${week}` : stage;
 }
 
-/** Ladder order, so stages always chart left to right as they actually fire. */
 export function stageRank(stage: string): number {
   if (stage === 'PRE_DUE') return 0;
   if (stage === 'DUE') return 1;
@@ -144,13 +110,6 @@ export function stageRank(stage: string): number {
   return week ? 1 + Number(week) : Number.MAX_SAFE_INTEGER;
 }
 
-/**
- * Per-tenant delinquency profiles, worst first.
- *
- * A tenant earns a place by owing something overdue today or by having been
- * late at least twice in the window; one slip is not a pattern, and a report
- * that lists everyone is a report nobody reads.
- */
 export function buildProfiles(
   bills: DelinquencyBill[],
   logs: ReminderLog[],
@@ -195,8 +154,6 @@ function profileOf(
 
     if (balance.greaterThan(0)) {
       const daysOverdue = daysBetweenUtc(bill.dueDate, asOf);
-      // The caller only supplies bills already past due, but stay defensive:
-      // a not-yet-due bill is neither late nor overdue exposure.
       if (daysOverdue <= 0) continue;
       lateCount += 1;
       openOverdueCount += 1;
@@ -212,8 +169,6 @@ function profileOf(
       (latest, payment) => (latest === null || payment.paidOn > latest ? payment.paidOn : latest),
       null,
     );
-    // Fully covered with no payment rows should not happen; skip rather than
-    // credit an on-time settlement we cannot date.
     if (!settledOn) continue;
 
     const daysLate = daysBetweenUtc(bill.dueDate, settledOn);
@@ -226,8 +181,6 @@ function profileOf(
     }
   }
 
-  // Reminders are fetched against these same bills, so a tenant can never
-  // reach here without one to take their name from.
   if (!identity) return null;
   if (openOverdueCount === 0 && lateCount < MIN_LATE_TO_LIST) return null;
 
@@ -255,10 +208,6 @@ function profileOf(
   };
 }
 
-/**
- * Severity, from the two things that actually change what you do: how long the
- * oldest debt has sat, and how often this has happened before.
- */
 function tierOf(lateCount: number, oldestDaysOverdue: number, openOverdueCount: number): DelinquencyTier {
   if (openOverdueCount > 0 && (oldestDaysOverdue >= CRITICAL_DAYS_OVERDUE || lateCount >= CRITICAL_LATE_THRESHOLD)) {
     return 'critical';
@@ -300,17 +249,6 @@ function groupRemindersByTenant(logs: ReminderLog[]): Map<string, ReminderEntry[
   return byTenant;
 }
 
-/**
- * Which ladder stages actually produce money, by last-touch attribution.
- *
- * A payment is credited to the most recent reminder sent on that bill within
- * the attribution window, and each reminder can be credited at most once. Only
- * delivered sends are counted — a text that never left the building cannot
- * take credit for a payment that followed it.
- *
- * Read it as a signal, not a proof: a tenant paying rent they always intended
- * to pay will still credit whichever text happened to land first.
- */
 export function buildEffectiveness(bills: DelinquencyBill[], logs: ReminderLog[]): ReminderStageStat[] {
   const sentByBill = new Map<string, ReminderLog[]>();
   for (const log of logs) {
@@ -350,7 +288,6 @@ export function buildEffectiveness(bills: DelinquencyBill[], logs: ReminderLog[]
     .sort((a, b) => stageRank(a.stage) - stageRank(b.stage));
 }
 
-/** Newest uncredited reminder that preceded the payment inside the window. */
 function lastReminderBefore(
   sent: ReminderLog[],
   paidOn: Date,
@@ -362,13 +299,11 @@ function lastReminderBefore(
     const gap = daysBetweenUtc(dateOnly(log.sentAt), paidOn);
     if (gap < 0) continue;
     if (gap <= REMINDER_ATTRIBUTION_DAYS) return log;
-    // Older still: everything before this is further away, so stop.
     return null;
   }
   return null;
 }
 
-/** SmsLog.createdAt is a timestamp; payments are date-only. Compare as dates. */
 function dateOnly(timestamp: Date): Date {
   return new Date(toDateOnly(timestamp));
 }

@@ -106,7 +106,6 @@ describe('normalizeSpec — dataset blocks', () => {
 
     const blocks = normalizeSpec(spec).blocks;
     expect(blocks.filter((block) => block.type === 'dataset')).toHaveLength(1);
-    // The first one wins: it is where the model meant the rows to go.
     expect(blocks[0]).toMatchObject({ type: 'dataset', columns: ['tenantName'] });
     expect(blocks).toHaveLength(2);
   });

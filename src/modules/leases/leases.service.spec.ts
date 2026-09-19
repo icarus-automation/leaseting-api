@@ -13,8 +13,6 @@ describe('LeasesService', () => {
     tenant: { findFirst: jest.fn() },
     lease: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn(), count: jest.fn() },
   };
-  // createLease runs inside runInTenantTransaction — hand the callback a tx
-  // backed by the same mocks so the assertions below keep working.
   const prisma = {
     $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
       fn({ ...client, $executeRaw: jest.fn() }),

@@ -9,15 +9,6 @@ import { AUDIENCE_REJECTION, DedicatedAppAudience, audienceOf } from './organiza
 
 type RequestWithSession = Request & { session?: UserSession | null };
 
-/**
- * Default-deny for every non-staff organization role.
- *
- * Hiding a button is not security: staff controllers are closed to Residence
- * Care and parking terminal sessions unless the route opts in with
- * `@AllowAudience(...)`, or names the role in `@OrgRoles`. Portal routes opt
- * in; `/users/me` opts in for every audience so a client can detect that the
- * session belongs to a different app and clear it.
- */
 @Injectable()
 export class AudienceGuard implements CanActivate {
   constructor(

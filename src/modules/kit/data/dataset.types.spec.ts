@@ -13,9 +13,6 @@ describe('flagSchema', () => {
   });
 
   it('reads "false" as false', () => {
-    // The trap this schema exists for: z.coerce.boolean() reads the string
-    // "false" as true, which turns "only tenants who owe something" into
-    // "everyone" without failing anything the user could see.
     expect(flagSchema.parse('false')).toBe(false);
     expect(flagSchema.parse('False')).toBe(false);
   });
@@ -40,8 +37,6 @@ describe('scopeSchema', () => {
 
 describe('idSchema', () => {
   it('drops anything that is not a real id', () => {
-    // The planner has never seen a uuid, so anything here is invented, and an
-    // invented id narrows a report to nothing without saying so.
     expect(idSchema.parse('the-sunrise-property')).toBeUndefined();
     expect(idSchema.parse('123')).toBeUndefined();
   });
@@ -54,8 +49,6 @@ describe('idSchema', () => {
 
 describe('resolveAsOf', () => {
   it('never dates a statement in the future', () => {
-    // Clamped to the app's own today, which is the Manila calendar day rather
-    // than whatever day it currently is in UTC.
     expect(resolveAsOf('2999-01-01')).toEqual(dateOnlyToday());
   });
 

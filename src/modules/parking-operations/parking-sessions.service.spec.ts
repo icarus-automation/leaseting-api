@@ -57,7 +57,6 @@ describe('ParkingSessionsService', () => {
     exitAttendant: null,
   };
 
-  // ₱50 an hour, no tiers and no clock window: the plainest board there is.
   const hourlyPlan = {
     id: 'plan-1',
     name: 'Hourly',
@@ -97,7 +96,6 @@ describe('ParkingSessionsService', () => {
       const data = client.parkingSession.create.mock.calls[0][0].data;
       expect(data).toMatchObject({
         organizationId: 'org-1',
-        // From the shift, not the request: a stub names the gate that printed it.
         terminalId: 'term-1',
         entryShiftId: 'shift-1',
         entryAttendantId: ATTENDANT,
@@ -218,7 +216,6 @@ describe('ParkingSessionsService', () => {
 
       const quote = await service.previewFee('sess-1', {});
 
-      // 150 minutes in, 15 free, 135 billable, ceil to 3 hours at ₱50.
       expect(quote).toMatchObject({
         stayMinutes: 150,
         graceMinutes: 15,

@@ -2,11 +2,11 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { BillStatus, BillType, Prisma, Unit } from '@prisma/client';
 
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { activeLeaseFilter } from '../../common/utils/lease-filters.util';
+import { activeLeaseFilter } from '../leases/lease-filters.util';
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { CreateUnitDTO } from './dto/create-unit.dto';
-import { toRentCharges, type LeaseRentCharge } from './lease-rent-charges.util';
+import { toRentCharges, type LeaseRentCharge } from '../leases/lease-rent-charges.util';
 import { FilterUnitsDTO } from './dto/filter-units.dto';
 import { UpdateUnitDTO } from './dto/update-unit.dto';
 import { UnitOccupancyStatus } from './unit-status.util';
@@ -37,7 +37,6 @@ export interface UnitActiveLease {
   startDate: Date;
   endDate: Date;
   monthlyRent: Prisma.Decimal;
-  /** null for leases written before charges were itemised, or entered by hand. */
   rentCharges: LeaseRentCharge[] | null;
   dueDay: number;
   tenant: {
@@ -50,16 +49,12 @@ export interface UnitActiveLease {
   outstandingBills: UnitOutstandingBill[];
 }
 
-// Payload for the unit summary side panel: vacant units get activeLease null
-// (frontend renders the "Add Tenant" layout); occupied units get the tenant,
-// lease dates, and unpaid bills the mockup shows.
 export interface UnitDetail extends UnitResponse {
   status: UnitOccupancyStatus;
   hasOverdueBills: boolean;
   activeLease: UnitActiveLease | null;
 }
 
-/** Lightweight row for cross-property unit pickers (e.g. onboarding wizard). */
 export interface UnitPickerItem {
   id: string;
   unitNo: string;
@@ -98,8 +93,6 @@ export class UnitsService {
     }
   }
 
-  // Occupancy is derived (active lease today), so the filter runs after the
-  // map rather than in SQL — picker volumes make that a non-issue.
   async getAllUnits(query: FilterUnitsDTO): Promise<UnitPickerItem[]> {
     const today = dateOnlyToday();
     const units = await this.tenantPrisma.client.unit.findMany({
@@ -176,7 +169,6 @@ export class UnitsService {
         data: {
           unitNo: body.unitNo,
           monthlyRent: body.monthlyRent,
-          // null → clear the mapping; undefined → leave untouched.
           mapCoordinates:
             body.mapCoordinates === null
               ? Prisma.DbNull

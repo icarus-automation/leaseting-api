@@ -13,7 +13,6 @@ const EXTRACTION_PROMPT =
   'ratePerKwh is Meralco\'s "per kWh" rate this month. totalConsumption is the billed consumption ' +
   '(kWh or cu.m). previousReading/presentReading are the meter readings when printed.';
 
-// All fields nullable: staff verify everything before anything is saved.
 const receiptScanSchema = z.object({
   provider: z.enum(['meralco', 'maynilad']).nullable(),
   totalAmountDue: z.number().nullable(),
@@ -28,7 +27,6 @@ const receiptScanSchema = z.object({
 
 export type ReceiptScanResult = z.infer<typeof receiptScanSchema>;
 
-/** The same shape as zod's schema, for OpenRouter's structured-output mode. */
 const RESPONSE_JSON_SCHEMA = {
   name: 'utility_receipt',
   strict: true,
@@ -60,12 +58,6 @@ const RESPONSE_JSON_SCHEMA = {
   },
 } as const;
 
-/**
- * Receipt OCR via an OpenRouter vision model. Mirrors SmsService's gating:
- * the feature switches off cleanly when OPENROUTER_API_KEY is unset. Nothing
- * from a scan is persisted — the extraction only prefills form fields that
- * staff review.
- */
 @Injectable()
 export class OpenRouterService {
   private readonly logger = new Logger(OpenRouterService.name);

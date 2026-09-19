@@ -5,7 +5,6 @@ import { normalizePhMobile } from './ph-mobile.util';
 
 export interface SmsSendResult {
   ok: boolean;
-  /** Number the provider was asked to deliver to (normalized 63…). */
   recipient: string | null;
   providerMessageId: string | null;
   error: string | null;
@@ -14,20 +13,10 @@ export interface SmsSendResult {
 const SEMAPHORE_MESSAGES_URL = 'https://api.semaphore.co/api/v4/messages';
 const SEND_TIMEOUT_MS = 10_000;
 
-/**
- * Thin, provider-agnostic SMS sender backed by Semaphore (PH gateway,
- * ~PHP 0.50 per 160-char message). Stateless on purpose: callers own the
- * SmsLog rows since they carry the tenant (organization) context.
- */
 @Injectable()
 export class SmsService {
   private readonly logger = new Logger(SmsService.name);
 
-  /**
-   * SMS features gate off cleanly when the gateway isn't configured. The API
-   * key alone is enough — without a registered sender name Semaphore delivers
-   * under its default sender.
-   */
   get isConfigured(): boolean {
     return Boolean(env.SEMAPHORE_API_KEY);
   }
@@ -63,7 +52,6 @@ export class SmsService {
         return { ok: false, recipient, providerMessageId: null, error: `Semaphore HTTP ${response.status}` };
       }
 
-      // Semaphore answers with an array of queued messages.
       const payload = (await response.json()) as { message_id?: number | string }[];
       const providerMessageId = payload[0]?.message_id != null ? String(payload[0].message_id) : null;
       return { ok: true, recipient, providerMessageId, error: null };

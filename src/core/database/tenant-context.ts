@@ -9,22 +9,6 @@ import { PrismaService } from './prisma.service';
  * (not per-request), so there's no long-held transaction and no risk of a
  * stale org id leaking into a later query on a pooled connection.
  */
-/**
- * KNOWN ISSUE (deferred, deliberately): pg warns that this batch runs two
- * operations on one client — `query(args)` is dispatched by the extension
- * rather than enlisted as a lazy PrismaPromise, so it does not reliably share
- * the transaction the SET runs in. The warning is filtered in main.ts.
- *
- * It fails closed, which is why it can wait: with no `app.current_org_id` on
- * the connection, `current_setting(..., true)` is NULL and the RLS policy
- * matches zero rows. A missed context yields an empty result, never another
- * tenant's data. Fix before pg@9, where the overlap stops working entirely.
- */
-/**
- * An RLS-scoped client. Named so that code which runs outside a request —
- * background generation, schedulers — can take one as a parameter instead of
- * reaching for the request-scoped TenantPrismaService it cannot inject.
- */
 export type TenantClient = ReturnType<typeof withTenantContext>;
 
 export function withTenantContext(prisma: PrismaService, organizationId: string) {

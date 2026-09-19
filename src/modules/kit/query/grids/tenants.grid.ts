@@ -16,7 +16,6 @@ import { applyProperty } from '../property-match.util';
 const TENANT_SCOPES = ['active', 'archived', 'all'] as const;
 type TenantScope = (typeof TENANT_SCOPES)[number];
 
-/** The scope every grid starts in, so it never needs a filter or a chip. */
 const DEFAULT_SCOPE: TenantScope = 'active';
 
 const schema = z.object({
@@ -87,21 +86,10 @@ export const tenantsGrid = defineGrid({
   },
 });
 
-/** A floor of zero excludes nobody, so it is not a filter the user meant. */
 function hasBalanceFloor(parsed: Parsed): boolean {
   return parsed.balanceMin !== undefined && parsed.balanceMin > 0;
 }
 
-/**
- * A bill type, a floor or a lateness rule all describe a balance, so any of
- * them means the grid is about tenants who owe — set without it, the list comes
- * back a directory of everyone under a heading promising arrears.
- *
- * Each of those three already carries its own chip saying so, so `hasBalance`
- * only earns one when it is the sole reason the filter is on. That is read off
- * the parsed fields rather than off the chips already pushed: inspecting the
- * chip list would tie this to which keys the property matcher happens to use.
- */
 function applyBalance(parsed: Parsed, translation: GridTranslation): void {
   const describedByAnother =
     parsed.billType !== undefined || parsed.overdueOnly === true || hasBalanceFloor(parsed);

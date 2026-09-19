@@ -163,9 +163,6 @@ export class PortalController {
     await streamPrivateObject(this.storage, key, res);
   }
 
-  // multipart/form-data: `title`, `notes`, and up to three `photos` files. The
-  // multer limits cut off an oversized or extra file mid-stream instead of
-  // buffering it whole; the pipe then checks each photo's bytes and declared type.
   @Post('maintenance-requests')
   @UseInterceptors(
     FilesInterceptor('photos', MAX_MAINTENANCE_REQUEST_PHOTOS, {

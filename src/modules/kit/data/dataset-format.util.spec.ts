@@ -60,7 +60,6 @@ describe('column presentation', () => {
     expect(alignmentFor('money')).toBe('right');
     expect(alignmentFor('percent')).toBe('right');
     expect(alignmentFor('text')).toBe('left');
-    // A date is a fixed width; pulling it right only separates it from its row.
     expect(alignmentFor('date')).toBe('left');
   });
 

@@ -8,11 +8,6 @@ export interface NewCredentialUserInput {
   password: string;
 }
 
-// Creates a Better Auth user plus a `credential` account hashed with Better Auth's default scrypt
-// -- the exact shape its sign-in flow expects -- so the new account can log in immediately. Public
-// sign-up is disabled, so this is the only way accounts get created (seed.ts, internal onboarding
-// endpoints). System role stays 'user' unless overridden; organization authority is granted
-// separately via `members`.
 export async function createCredentialUser(
   tx: Prisma.TransactionClient,
   input: NewCredentialUserInput,

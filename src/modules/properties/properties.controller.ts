@@ -26,7 +26,6 @@ import { PropertiesService, PropertyDetail, PropertyListItem, PropertyResponse }
 export class PropertiesController {
   constructor(private readonly propertiesService: PropertiesService) {}
 
-  // multipart/form-data; optional `image` file (property photo).
   @Post()
   @UseInterceptors(FileInterceptor('image'))
   async createProperty(

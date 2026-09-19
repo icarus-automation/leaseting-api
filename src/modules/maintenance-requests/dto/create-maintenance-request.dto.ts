@@ -7,11 +7,6 @@ import {
   MAX_MAINTENANCE_REQUEST_TITLE_LENGTH,
 } from '../maintenance-request.constants';
 
-/**
- * Text fields of the Residence Care multipart create. Photos arrive as `photos`
- * files beside them. Tenant, lease and unit are never accepted here: they come
- * from the signed-in tenant's lease.
- */
 export class CreateMaintenanceRequestDTO {
   @Transform(toTrimmed)
   @IsString()

@@ -3,7 +3,7 @@ import { MaintenanceRequestStatus, Prisma } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { activeLeaseFilter } from '../../common/utils/lease-filters.util';
+import { activeLeaseFilter } from '../leases/lease-filters.util';
 import { env } from '../../core/config/env.config';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
@@ -21,7 +21,6 @@ export interface MaintenanceRequestResponse {
   title: string;
   notes: string;
   status: MaintenanceRequestStatus;
-  /** Authenticated photo routes on the caller's own surface, in upload order. */
   photoUrls: string[];
   resolveNote: string | null;
   startedAt: Date | null;
@@ -33,7 +32,6 @@ export interface MaintenanceRequestResponse {
   unit: { id: string; unitNo: string; property: { id: string; name: string } };
 }
 
-/** Staff also see who moved the request along. Residence Care does not. */
 export interface StaffMaintenanceRequestResponse extends MaintenanceRequestResponse {
   startedBy: { id: string; name: string } | null;
   resolvedBy: { id: string; name: string } | null;
@@ -53,13 +51,11 @@ const staffRequestInclude = {
 type RequestRow = Prisma.MaintenanceRequestGetPayload<{ include: typeof requestInclude }>;
 type StaffRequestRow = Prisma.MaintenanceRequestGetPayload<{ include: typeof staffRequestInclude }>;
 
-// Ties are broken by id so a page boundary never repeats or skips a row.
 const NEWEST_FIRST: Prisma.MaintenanceRequestOrderByWithRelationInput[] = [
   { createdAt: 'desc' },
   { id: 'desc' },
 ];
 
-/** Where each surface streams photos from, under /api/v1. */
 const PORTAL_PHOTO_ROUTE = 'portal/maintenance-requests';
 const STAFF_PHOTO_ROUTE = 'maintenance-requests';
 
@@ -67,19 +63,16 @@ const REQUEST_NOT_FOUND = 'Maintenance request not found';
 
 type TransitionConflicts = Partial<Record<MaintenanceRequestStatus, string>>;
 
-/** Why Start was refused, keyed by the status the request actually holds. */
 const START_CONFLICTS: TransitionConflicts = {
   [MaintenanceRequestStatus.IN_PROGRESS]: 'This request is already in progress.',
   [MaintenanceRequestStatus.RESOLVED]: 'This request is already resolved and cannot be restarted.',
 };
 
-/** Why Resolve was refused, keyed by the status the request actually holds. */
 const RESOLVE_CONFLICTS: TransitionConflicts = {
   [MaintenanceRequestStatus.OPEN]: 'Start this request before resolving it.',
   [MaintenanceRequestStatus.RESOLVED]: 'This request is already resolved.',
 };
 
-/** The guarded update missed, yet the re-read shows a status it would have matched. */
 const STALE_TRANSITION = 'This request just changed. Refresh and try again.';
 
 function toResponse(row: RequestRow, photoRoute: string): MaintenanceRequestResponse {
@@ -116,11 +109,6 @@ function isUniqueViolation(error: unknown): boolean {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
 }
 
-/**
- * One maintenance request record behind two surfaces: Residence Care files and
- * reads its own, staff read the organization's queue and move requests
- * OPEN → IN_PROGRESS → RESOLVED.
- */
 @Injectable()
 export class MaintenanceRequestsService {
   constructor(
@@ -128,12 +116,6 @@ export class MaintenanceRequestsService {
     private readonly storage: R2StorageService,
   ) {}
 
-  /**
-   * Files a request against the tenant's lease in force today. Photos go to R2
-   * first and are removed again if the row is not written, so a failed create
-   * leaves nothing behind. A repeated Idempotency-Key returns the original
-   * request instead of filing a duplicate.
-   */
   async createTenantMaintenanceRequest(
     tenantId: string,
     body: CreateMaintenanceRequestDTO,
@@ -176,7 +158,6 @@ export class MaintenanceRequestsService {
       return toPortalResponse(created);
     } catch (error) {
       await this.deletePhotos(photoKeys);
-      // Two sends of one submit raced past the replay check: hand back the one that landed.
       const winner = replayKey && isUniqueViolation(error) ? await this.findReplay(tenantId, replayKey) : null;
       if (winner) return toPortalResponse(winner);
       throw error;
@@ -206,7 +187,6 @@ export class MaintenanceRequestsService {
     return toPaginated(rows.map(toPortalResponse), total, query);
   }
 
-  /** Another tenant's request reads as not found, never as forbidden. */
   async getTenantMaintenanceRequest(tenantId: string, id: string): Promise<MaintenanceRequestResponse> {
     const row = await this.tenantPrisma.client.maintenanceRequest.findFirst({
       where: { id, tenantId },
@@ -257,10 +237,6 @@ export class MaintenanceRequestsService {
     return this.findPhotoKey({ id }, index);
   }
 
-  /**
-   * OPEN → IN_PROGRESS. The expected status sits in the update's WHERE, so two
-   * staff pressing Start at once cannot both win.
-   */
   async startMaintenanceRequest(id: string, userId: string): Promise<StaffMaintenanceRequestResponse> {
     const { count } = await this.tenantPrisma.client.maintenanceRequest.updateMany({
       where: { id, status: MaintenanceRequestStatus.OPEN },
@@ -274,7 +250,6 @@ export class MaintenanceRequestsService {
     return this.getMaintenanceRequest(id);
   }
 
-  /** IN_PROGRESS → RESOLVED, with an optional note for the tenant. Guarded the same way as Start. */
   async resolveMaintenanceRequest(
     id: string,
     resolveNote: string | undefined,
@@ -293,7 +268,6 @@ export class MaintenanceRequestsService {
     return this.getMaintenanceRequest(id);
   }
 
-  /** Runs after a guarded update matched nothing: missing request, or the wrong status. */
   private async refuseTransition(id: string, conflicts: TransitionConflicts): Promise<never> {
     const current = await this.tenantPrisma.client.maintenanceRequest.findFirst({
       where: { id },
@@ -320,7 +294,6 @@ export class MaintenanceRequestsService {
     return key;
   }
 
-  /** All photos or none: if any upload fails, the ones that landed are deleted before the error surfaces. */
   private async uploadPhotos(photos: Express.Multer.File[]): Promise<string[]> {
     const uploads = await Promise.allSettled(
       photos.map((photo) => this.storage.uploadObject(photo, MAINTENANCE_REQUEST_PHOTO_PREFIX)),

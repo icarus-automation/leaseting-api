@@ -7,8 +7,6 @@ import { FilterUnitsDTO } from './dto/filter-units.dto';
 import { UpdateUnitDTO } from './dto/update-unit.dto';
 import { UnitDetail, UnitPickerItem, UnitResponse, UnitsService } from './units.service';
 
-// Creation nests under the owning floor; single-unit operations are flat
-// (org scoping + RLS already bound the rows to the caller's tenant).
 @Controller()
 @OrgRoles(['owner', 'admin', 'member'])
 export class UnitsController {
@@ -22,7 +20,6 @@ export class UnitsController {
     return this.unitsService.createUnit(floorId, body);
   }
 
-  // Cross-property picker rows (e.g. ?occupancy=VACANT for the onboarding wizard).
   @Get('units')
   async getAllUnits(@Query() query: FilterUnitsDTO): Promise<UnitPickerItem[]> {
     return this.unitsService.getAllUnits(query);

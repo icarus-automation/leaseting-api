@@ -8,8 +8,6 @@ import { FilterSoaDTO } from './dto/filter-soa.dto';
 import { GenerateSoaDTO } from './dto/generate-soa.dto';
 import { SoaResponse, SoaService } from './soa.service';
 
-// Generation nests under the owning lease; statement operations are flat
-// (org scoping + RLS already bound the rows to the caller's tenant).
 @Controller()
 @OrgRoles(['owner', 'admin', 'member'])
 export class SoaController {
@@ -29,8 +27,6 @@ export class SoaController {
     return this.soaService.getAllSoaStatements(query);
   }
 
-  // Streams the xlsx with attachment headers — authenticated, unlike the
-  // anonymous media proxy: statements are financial documents.
   @Get('soa/:id/download')
   async downloadSoa(@Param('id', ParseUUIDPipe) id: string, @Res() response: Response): Promise<void> {
     const file = await this.soaService.openSoaFile(id);

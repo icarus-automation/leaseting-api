@@ -6,14 +6,6 @@ import type { GridId, GridReferences } from './grid-query.types';
 import { MAX_AMOUNT_PATTERN, MIN_AMOUNT_PATTERN, readAmount } from './money-phrase.util';
 import { MONTH_NAME_PATTERN } from './month-names.const';
 
-/**
- * Words that carry no filter and so cannot make a parse untrustworthy.
- *
- * The residue check below is the whole safety mechanism here: a phrase this
- * layer only half-understood must fall through to the model rather than run as
- * if it were complete. That only works if genuinely empty words are excluded,
- * otherwise "show me the tenants who are late please" would never qualify.
- */
 const FILLER = new Set([
   'a', 'all', 'am', 'an', 'and', 'any', 'are', 'as', 'at', 'be', 'by', 'can',
   'currently', 'do', 'does', 'find', 'for', 'from', 'get', 'give', 'has',
@@ -22,24 +14,16 @@ const FILLER = new Set([
   'still', 'that', 'the', 'their', 'them', 'there', 'these', 'they', 'this',
   'those', 'to', 'us', 'view', 'we', 'what', 'which', 'who', 'whose', 'with',
   'yet', 'you', 'your',
-  // Nouns naming the grid the user is already looking at.
   'account', 'accounts', 'bill', 'bills', 'contract', 'contracts', 'lease',
   'leases', 'occupant', 'occupants', 'payment', 'payments', 'record',
   'records', 'renter', 'renters', 'tenant', 'tenants', 'unit', 'units',
 ]);
 
-/** Beyond this a string is as likely to be a question as somebody's name. */
 const MAX_NAME_WORDS = 2;
-/** A single letter is an initial or a typo, not something to search on. */
 const MIN_NAME_WORD_LENGTH = 2;
 
-/**
- * Shorter than this, a word is not worth matching a property on: "St", "De"
- * and "Ph" appear in half a portfolio and identify none of it.
- */
 const MIN_PROPERTY_WORD_LENGTH = 3;
 
-/** Local and provider names people use for a utility, alongside the enum. */
 const BILL_TYPE_WORDS: [RegExp, BillType][] = [
   [/\b(?:electricity|electric|electrical|power|kuryente|meralco)\b/i, BillType.ELECTRICITY],
   [/\b(?:water|tubig|maynilad|manila water)\b/i, BillType.WATER],
@@ -59,37 +43,16 @@ const EXPIRING = /\b(?:expiring|expires?|ending|ends|renewals?)\b/i;
 const HAS_READING = /\b(?:meter|readings?)\b/i;
 
 export interface FastParse {
-  /** The same shape the model would have returned, for the grid's schema. */
   raw: Record<string, unknown>;
-  /** Meaningful words no matcher claimed. Non-empty means "ask the model". */
   residue: string[];
 }
 
 interface ParseState {
   text: string;
   raw: Record<string, unknown>;
-  /**
-   * A phrase this layer recognised but this grid has no filter for.
-   *
-   * Kept as a flag rather than left to the residue alone, because a single
-   * leftover word is exactly what the name fallback reads as a surname: "paid
-   * tenants" would come back as a search for a tenant called Paid.
-   */
   unusable: boolean;
 }
 
-/**
- * A sentence read without a model call.
- *
- * Most days a manager types one of a handful of shapes — "unpaid", "overdue
- * water", "expiring next month", a tenant's surname — and paying a provider to
- * re-derive that every time is both slower and worse: a regex cannot
- * hallucinate a filter. The model exists for the long tail, and this decides
- * what counts as the long tail by refusing to answer when words are left over.
- *
- * Matched spans are blanked as they are consumed, so the residue at the end is
- * exactly what this layer failed to account for.
- */
 export function fastParse(
   grid: GridId,
   text: string,
@@ -109,23 +72,6 @@ export function fastParse(
   return applyNameFallback(grid, state, residue);
 }
 
-/**
- * A bare name, read as a name.
- *
- * This bar replaced a plain search box, and "santos" has to keep working the
- * way it always did. The rule is deliberately narrow: it only fires when no
- * other matcher found anything at all, so it can never quietly reinterpret
- * part of a real query as a person. Leftover words alongside a real filter
- * still mean "ask the model" — that is the case where guessing does damage.
- *
- * Two words at most. Longer strings are as likely to be a question as a name,
- * and the model answers those better than a `contains` would.
- *
- * A sentence carrying a phrase this grid cannot filter on is never a name,
- * whatever is left of it: "paid tenants" leaves one short lowercase word that
- * looks exactly like a surname, and searching for a tenant called Paid is a
- * confidently wrong answer where the model would have given a right one.
- */
 function applyNameFallback(grid: GridId, state: ParseState, residue: string[]): FastParse {
   const { raw } = state;
   const looksLikeName =
@@ -140,7 +86,6 @@ function applyNameFallback(grid: GridId, state: ParseState, residue: string[]): 
   return { raw: { [grid === 'tenants' ? 'name' : 'tenant']: residue.join(' ') }, residue: [] };
 }
 
-/** Consumes the matched span so the residue check cannot see it twice. */
 function take(state: ParseState, pattern: RegExp): RegExpMatchArray | null {
   const match = pattern.exec(state.text);
   if (!match || match.index === undefined) return null;
@@ -155,13 +100,6 @@ function has(state: ParseState, pattern: RegExp): boolean {
   return take(state, pattern) !== null;
 }
 
-/**
- * Words that name a kind of building rather than a particular one.
- *
- * Stripped before a property's name is broken into searchable words, because
- * "Residences" appearing in three property names identifies none of them —
- * and matching on it would narrow the grid to whichever one sorted first.
- */
 const GENERIC_PROPERTY_WORDS = new Set([
   'annex', 'apartment', 'apartments', 'bldg', 'boardinghouse', 'building',
   'compound', 'complex', 'condominium', 'court', 'courts', 'dorm', 'dormitory',
@@ -170,19 +108,6 @@ const GENERIC_PROPERTY_WORDS = new Set([
   'tower', 'towers', 'village',
 ]);
 
-/**
- * Everything a property might be called in a sentence.
- *
- * Full names and cities are obvious. The third source is the part people
- * actually type: nobody writes "tenants in Mabini Residences", they write
- * "tenants in Mabini". A distinctive word is kept only when it points at
- * exactly one property — an ambiguous one is left out so the sentence reaches
- * the model rather than being resolved to a coin flip.
- *
- * Sorted longest-first so "Mabini Residences Annex" is not consumed as
- * "Mabini", which would leave "residences annex" in the residue and push a
- * perfectly clear sentence to the model.
- */
 function propertyPhrases(references: GridReferences): string[] {
   const wordOwners = new Map<string, Set<string>>();
 
@@ -207,13 +132,6 @@ function propertyPhrases(references: GridReferences): string[] {
     .sort((left, right) => right.length - left.length);
 }
 
-/**
- * The property a sentence names, left as the words that matched.
- *
- * Resolution to an id happens later, in the same place that resolves the
- * model's answer — one path, so a name the keyword layer found and a name the
- * model found cannot disagree about which record they mean.
- */
 function matchProperty(state: ParseState, references: GridReferences): void {
   for (const phrase of propertyPhrases(references)) {
     const escaped = phrase.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -231,9 +149,6 @@ function matchAmounts(state: ParseState, grid: GridId): void {
     if (amount !== null) state.raw[grid === 'tenants' ? 'balanceMin' : 'amountMin'] = amount;
   }
 
-  // The tenants grid has no ceiling filter, so an upper bound there is a real
-  // miss: leaving the phrase in the residue sends it to the model instead of
-  // dropping half of what the user asked for.
   if (grid === 'tenants') return;
 
   const max = take(state, MAX_AMOUNT_PATTERN);
@@ -254,31 +169,15 @@ function matchBillType(state: ParseState, grid: GridId): void {
   }
 }
 
-/**
- * A phrase is only ever tested on a grid that can act on it.
- *
- * {@link has} blanks whatever it matches, so testing a pattern is the same act
- * as consuming it: a match this grid has no filter for would vanish from the
- * residue without ever becoming a filter. "santos due today" on the tenants
- * grid then reads as the bare name "santos", the name fallback fires, and the
- * user is handed a full directory with a chip claiming it is filtered — the
- * exact silent narrowing the residue check exists to prevent.
- */
 function matchStatus(state: ParseState, grid: GridId): void {
   if (grid === 'leases') return;
 
-  // Order matters: "past due" contains "due", and "unpaid" contains "paid", so
-  // the narrower phrase has to be consumed before the broader one is tested.
   const late = has(state, LATE);
 
   if (grid === 'tenants') {
     const owes = has(state, OWES);
     if (late) state.raw.overdueOnly = true;
     if (late || owes) state.raw.hasBalance = true;
-    // "due today" and "paid" describe a bill, and this grid has no filter for
-    // either. Recognised without being consumed: the words stay in the residue
-    // so the sentence reaches the model, and the flag stops the name fallback
-    // reading whatever is left as somebody's surname.
     if (DUE_TODAY.test(state.text) || SETTLED.test(state.text)) state.unusable = true;
     return;
   }
@@ -330,7 +229,6 @@ function matchLeaseDates(state: ParseState, today: Date): void {
   if (expiring) state.raw.expiringInDays = DEFAULT_EXPIRY_HORIZON_DAYS;
 }
 
-/** Blanks whichever calendar phrase readDateWindow just resolved. */
 function takeDatePhrase(state: ParseState): void {
   const patterns = [
     /\b(?:this|last|next) month\b/i,

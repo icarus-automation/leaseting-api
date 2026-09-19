@@ -62,7 +62,6 @@ describe('KitDocumentStoreService', () => {
     now = START + DOCUMENT_TTL_MS + 1;
     store.sweep();
 
-    // Back inside the window, but the bytes are already gone.
     now = START;
     expect(store.readDocument('doc-1', 'user-1')).toBeNull();
     expect(store.readDocument('doc-2', 'user-1')).toBeNull();
@@ -87,7 +86,6 @@ describe('KitDocumentStoreService', () => {
   });
 
   it('evicts on total size, not just count', () => {
-    // Three 40MB files exceed the 96MB ceiling; the first one has to go.
     const large = 40 * 1024 * 1024;
     store.storeDocument('doc-a', file('doc-a', 'user-1', large));
     store.storeDocument('doc-b', file('doc-b', 'user-1', large));
@@ -104,7 +102,6 @@ describe('KitDocumentStoreService', () => {
     store.storeDocument('doc-a', file('doc-a', 'user-1', large));
     store.storeDocument('doc-b', file('doc-b', 'user-1', large));
 
-    // Only 80MB is actually held, so nothing should have been evicted.
     expect(store.readDocument('doc-a', 'user-1')).not.toBeNull();
     expect(store.readDocument('doc-b', 'user-1')).not.toBeNull();
   });

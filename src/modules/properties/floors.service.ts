@@ -4,7 +4,7 @@ import { Floor, Prisma } from '@prisma/client';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { activeLeaseFilter, overdueBillFilter } from '../../common/utils/lease-filters.util';
+import { activeLeaseFilter, overdueBillFilter } from '../leases/lease-filters.util';
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { CreateFloorDTO } from './dto/create-floor.dto';
 import { UpdateFloorDTO } from './dto/update-floor.dto';
@@ -31,8 +31,6 @@ export interface FloorUnitItem {
   activeLease: { id: string; tenantName: string } | null;
 }
 
-// Payload for the floor-plan screen: plan image + every unit's polygon and
-// derived display state, plus the legend counts.
 export interface FloorDetail extends FloorResponse {
   units: FloorUnitItem[];
   summary: UnitSummary;

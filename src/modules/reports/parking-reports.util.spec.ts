@@ -11,7 +11,6 @@ import {
 
 const WINDOW = { from: '2026-09-01', to: '2026-09-30' };
 
-/** 09:00 Manila on the given September day. */
 const manila = (day: number, hour = 9, minute = 0): Date =>
   new Date(Date.UTC(2026, 8, day, hour - 8, minute));
 
@@ -120,7 +119,6 @@ describe('parking-reports.util', () => {
     });
 
     it('dates a day row on the Manila calendar, not on UTC', () => {
-      // 00:30 on 4 September in Manila is still 3 September in UTC.
       const report = buildParkingRevenueReport([exit({ exitAt: manila(4, 0, 30) })], WINDOW);
 
       expect(report.breakdowns.day[0].key).toBe('2026-09-04');

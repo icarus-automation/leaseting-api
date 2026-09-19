@@ -33,7 +33,6 @@ export interface SoaFlatLine {
   description: string;
   dueDate: string;
   netDue: string;
-  /** Full monthly charge behind a rent bill; absent on historical snapshots. */
   breakdown?: { label: string; amount: string }[];
 }
 
@@ -54,9 +53,8 @@ export interface SoaWorkbookInput {
 const SECTION_TINTS = ['FDE9D9', 'EBF1DE', 'DCE6F1'] as const;
 const MONEY_FORMAT = '#,##0.00';
 const MUTED_TEXT_COLOR = 'FF667085';
-const LAST_COLUMN = 10; // A..J
+const LAST_COLUMN = 10;
 
-/** Styled .xlsx mimicking the client's hand-made SOA. Returns the file bytes. */
 export async function buildSoaWorkbook(input: SoaWorkbookInput): Promise<Buffer> {
   const workbook = new Workbook();
   const sheet = workbook.addWorksheet('SOA', {
@@ -80,7 +78,7 @@ export async function buildSoaWorkbook(input: SoaWorkbookInput): Promise<Buffer>
   let row = sheet.rowCount + 2;
   for (const [index, line] of input.lines.entries()) {
     row = line.kind === 'utility' ? addUtilitySection(sheet, row, line, index) : addFlatSection(sheet, row, line, index);
-    row += 1; // breathing room between sections
+    row += 1;
   }
 
   addTotalRow(sheet, row, input.totalDue);

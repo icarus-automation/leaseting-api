@@ -22,8 +22,6 @@ describe('tenants grammar', () => {
   });
 
   it('reports an unknown property instead of returning everything', () => {
-    // An invented id does not fail — it silently narrows the grid to nothing,
-    // which reads as "nobody owes anything here" rather than as an error.
     const result = grammar.translate({ property: 'Bonifacio' }, references);
     expect(result.filters).toEqual({});
     expect(result.unresolved).toEqual(['no property matching "Bonifacio"']);
@@ -40,8 +38,6 @@ describe('tenants grammar', () => {
   });
 
   it('implies a balance filter from a bill type', () => {
-    // Without this the list comes back a directory of everyone under a heading
-    // promising arrears.
     const result = grammar.translate({ billType: BillType.WATER }, references);
     expect(result.filters).toEqual({ billType: BillType.WATER, hasBalance: true });
   });
@@ -87,8 +83,6 @@ describe('bills grammar', () => {
   });
 
   it('drops a date window the server would ignore anyway', () => {
-    // overdue rewrites dueDate, so a chip offering to remove a range that was
-    // never applied would be a control with nothing behind it.
     const result = grammar.translate(
       { overdue: true, dueFrom: '2026-08-01', dueTo: '2026-08-31' },
       references,
@@ -108,8 +102,6 @@ describe('leases grammar', () => {
   const grammar = gridGrammar('leases');
 
   it('lets a horizon stand alone', () => {
-    // expiringInDays already excludes terminated and ended leases; pairing it
-    // with `active` would let the user switch off half of one filter.
     const result = grammar.translate({ expiringInDays: 60, active: true }, references);
     expect(result.filters).toEqual({ expiringInDays: 60 });
     expect(result.chips).toEqual([

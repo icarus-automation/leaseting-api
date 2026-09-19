@@ -63,7 +63,6 @@ export class CreateRatePlanDTO {
   @Type(() => RatePlanAmountDTO)
   amounts!: RatePlanAmountDTO[];
 
-  /** Opening bands, in order. Empty = succeeding amounts apply from the first increment. */
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(8)
@@ -71,7 +70,6 @@ export class CreateRatePlanDTO {
   @Type(() => RatePlanDurationTierDTO)
   durationTiers?: RatePlanDurationTierDTO[];
 
-  /** Minutes from midnight (0–1439). Pair with windowEndMinute; start > end spans midnight. */
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @Type(() => Number)
@@ -88,7 +86,6 @@ export class CreateRatePlanDTO {
   @Max(1439)
   windowEndMinute?: number | null;
 
-  /** ₱ per hour outside the window. Required when a window is set. */
   @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })

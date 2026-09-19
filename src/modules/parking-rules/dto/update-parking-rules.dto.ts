@@ -15,7 +15,6 @@ export class UpdateParkingRulesDTO {
   @IsEnum(ParkingRoundingMode)
   roundingMode!: ParkingRoundingMode;
 
-  /** Stored for a later surcharge; unused in v1. Null clears it. */
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @Type(() => Number)

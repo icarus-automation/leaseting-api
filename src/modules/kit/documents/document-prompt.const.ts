@@ -5,20 +5,6 @@ import type { DatasetResult } from '../data/dataset.types';
 import { buildDigest } from '../data/dataset-digest.util';
 import { scopeLine } from './render-table';
 
-/**
- * The system prompt behind /document.
- *
- * The honesty clause is harder here than in chat, because the failure mode is
- * worse: a chat reply that invents a figure is a wrong answer, while a
- * *document* that invents one is a wrong answer on letterhead, with a filename,
- * that someone forwards to a tenant. The fill-in-the-blanks instruction is what
- * that rule turns into in practice — it gives the model a correct thing to do
- * when it has no data, instead of a rule it can only break or refuse.
- *
- * When records were retrieved, {@link datasetDirective} adds the one block the
- * model may point at them with. It still never types a figure: it decides which
- * columns belong in the document, and the renderer fills the rows in.
- */
 export const DOCUMENT_SYSTEM_PROMPT = [
   'You are Kit, the assistant inside Leaseting — a property management platform used by',
   'landlords and property managers in the Philippines.',
@@ -132,14 +118,6 @@ export const DOCUMENT_SYSTEM_PROMPT = [
   'many tiny ones.',
 ].join('\n');
 
-/**
- * Always appended — the medium is decided before this call, never by the model.
- *
- * The model no longer picks the format, so this is not a nudge toward a choice:
- * it is the one fact about the container that the content has to be written
- * for. A spreadsheet full of paragraphs and a page holding a fourteen-column
- * grid are both bad documents, and neither is recoverable afterwards.
- */
 export function formatDirective(format: KitDocumentFormat): string {
   return format === KitDocumentFormat.XLSX
     ? [
@@ -168,20 +146,8 @@ export function formatDirective(format: KitDocumentFormat): string {
       ].join('\n');
 }
 
-/** How many rows the model is shown, purely to write an accurate title. */
 const SAMPLE_ROWS = 3;
 
-/**
- * Appended when records were retrieved for this request.
- *
- * The model gets the column list, the row count, and a handful of sample rows —
- * enough to title the document, choose the columns that matter and write an
- * honest opening line. It does not get the rows themselves, and it has no way
- * to put them in the file: the "dataset" block is a placeholder the renderer
- * fills. That is deliberate. Passing 500 rows through a completion costs several
- * times as much, takes several times as long, and puts a language model in the
- * path of a number that has to be exact.
- */
 export function datasetDirective(result: DatasetResult): string {
   const sample: DatasetResult = { ...result, rows: result.rows.slice(0, SAMPLE_ROWS) };
 
@@ -216,16 +182,6 @@ export function datasetDirective(result: DatasetResult): string {
   ].join('\n');
 }
 
-/**
- * The line above the sample rows.
- *
- * Which line depends on whether the model is looking at all of the data or a
- * corner of it, and the difference is not cosmetic. A one-row notice *must*
- * quote the balance in front of it — that is the whole document. A forty-row
- * arrears list must not touch those three rows at all: totalling the visible
- * sample is exactly how a document ended up asserting ₱7,525.00 immediately
- * above a table whose own total row read ₱13,403.56.
- */
 function sampleWarning(rowCount: number): string {
   if (rowCount <= SAMPLE_ROWS) {
     return [
@@ -246,12 +202,6 @@ function sampleWarning(rowCount: number): string {
   ].join('\n');
 }
 
-/**
- * Appended when the request looked like it needed records and none came back.
- *
- * Without this the model has no way to tell "your database is empty" apart from
- * "I was not given the data", and the two deserve different documents.
- */
 export function emptyDatasetDirective(result: DatasetResult): string {
   return (
     `\n\nRecords were looked up for this request (${result.dataset.title}) and none matched.\n` +

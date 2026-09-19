@@ -18,7 +18,6 @@ jest.mock('better-auth/crypto', () => ({
 }));
 
 describe('ParkingAttendantsService', () => {
-  // $executeRaw is the RLS `set_config` runInTenantTransaction runs first.
   const tx = { member: { create: jest.fn() }, $executeRaw: jest.fn() };
 
   const prisma = {
@@ -26,8 +25,6 @@ describe('ParkingAttendantsService', () => {
     user: { update: jest.fn() },
     account: { updateMany: jest.fn() },
     session: { deleteMany: jest.fn() },
-    // Both shapes: the interactive form runInTenantTransaction uses, and the
-    // batched array form the write paths use.
     $transaction: jest.fn((arg: unknown) =>
       typeof arg === 'function'
         ? (arg as (client: typeof tx) => Promise<unknown>)(tx)

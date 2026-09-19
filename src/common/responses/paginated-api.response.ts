@@ -10,7 +10,6 @@ export interface PaginatedResponse<T> {
   };
 }
 
-/** Standard list envelope — every paginated service returns this shape. */
 export function toPaginated<T>(data: T[], total: number, query: PaginationQueryDTO): PaginatedResponse<T> {
   return {
     data,

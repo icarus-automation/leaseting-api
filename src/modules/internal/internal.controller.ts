@@ -6,9 +6,6 @@ import { CreateOrganizationDTO } from './dto/create-organization.dto';
 import { CreateOrganizationUserDTO } from './dto/create-organization-user.dto';
 import { InternalService, ProvisionOrganizationResult } from './internal.service';
 
-// Operator-only endpoints for manual tenant onboarding (no public/self-service signup, triggered
-// via Postman). @Roles(['admin']) checks the Better Auth admin-plugin system role on user.role --
-// i.e. the seeded platform super admin. Organization member roles cannot reach these routes.
 @Controller('internal/organizations')
 @Roles(['admin'])
 export class InternalController {
@@ -24,7 +21,6 @@ export class InternalController {
     return this.internalService.getAllOrganizations();
   }
 
-  // Adds an org admin/member account to an existing tenant on request.
   @Post(':organizationId/users')
   async createOrganizationUser(
     @Param('organizationId', ParseUUIDPipe) organizationId: string,

@@ -5,7 +5,6 @@ import { withTenantContext } from '../database/tenant-context';
 import { costOf, priceFor } from './ai-pricing.const';
 import { AiOutcome, AiRole } from './ai.types';
 
-/** Long enough to be useful in a log, short enough not to become a transcript. */
 const MAX_DETAIL = 300;
 
 export interface UsageRecord {
@@ -19,27 +18,13 @@ export interface UsageRecord {
   cachedInputTokens: number;
   latencyMs: number;
   attempts: number;
-  /** The decision reached, or the reason it failed. Never prompt or reply text. */
   detail?: string | null;
 }
 
-/**
- * Records what every model call cost and how it ended.
- *
- * A singleton taking the organization explicitly, for the same reason the rest
- * of Kit's background work is: document generation outlives the request that
- * started it, so there is no request-scoped tenant left to infer by the time
- * the model answers.
- *
- * Nothing here is allowed to fail a user's turn. A telemetry write that throws
- * would trade a working answer for an accounting row, which is never the right
- * trade — every failure is logged and swallowed.
- */
 @Injectable()
 export class AiUsageService {
   private readonly logger = new Logger(AiUsageService.name);
 
-  /** Models seen without a price, warned about once each rather than per call. */
   private readonly unpriced = new Set<string>();
 
   constructor(private readonly prisma: PrismaService) {}

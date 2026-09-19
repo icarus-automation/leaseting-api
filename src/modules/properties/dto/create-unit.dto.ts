@@ -9,8 +9,6 @@ export class CreateUnitDTO {
   @MaxLength(20)
   unitNo!: string;
 
-  // Asking rent shown for vacant units ("Potential Rent" in the mockup);
-  // the contracted rent is snapshotted onto the lease at signing.
   @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })

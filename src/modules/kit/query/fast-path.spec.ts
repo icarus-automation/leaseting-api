@@ -20,8 +20,6 @@ describe('fastParse — tenants', () => {
   it('reads the whole worked example without a model call', () => {
     const result = parse('tenants', 'Show me tenants in Mabini with unpaid water bills over ₱1,000');
     expect(result.residue).toEqual([]);
-    // The phrase is kept as matched; resolving it to an id is translate's job,
-    // so the keyword layer and the model layer resolve names the same way.
     expect(result.raw).toEqual({
       property: 'mabini',
       balanceMin: 1000,
@@ -47,8 +45,6 @@ describe('fastParse — tenants', () => {
   });
 
   it('leaves a ceiling it cannot express in the residue', () => {
-    // The tenants grid has no upper bound on a balance. Silently dropping it
-    // would answer a different question than the one asked.
     const result = parse('tenants', 'tenants owing less than 500');
     expect(result.residue.length).toBeGreaterThan(0);
   });
@@ -59,14 +55,11 @@ describe('fastParse — tenants', () => {
   });
 
   it('reads a bare surname as a name search', () => {
-    // This bar replaced a plain search box; "santos" has to keep working.
     expect(parse('tenants', 'santos').raw).toEqual({ name: 'santos' });
     expect(parse('tenants', 'dela cruz').raw).toEqual({ name: 'dela cruz' });
   });
 
   it('does not read leftover words as a name when a real filter was found', () => {
-    // Guessing here would apply a filter the user never asked for, on top of
-    // one they did — the case where a wrong answer looks most convincing.
     const result = parse('tenants', 'overdue tenants complaining loudly about noise');
     expect(result.raw).toEqual({ overdueOnly: true, hasBalance: true });
     expect(result.residue.length).toBeGreaterThan(0);
@@ -111,7 +104,6 @@ describe('fastParse — bills', () => {
   });
 
   it('reads a month already past as the one coming', () => {
-    // Asked in August, "due in March" is a question about next March.
     expect(parse('bills', 'bills due in March').raw).toEqual({
       dueFrom: '2027-03-01',
       dueTo: '2027-03-31',

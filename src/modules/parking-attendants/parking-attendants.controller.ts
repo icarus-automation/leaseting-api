@@ -5,8 +5,6 @@ import { CreateParkingAttendantDTO } from './dto/create-parking-attendant.dto';
 import { SetParkingAttendantPasswordDTO } from './dto/set-parking-attendant-password.dto';
 import { ParkingAttendantResponse, ParkingAttendantsService } from './parking-attendants.service';
 
-// Owner and admin only: these endpoints mint and reset login credentials, which
-// is the same authority as the financial mutations, not ordinary staff work.
 @Controller('parking-attendants')
 @OrgRoles(['owner', 'admin'])
 export class ParkingAttendantsController {

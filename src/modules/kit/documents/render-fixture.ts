@@ -1,7 +1,6 @@
 import type { DocumentSpec } from './document-spec';
 import type { RenderTable } from './render-table';
 
-/** A spec using every block type, so a renderer is exercised end to end. */
 export function fixtureSpec(): DocumentSpec {
   return {
     title: 'Arrears as at August 2026',
@@ -41,7 +40,6 @@ export function fixtureSpec(): DocumentSpec {
   };
 }
 
-/** The rows the dataset block stands in for. */
 export function fixtureTable(): RenderTable {
   return {
     columns: ['Tenant', 'Balance'],
@@ -60,7 +58,6 @@ export function fixtureTable(): RenderTable {
   };
 }
 
-/** Everything a renderer needs around the spec. */
 export function fixtureRenderInput() {
   return {
     spec: fixtureSpec(),

@@ -3,9 +3,9 @@ import { ParkingBillingBasis, Prisma } from '@prisma/client';
 
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { sortLookupRows } from '../../common/utils/lookup-order.util';
-import { ratePlanIncrementMinutes } from '../../common/utils/rate-plan-increment.util';
-import { sortRatePlans } from '../../common/utils/rate-plan-order.util';
-import { assertParkingWindowPair } from '../../common/utils/parking-window.util';
+import { ratePlanIncrementMinutes } from './rate-plan-increment.util';
+import { sortRatePlans } from './rate-plan-order.util';
+import { assertParkingWindowPair } from './parking-window.util';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -16,7 +16,6 @@ export interface RatePlanAmountResponse {
   vehicleTypeId: string;
   vehicleTypeName: string;
   vehicleTypeIsArchived: boolean;
-  /** Prisma Decimal serialises as a string. */
   amount: string;
 }
 
@@ -30,7 +29,6 @@ export interface RatePlanResponse {
   name: string;
   billingBasis: ParkingBillingBasis;
   increment: number;
-  /** Derived: basis unit minutes × increment. Terminal fee math uses this. */
   incrementMinutes: number;
   windowStartMinute: number | null;
   windowEndMinute: number | null;
@@ -121,8 +119,6 @@ export class RatePlansService {
     }
   }
 
-  // Full list, unpaginated: an org curates a handful of plans, and Settings
-  // wants them all. The future operations picker filters archived ones.
   async getAllRatePlans(): Promise<RatePlanResponse[]> {
     const ratePlans = await this.tenantPrisma.client.ratePlan.findMany({
       include: amountInclude,

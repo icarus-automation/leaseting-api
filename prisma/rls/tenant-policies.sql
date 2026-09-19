@@ -265,10 +265,7 @@ CREATE POLICY "tenant_isolation" ON "parking_shifts"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
--- One till per gate. The service already refuses a second shift, but two
--- handhelds racing the same terminal would both pass that check; the database
--- is the only place the rule cannot be raced. Prisma has no partial-index
--- concept, which is why it lives here rather than in schema.prisma.
+-- Prisma has no partial-index concept, so this unique lives here rather than in schema.prisma.
 CREATE UNIQUE INDEX IF NOT EXISTS "parking_shifts_one_open_per_terminal"
   ON "parking_shifts" ("terminal_id")
   WHERE "status" = 'OPEN';
@@ -281,8 +278,6 @@ CREATE POLICY "tenant_isolation" ON "parking_sessions"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
--- One pending claim per bill, enforced at write time (not only a pre-check).
--- Multiple rejected/cancelled rows for the same bill remain allowed.
 DROP INDEX IF EXISTS "payment_submissions_one_pending_per_bill";
 CREATE UNIQUE INDEX "payment_submissions_one_pending_per_bill"
   ON "payment_submissions" ("bill_id")
@@ -316,10 +311,7 @@ CREATE POLICY "tenant_isolation" ON "maintenance_requests"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
--- A request only moves forward, and each step stamps its time. A RESOLVED row
--- therefore always shows when work started, and a resolve note cannot exist
--- before the request is resolved. The service enforces the order with a
--- status-guarded update; this stops any other write from skipping a step.
+-- Prisma has no CHECK concept, so these constraints live here rather than in schema.prisma.
 ALTER TABLE "maintenance_requests" DROP CONSTRAINT IF EXISTS "maintenance_requests_status_is_consistent";
 ALTER TABLE "maintenance_requests" ADD CONSTRAINT "maintenance_requests_status_is_consistent" CHECK (
   ("status" = 'OPEN' AND "started_at" IS NULL AND "resolved_at" IS NULL AND "resolve_note" IS NULL)
@@ -329,7 +321,6 @@ ALTER TABLE "maintenance_requests" ADD CONSTRAINT "maintenance_requests_status_i
   ("status" = 'RESOLVED' AND "started_at" IS NOT NULL AND "resolved_at" IS NOT NULL)
 );
 
--- Residence Care attaches at most three photos to one request.
 ALTER TABLE "maintenance_requests" DROP CONSTRAINT IF EXISTS "maintenance_requests_at_most_three_photos";
 ALTER TABLE "maintenance_requests" ADD CONSTRAINT "maintenance_requests_at_most_three_photos" CHECK (
   cardinality("photo_keys") <= 3

@@ -14,33 +14,16 @@ import {
 } from '@prisma/client';
 
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { overdueBillFilter } from '../../common/utils/lease-filters.util';
-import { CONFIRMED_PAYMENT_WHERE } from '../../common/constants/confirmed-payment.const';
+import { overdueBillFilter } from '../leases/lease-filters.util';
+import { CONFIRMED_PAYMENT_WHERE } from './confirmed-payment.const';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
-import { rentOverdueKey } from '../kit/kit-event.util';
+import { rentOverdueKey } from '../kit/rules/kit-event.util';
 import { CreatePaymentDTO } from './dto/create-payment.dto';
 import { VoidPaymentDTO } from './dto/void-payment.dto';
 
-/**
- * Retires Kit's overdue notice for a tenant whose rent bill just got settled —
- * but only when nothing else of theirs is still overdue. The notice is merged
- * per tenant (kit-event.util.ts), so paying off one of two overdue bills must
- * refresh the picture, not silently close a notice about a debt that is only
- * half gone.
- *
- * Kit's own sweep would catch this anyway, but not until 03:00 — long enough
- * for a manager who settled a bill at breakfast to be told all day that they
- * hadn't. Leaving the figures themselves stale until that sweep is the same
- * tradeoff the sweep already makes for every other row ("5 days overdue"
- * becomes "6" only once a day) — this only closes the notice the moment it
- * stops being true, it does not keep it live.
- *
- * A pure key builder is imported rather than the Kit service, so bills gain no
- * dependency on the Kit module.
- */
 export async function retireOverdueNotice(
   tx: Prisma.TransactionClient,
   tenantId: string,

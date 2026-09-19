@@ -36,21 +36,8 @@ type AttendantUser = {
   createdAt: Date;
 };
 
-/** Recorded on the user so a support query can tell this apart from a platform ban. */
 export const PARKING_ATTENDANT_DISABLED_REASON = 'Parking terminal access revoked';
 
-/**
- * Terminal logins, managed from Settings.
- *
- * An attendant is a `user` plus a `members` row carrying the
- * `parking_attendant` role — no table of its own, because the membership is
- * the whole record. Disabling sets Better Auth's `banned` flag, which its
- * admin plugin already enforces at sign-in, rather than deleting an account
- * that parking transactions will reference.
- *
- * `users` and `members` are Better Auth tables and sit outside RLS, so every
- * query here scopes by the session's organization explicitly.
- */
 @Injectable()
 export class ParkingAttendantsService {
   constructor(
@@ -102,7 +89,6 @@ export class ParkingAttendantsService {
         where: { userId: id, providerId: 'credential' },
         data: { password: hashed },
       }),
-      // Any handheld still holding the old credential is signed out.
       this.prisma.session.deleteMany({ where: { userId: id } }),
     ]);
 
@@ -138,8 +124,6 @@ export class ParkingAttendantsService {
     return this.toResponse(user);
   }
 
-  // Scoped by organization as well as by role: an admin of one organization
-  // must not be able to reach an attendant of another by guessing an id.
   private async requireAttendant(userId: string): Promise<AttendantUser> {
     const membership = await this.prisma.member.findFirst({
       where: {

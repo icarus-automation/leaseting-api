@@ -6,8 +6,8 @@ import {
 } from '@prisma/client';
 
 import { manilaDateOnly } from '../../src/common/utils/date.util';
-import { ParkingFeePlan, computeParkingFee } from '../../src/common/utils/parking-fee.util';
-import { generateTicketCode } from '../../src/common/utils/parking-ticket-code.util';
+import { ParkingFeePlan, computeParkingFee } from '../../src/modules/parking-operations/parking-fee.util';
+import { generateTicketCode } from '../../src/modules/parking-operations/parking-ticket-code.util';
 import { PARKING_ATTENDANT_ROLE } from '../../src/core/auth/organization-roles';
 import {
   FloorPlan,
@@ -19,26 +19,6 @@ import {
 } from './parking-floor.plan';
 import { Tx } from './support';
 
-/**
- * Two months of a parking gate that has been trading, so every parking surface
- * has something real to show before a handheld is on the floor.
- *
- * Phase 2A writes every row here from an H10S at a barrier. Until one exists,
- * the Overview and the three gate reports have empty tables and no way to tell
- * a working page from a broken one. This lays down about sixty days of it: days
- * that traded and days the gate stayed shut, two gates, three attendants
- * rotating through morning and evening tills, tills that balanced and tills
- * that did not, voids with their reasons and the admin who decided them, and a
- * live shift with vehicles still in the park.
- *
- * `parking-floor.plan.ts` decides the shape. This half turns it into rows and
- * prices every exit through the same `computeParkingFee` the API uses, so the
- * figures reconcile with the rate board in Settings rather than merely looking
- * like money.
- *
- * Idempotent by terminal: an organization that already has one is left alone,
- * which also means a real gate is never overwritten by fixtures.
- */
 
 const MINUTE_MS = 60_000;
 
@@ -77,7 +57,6 @@ interface FloorContext {
   roundingMode: ParkingRoundingMode;
 }
 
-/** A stay with its money worked out, ready to be written. */
 interface PricedStay {
   stay: PlannedStay;
   vehicleTypeId: string;
@@ -114,9 +93,6 @@ export async function ensureParkingFloor(
     return;
   }
 
-  // Sequential rather than a Promise.all: these share one transaction, and a
-  // pooled client running two statements at once is what the pg deprecation in
-  // main.ts is about.
   const terminalIdByKey = new Map<string, string>();
   for (const terminal of TERMINALS) {
     const row = await tx.parkingTerminal.create({
@@ -140,11 +116,6 @@ export async function ensureParkingFloor(
   report(property.name, floor, priced);
 }
 
-/**
- * Everything the fixture needs to exist before it writes anything, resolved in
- * one place so a missing piece is reported as a skip rather than a crash two
- * hundred rows into a production seed.
- */
 async function resolveContext(tx: Tx, organizationId: string): Promise<FloorContext | null> {
   const attendants = await tx.member.findMany({
     where: { organizationId, role: PARKING_ATTENDANT_ROLE },
@@ -207,21 +178,6 @@ async function resolveContext(tx: Tx, organizationId: string): Promise<FloorCont
   };
 }
 
-/**
- * What the driver paid, at the best rate the board offers for the stay.
- *
- * Every plan on the board is quoted and the cheapest wins, which is what a
- * posted rate board is for: an hour is charged hourly, a night is cheaper on
- * the daily rate than on twelve hourly ones, and a car left for a month settles
- * on the monthly rate rather than on thirty daily ones. Each quote comes from
- * `computeParkingFee`, so the plan named on a row prices the row exactly as
- * Settings says it should.
- *
- * The shipped handheld quotes only the default transient plan. This fixture is
- * deliberately wider so that the daily, weekly and monthly rows of the board,
- * and the per-plan figures on the reports, are exercised by something rather
- * than sitting untested until the first long-stay driver turns up.
- */
 function priceStay(context: FloorContext, stay: PlannedStay): PricedStay {
   const vehicleTypeId = context.vehicleTypeIdByName.get(stay.vehicleTypeName);
   if (!vehicleTypeId) {
@@ -270,7 +226,6 @@ function priceStay(context: FloorContext, stay: PlannedStay): PricedStay {
   };
 }
 
-/** What each till actually took, which is how `declareShift` builds expected. */
 function sumCollected(floor: FloorPlan, priced: PricedStay[]): Map<string, Prisma.Decimal> {
   const byShift = new Map<string, Prisma.Decimal>();
   for (const shift of floor.shifts) {
@@ -284,18 +239,6 @@ function sumCollected(floor: FloorPlan, priced: PricedStay[]): Map<string, Prism
   return byShift;
 }
 
-/**
- * Tills, written in the state they ended in.
- *
- * Historical shifts are inserted already declared or confirmed rather than
- * opened and then closed, so they never compete with the live shift for the
- * one-OPEN-shift-per-terminal partial index. The declared count is what the
- * till collected plus the amount the guard was out by, so the variance a
- * reader sees is arithmetic they can check against the rows underneath it.
- *
- * The live till carries no `expectedCash`: the Overview prices it from the
- * exits collected against it, which is exactly the behaviour worth exercising.
- */
 async function writeShifts(
   tx: Tx,
   context: FloorContext,
@@ -340,13 +283,6 @@ function declaredCounts(
   return { expectedCash: expected, declaredCash: expected.plus(shift.varianceAmount) };
 }
 
-/**
- * The stays themselves, in one insert.
- *
- * Batched rather than created one at a time because two months of a working
- * gate is several hundred rows, and several hundred round trips inside one
- * transaction is how a seed ends up fighting its own statement timeout.
- */
 async function writeStays(
   tx: Tx,
   context: FloorContext,
@@ -441,10 +377,6 @@ function requireShift(shiftIdByKey: Map<string, string>, key: string): string {
   return id;
 }
 
-/**
- * Guards are handed notes, not exact change: the fee rounded up to the next 50.
- * A stay that fell inside grace costs nothing and nothing changes hands.
- */
 function tenderedFor(fee: Prisma.Decimal): Prisma.Decimal {
   const amount = Number(fee);
   if (amount <= 0) return new Prisma.Decimal(0);

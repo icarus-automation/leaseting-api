@@ -5,7 +5,6 @@ import { fullName } from '../../reports/report-format.util';
 import { toNumber } from './dataset-format.util';
 import { SCOPE_PHRASE, archivedFilter, defineDataset, idSchema, scopeSchema } from './dataset.types';
 
-/** How each occupancy filter reads on the provenance line under the table. */
 const OCCUPANCY_PHRASE: Record<'occupied' | 'vacant' | 'all', string> = {
   occupied: 'occupied units only',
   vacant: 'vacant units only',
@@ -18,12 +17,6 @@ const params = z.object({
   occupancy: z.enum(['occupied', 'vacant', 'all']).default('all').catch('all'),
 });
 
-/**
- * The unit inventory with occupancy resolved at read time.
- *
- * Occupancy is never stored — a unit is taken when a live lease covers today —
- * so it is derived here exactly as the rest of the app derives it.
- */
 export const unitsDataset = defineDataset({
   id: 'units',
   title: 'Units',
@@ -62,8 +55,6 @@ export const unitsDataset = defineDataset({
       where: {
         ...archivedFilter(filters.scope),
         ...(filters.propertyId ? { propertyId: filters.propertyId } : {}),
-        // Occupancy narrows the query itself, so a "vacant units" request does
-        // not read the whole building to throw most of it away.
         ...(filters.occupancy === 'all' ? {} : { leases: { [occupancyMode(filters.occupancy)]: liveLease(today) } }),
       },
       orderBy: [{ property: { name: 'asc' } }, { floor: { level: 'asc' } }, { unitNo: 'asc' }],
@@ -105,7 +96,6 @@ export const unitsDataset = defineDataset({
   },
 });
 
-/** A lease that covers today and has not been ended early. */
 function liveLease(today: Date) {
   return { terminatedAt: null, startDate: { lte: today }, endDate: { gte: today } };
 }

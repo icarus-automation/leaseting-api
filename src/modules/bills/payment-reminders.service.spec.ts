@@ -10,7 +10,6 @@ jest.mock('../../core/database/tenant-context', () => ({
 
 const utc = (iso: string): Date => new Date(iso);
 
-/** Typed views over untyped jest mock internals. */
 const sentBody = (mock: jest.Mock): string => (mock.mock.calls as [[string, string]])[0][1];
 const containing = (shape: Record<string, unknown>): unknown => expect.objectContaining(shape) as unknown;
 
@@ -18,12 +17,12 @@ describe('reminderStage', () => {
   const dueDate = utc('2026-07-15');
 
   it.each([
-    ['2026-07-11', null], // 4 days early — too soon
-    ['2026-07-12', 'PRE_DUE'], // T-3
+    ['2026-07-11', null],
+    ['2026-07-12', 'PRE_DUE'],
     ['2026-07-14', 'PRE_DUE'],
     ['2026-07-15', 'DUE'],
-    ['2026-07-21', 'DUE'], // under a week late still counts as DUE stage
-    ['2026-07-22', 'OVERDUE_1'], // +7d
+    ['2026-07-21', 'DUE'],
+    ['2026-07-22', 'OVERDUE_1'],
     ['2026-07-29', 'OVERDUE_2'],
     ['2026-08-26', 'OVERDUE_6'],
   ])('%s → %s', (today, expected) => {
@@ -137,8 +136,6 @@ describe('PaymentRemindersService.runForAllOrganizations', () => {
   });
 
   it('sends only the highest eligible stage after downtime — no burst', async () => {
-    // Due July 15, today Aug 5 (21 days late): PRE_DUE/DUE/OVERDUE_1/2 were all
-    // missed; only OVERDUE_3 goes out.
     const { service, sendSms, smsLogCreate } = setup({ today: '2026-08-05', bills: [bill()] });
     await service.runForAllOrganizations();
 

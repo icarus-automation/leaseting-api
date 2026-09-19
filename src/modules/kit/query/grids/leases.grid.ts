@@ -20,7 +20,6 @@ const schema = z.object({
   endTo: dateFilter,
 });
 
-/** How an end-date window reads on this grid, as against a bill's due date. */
 const END_WINDOW_LABELS = {
   fromKey: 'endFrom',
   toKey: 'endTo',
@@ -29,7 +28,6 @@ const END_WINDOW_LABELS = {
   to: 'Ends up to',
 } as const;
 
-/** Past this many days a horizon reads better in months than in days. */
 const MONTHS_READ_BETTER_FROM_DAYS = 60;
 const DAYS_PER_MONTH = 30;
 
@@ -59,9 +57,6 @@ export const leasesGrid = defineGrid({
     if (parsed.tenant) applyFilter(translation, 'q', parsed.tenant, 'Tenant');
     applyProperty(translation, parsed.property, references);
 
-    // An expiry horizon already excludes terminated leases and everything that
-    // has ended, so pairing it with `active` would be two filters saying one
-    // thing — and would let the user switch off half of it from a chip.
     if (parsed.expiringInDays !== undefined) {
       const horizon = parsed.expiringInDays;
       applyFilter(translation, 'expiringInDays', horizon, 'Ending within', expiryLabel(horizon));
@@ -79,7 +74,6 @@ export const leasesGrid = defineGrid({
   },
 });
 
-/** "60 days" reads worse than "2 months" once a horizon gets long. */
 function expiryLabel(days: number): string {
   if (days === 0) return 'Today';
   if (days % DAYS_PER_MONTH === 0 && days >= MONTHS_READ_BETTER_FROM_DAYS) {

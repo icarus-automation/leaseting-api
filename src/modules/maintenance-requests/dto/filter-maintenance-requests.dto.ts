@@ -3,7 +3,6 @@ import { IsEnum, IsOptional, IsUUID } from 'class-validator';
 
 import { PaginationQueryDTO } from '../../../common/dto/pagination-query.dto';
 
-/** Staff queue filters. Same shape as the payment submission queue. */
 export class FilterMaintenanceRequestsDTO extends PaginationQueryDTO {
   @IsOptional()
   @IsEnum(MaintenanceRequestStatus)

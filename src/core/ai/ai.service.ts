@@ -12,22 +12,8 @@ import { AiModelRegistry, ResolvedModel } from './ai-model.registry';
 import { AiUsageService } from './ai-usage.service';
 import { AiOutcome, AiRole, ChatMessage } from './ai.types';
 
-/**
- * Transient failures the provider itself reports — 429s, 5xx, dropped sockets
- * — retried inside a single attempt with the SDK's own backoff.
- */
 const TRANSPORT_RETRIES = 2;
 
-/**
- * Attempts at getting a *usable shape* back. Separate from the above because
- * it is a different failure: the provider answered fine, the model just did
- * not answer in the form the caller can use. Retrying that needs a new
- * completion and a nudge, not a backoff.
- *
- * Two, not more. A model that has produced junk twice against a schema it was
- * shown in full is not going to produce gold on the third pass, and the user
- * is waiting.
- */
 const SHAPE_ATTEMPTS = 2;
 
 const REPAIR_NUDGE =
@@ -40,20 +26,13 @@ const UNUSABLE = 'Kit could not put that together. Try rephrasing.';
 
 export interface AiObjectRequest<T> {
   role: AiRole;
-  /** Who the call is billed to. Every Kit call belongs to exactly one org. */
   organizationId: string;
   system: string;
   messages: ChatMessage[];
   schema: z.ZodType<T>;
   maxOutputTokens: number;
-  /** Per attempt, not per request — each retry gets a fresh budget. */
   timeoutMs: number;
   temperature?: number;
-  /**
-   * A one-line summary of what came back, stored on the usage row. Kept as a
-   * callback so this service never has to know what a dataset or a document
-   * spec is — it records whatever the caller considers the decision.
-   */
   describe?: (value: T) => string;
 }
 
@@ -67,17 +46,6 @@ export interface AiTextRequest {
   temperature?: number;
 }
 
-/**
- * Every model call in the system goes through here.
- *
- * Before this there were three hand-rolled fetch blocks with three copies of
- * the same error handling, no retries at all, and no record of what anything
- * cost — so a single 429 surfaced to a user as "Kit could not be reached", and
- * a wrong answer was unattributable the moment the request ended.
- *
- * The provider is a string in the environment (see {@link AiModelRegistry}),
- * so nothing downstream of this file names a vendor.
- */
 @Injectable()
 export class AiService {
   private readonly logger = new Logger(AiService.name);
@@ -87,18 +55,10 @@ export class AiService {
     private readonly usage: AiUsageService,
   ) {}
 
-  /** Whether the model behind a role has a key. Callers gate features on this. */
   isConfigured(role: AiRole): boolean {
     return this.registry.isConfigured(role);
   }
 
-  /**
-   * A reply parsed into a known shape.
-   *
-   * Throws rather than returning null: every caller is building something a
-   * user is waiting on, so a failure has to surface as a message they can act
-   * on rather than as a silently empty result that reads like an answer.
-   */
   async object<T>(request: AiObjectRequest<T>): Promise<T> {
     const resolved = this.resolveOrThrow(request.role);
     const startedAt = Date.now();
@@ -109,8 +69,6 @@ export class AiService {
         const result = await generateObject({
           model: resolved.model,
           schema: request.schema,
-          // The schema itself is injected by the provider adapter; the nudge
-          // only goes on once the model has already ignored it.
           system: attempt === 1 ? request.system : request.system + REPAIR_NUDGE,
           messages: request.messages,
           maxOutputTokens: request.maxOutputTokens,
@@ -132,8 +90,6 @@ export class AiService {
         lastError = error;
         const outcome = classify(error);
 
-        // A transport failure has already been retried by the SDK and will not
-        // improve by being asked again; only a bad shape is worth another pass.
         if (outcome !== 'invalid' || attempt === SHAPE_ATTEMPTS) {
           await this.record(request, resolved, {
             outcome,
@@ -154,7 +110,6 @@ export class AiService {
     throw this.toHttp(request.role, lastError);
   }
 
-  /** A conversational reply, as plain text. */
   async text(request: AiTextRequest): Promise<string> {
     const resolved = this.resolveOrThrow(request.role);
     const startedAt = Date.now();
@@ -194,12 +149,6 @@ export class AiService {
     }
   }
 
-  /**
-   * Like {@link object} but resolves to null on any failure.
-   *
-   * For the one caller where the output is decorative — the commentary line
-   * under a dashboard event, which the card renders complete without.
-   */
   async optionalObject<T>(request: AiObjectRequest<T>): Promise<T | null> {
     if (!this.isConfigured(request.role)) return null;
     try {
@@ -251,7 +200,6 @@ export class AiService {
   }
 }
 
-/** The subset of the SDK's usage object this code depends on. */
 interface ProviderUsage {
   inputTokens?: number;
   outputTokens?: number;
@@ -262,18 +210,12 @@ function classify(error: unknown): AiOutcome {
   if (NoObjectGeneratedError.isInstance(error) || TypeValidationError.isInstance(error)) {
     return 'invalid';
   }
-  // AbortSignal.timeout() surfaces as TimeoutError; an aborted fetch as AbortError.
   if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
     return 'timeout';
   }
   return 'error';
 }
 
-/**
- * Tokens are still billed for a completion that failed validation, so the SDK
- * attaches them to the error. Reading them back keeps a run of bad shapes
- * visible in the cost table instead of free.
- */
 function usageOf(error: unknown): ProviderUsage | undefined {
   return NoObjectGeneratedError.isInstance(error) ? error.usage : undefined;
 }

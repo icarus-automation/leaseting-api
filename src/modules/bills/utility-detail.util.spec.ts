@@ -13,8 +13,6 @@ describe('computeUtilityBreakdown', () => {
     whtRate: 0.02,
   };
 
-  // Mirrors the client's sample SOA "CARGO LIFT" section: 74 kWh × 13.64 =
-  // 1,009.36 + 12% VAT (121.12) − 2% WHT (20.19) = 1,110.29.
   it('reproduces the sample statement math', () => {
     const breakdown = computeUtilityBreakdown(detail as never);
 
@@ -36,7 +34,6 @@ describe('computeUtilityBreakdown', () => {
     expect(breakdown.netDue.toNumber()).toBe(0);
   });
 
-  // Receipt formula: (bill ÷ consumption) × consumed + admin fee, no VAT/WHT.
   it('adds the admin fee on the consumption subtotal', () => {
     const breakdown = computeUtilityBreakdown({
       ...detail,
@@ -58,7 +55,6 @@ describe('computeUtilityBreakdown', () => {
 
   it('stacks admin fee with VAT and WHT on the same subtotal', () => {
     const breakdown = computeUtilityBreakdown({ ...detail, adminFeeRate: 0.03 });
-    // 1,009.36 + 30.28 + 121.12 − 20.19
     expect(breakdown.netDue.toFixed(2)).toBe('1140.57');
   });
 });

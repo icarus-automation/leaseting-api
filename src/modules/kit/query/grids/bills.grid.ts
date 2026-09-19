@@ -30,7 +30,6 @@ const schema = z.object({
 
 type Parsed = z.infer<typeof schema>;
 
-/** How a due-date window reads on this grid, as against a lease's end date. */
 const DUE_WINDOW_LABELS = {
   fromKey: 'dueFrom',
   toKey: 'dueTo',
@@ -76,9 +75,6 @@ export const billsGrid = defineGrid({
 
     applyStatus(parsed, translation);
 
-    // The server ignores a date window whenever overdue/dueToday is set, so
-    // offering a chip for one here would let the user remove a filter that was
-    // never applied.
     if (!parsed.overdue && !parsed.dueToday) {
       applyDateWindow(translation, { from: parsed.dueFrom, to: parsed.dueTo }, DUE_WINDOW_LABELS);
     }
@@ -93,10 +89,6 @@ export const billsGrid = defineGrid({
   },
 });
 
-/**
- * Overdue and dueToday are both narrower than UNPAID and both already say the
- * bill is open, so the status chip would only repeat them.
- */
 function applyStatus(parsed: Parsed, translation: GridTranslation): void {
   if (parsed.overdue) {
     applyFilter(translation, 'overdue', true, 'Status', 'Overdue');

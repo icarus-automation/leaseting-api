@@ -18,12 +18,10 @@ describe('costOf', () => {
   const price = { input: 1, output: 2, cachedInput: 0.1 };
 
   it('bills input and output at their own rates', () => {
-    // 1M in at $1 + 0.5M out at $2 = $2.
     expect(costOf(price, { inputTokens: 1_000_000, outputTokens: 500_000, cachedInputTokens: 0 })).toBe(2);
   });
 
   it('treats cached tokens as a discount on input, not an extra charge', () => {
-    // Half the input cached: 500k at $1 + 500k at $0.10 = $0.55.
     const cost = costOf(price, {
       inputTokens: 1_000_000,
       outputTokens: 0,
@@ -33,7 +31,6 @@ describe('costOf', () => {
   });
 
   it('never bills more cache than there was input', () => {
-    // A provider reporting cached > input must not produce a negative charge.
     const cost = costOf(price, {
       inputTokens: 1_000,
       outputTokens: 0,

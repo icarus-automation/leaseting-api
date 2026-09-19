@@ -9,8 +9,6 @@ export class CreateParkingAttendantDTO {
   @IsEmail()
   email!: string;
 
-  // Always chosen by the admin, never generated: the terminal has no
-  // change-password screen, and a guard types this on a handheld keypad.
   @IsString()
   @MinLength(8)
   @MaxLength(128)

@@ -1,6 +1,6 @@
 import { MaintenanceRequestStatus, Prisma } from '@prisma/client';
 
-import { activeLeaseFilter } from '../../src/common/utils/lease-filters.util';
+import { activeLeaseFilter } from '../../src/modules/leases/lease-filters.util';
 import { prisma } from '../../src/core/database/prisma.client';
 import { Tx, dateOnly, useOrganizationContext } from './support';
 
@@ -10,23 +10,12 @@ interface DemoRequest {
   unitNo: string;
   title: string;
   notes: string;
-  /** Hours before the seed ran. Leave `startedHoursAgo` out for a request still Open. */
   filedHoursAgo: number;
   startedHoursAgo?: number;
 }
 
 type SampleOutcome = 'added' | 'already there' | 'skipped, no active lease';
 
-/**
- * The pitch samples: one Open request for the staff queue and one In progress,
- * so Start and Resolve can both be shown without clicking through first.
- *
- * Both sit on tenancies the house fixture already tells a story about. 106 is
- * Ace, the Residence Care login, so the tenant app shows the request he filed;
- * 101 runs a window aircon. Text only: the one image the seed can put in R2 is
- * a placeholder pixel, which reads as a broken photo in a pitch. Attach a real
- * photo live from Residence Care instead, which demos the upload as well.
- */
 const DEMO_REQUESTS: DemoRequest[] = [
   {
     unitNo: '106',
@@ -86,8 +75,6 @@ async function ensureDemoRequest(
   });
   if (!lease) return 'skipped, no active lease';
 
-  // Matched on unit and title rather than lease, so a renewed lease does not
-  // collect the same sample twice.
   const existing = await tx.maintenanceRequest.findFirst({
     where: { organizationId, unitId: lease.unitId, title: request.title },
     select: { id: true },
@@ -98,12 +85,6 @@ async function ensureDemoRequest(
   return 'added';
 }
 
-/**
- * Makes sure the pitch samples exist on the house, on a fresh database and on
- * a re-run alike. Only a missing sample is added: nothing is duplicated, no
- * tenant or lease is created, and a sample someone started or resolved during
- * a demo is left exactly as it is.
- */
 export async function seedMaintenanceRequestDemo(organizationSlug: string, propertyName: string): Promise<void> {
   const organization = await prisma.organization.findUnique({
     where: { slug: organizationSlug },
@@ -115,8 +96,6 @@ export async function seedMaintenanceRequestDemo(organizationSlug: string, prope
 
   const outcomes = await prisma.$transaction(async (tx) => {
     await useOrganizationContext({ tx, organizationId: organization.id });
-    // Start is attributed to the ops admin, the same person the parking voids
-    // and shift confirmations name.
     const staff = await tx.member.findFirst({
       where: { organizationId: organization.id, role: 'admin' },
       select: { userId: true },

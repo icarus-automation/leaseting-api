@@ -30,34 +30,7 @@ import {
   yearsAfter,
 } from './support';
 
-/**
- * Production opening data for the organization created by prisma/seeds/index.ts.
- *
- * One boarding house, Brickstone, eight mapped units, with half a year of
- * trading behind it: rent settled, one tenant overdue and chased by text, one
- * part payment, one lease running out, Ace on Residence Care with open bills,
- * and two vacancies. Late fees are on (₱500 after five days, posted as Late
- * fee) with two sample bills on 102's unpaid rent. Bills, an organization
- * GCash destination, and portal logins are included so the admin app and
- * Residence Care can be used on day one.
- *
- * The floor plan is still uploaded through the app at go-live. The outlines
- * below were mapped against that drawing. A placeholder GCash QR is uploaded
- * to R2 when credentials are present, to be replaced in Settings with the real
- * one.
- *
- * Idempotent: the house fixture skips if the property already exists. Late-fee
- * settings and the two sample bills still land on a re-run (skipDuplicates).
- *
- * Run after prisma/seeds/index.ts, or use prisma/seeds/prod.ts which does both.
- */
 
-/**
- * A run of settled months, each paid `lateBy` days after its due date.
- *
- * The patterns themselves live in support.ts beside the spec that asserts they
- * still land in three different bands. See DEMO_RENT_PATTERNS.
- */
 function settledLate(pattern: readonly number[]): RentState[] {
   return pattern.map((lateBy) => ({ lateBy }));
 }
@@ -66,26 +39,8 @@ export const ORG_SLUG = 'icarus-automation';
 export const BOARDING_HOUSE = 'Brickstone Boarding House';
 const DEPOSIT_MONTHS = 2;
 
-/**
- * How far back the opening month sits, which puts six billed months on the
- * ledger counting the current one.
- *
- * Six rather than two, because the delinquency read needs a *pattern* to have
- * something to say. A tenant whose rent has slipped from the 5th to the 12th
- * to the 22nd is the case that feature exists for, and three months of ledger
- * cannot show it. Six is the shortest span that still leaves the trend room to
- * spare without burying the bills list.
- */
 const MONTHS_SINCE_OPENING = 5;
 
-/**
- * Asking rent per room, and why they differ.
- *
- * Every room in a boarding house is not the same room, and pricing them all
- * identically is the tell that a fixture was generated rather than observed.
- * The spread here is what a corner room with its own window is worth over an
- * inner one on the same floor.
- */
 const UNIT_RENTS: Record<string, number> = {
   '101': 4800,
   '102': 4500,
@@ -97,14 +52,6 @@ const UNIT_RENTS: Record<string, number> = {
   '108': 5000,
 };
 
-/**
- * Unit outlines exactly as mapped in the app against the Ground Floor plan.
- *
- * Traced over the real drawing at its uploaded framing, so these are already in
- * the space the overlay reads: normalized 0-1 against that plan, stored
- * verbatim, and deliberately not perfect rectangles. The app is the authority
- * on its own geometry, so nothing here is re-derived or re-framed.
- */
 const UNIT_OUTLINES: Record<string, Prisma.InputJsonValue> = {
   '101': {
     points: [
@@ -172,14 +119,6 @@ const UNIT_OUTLINES: Record<string, Prisma.InputJsonValue> = {
   },
 };
 
-/**
- * The house's Meralco bill for the last four months, newest last.
- *
- * Rate and total both move month to month, which is what actually happens: the
- * generation charge is re-set every billing cycle and the house uses more in
- * the hot months. Around twelve to thirteen pesos a kilowatt-hour is where a
- * Metro Manila residential bill has been sitting.
- */
 const ELECTRICITY_CYCLES: ProviderCycle[] = [
   { rate: 12.03, totalConsumption: 1042 },
   { rate: 12.14, totalConsumption: 1105 },
@@ -187,7 +126,6 @@ const ELECTRICITY_CYCLES: ProviderCycle[] = [
   { rate: 12.91, totalConsumption: 1342 },
 ];
 
-/** 1x1 PNG. Replace with the real GCash QR in Settings after go-live. */
 const SEED_QR_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64',
@@ -256,9 +194,6 @@ export async function seedProdData(): Promise<void> {
     select: { id: true },
   });
 
-  // Parking catalogue is independent of the Brickstone fixture. Run it even
-  // when that fixture already exists, so a redeploy that adds vehicle types
-  // and rate plans still lands them on an org that was seeded earlier.
   await prisma.$transaction(async (tx) => {
     await useOrganizationContext({ tx, organizationId: organization.id });
     await ensureParkingCatalog(tx, organization.id, dateOnly(new Date()));
@@ -267,23 +202,12 @@ export async function seedProdData(): Promise<void> {
 
   if (existing) {
     console.log(`"${BOARDING_HOUSE}" is already seeded for "${ORG_SLUG}". Skipping the house fixture.`);
-    // The gate fixture needs a property to bind a terminal to, so on a
-    // re-run it lands here rather than in the block above.
     await seedParkingFloor(organization.id);
     await seedLateFeeDemoForOrg(organization.id);
     return;
   }
 
   const today = dateOnly(new Date());
-  /**
-   * The month the house opened, and every month it has traded since.
-   *
-   * Leases start on the first of a month so a settled pattern lines up with
-   * the months one for one. Starting them mid-month silently drops the first
-   * charge (its due date falls before the lease begins) and shifts every entry
-   * in the pattern by one, which is how a "late on 7 of 7" tenant ends up with
-   * a payment history nobody can reconcile against the report.
-   */
   const opened = periodOf(monthsBefore(today, MONTHS_SINCE_OPENING));
   const periods = Array.from({ length: MONTHS_SINCE_OPENING + 1 }, (_, month) =>
     periodAfter(opened, month),
@@ -302,8 +226,6 @@ export async function seedProdData(): Promise<void> {
 
   await prisma.$transaction(async (tx) => {
     const ctx: SeedContext = { tx, organizationId: organization.id };
-    // Every table below is FORCE-RLS. In production the app role is not a
-    // superuser, so without this the first insert fails its WITH CHECK policy.
     await useOrganizationContext(ctx);
 
     await ensureDefaultChargeItems(tx, organization.id, opened);
@@ -326,10 +248,6 @@ export async function seedProdData(): Promise<void> {
       },
     });
 
-    // No plan image: R2 is empty on a fresh install and the real Brickstone
-    // plan is uploaded through the app at go-live. The units below still carry
-    // their outlines, so the overlay lights up the moment that plan lands, with
-    // nothing to re-map, provided it is framed as described above.
     const floor = await tx.floor.create({
       data: {
         organizationId: organization.id,
@@ -403,13 +321,6 @@ export async function seedProdData(): Promise<void> {
       });
     };
 
-    /**
-     * One month of a room's electricity, priced off the house's own bill.
-     *
-     * `monthsBack` counts back from the current billing period, and indexes
-     * ELECTRICITY_CYCLES from the same end, so a room's charge always uses the
-     * rate the provider actually billed that month.
-     */
     const billElectricity = (
       lease: { id: string; dueDay: number },
       monthsBack: number,
@@ -419,8 +330,6 @@ export async function seedProdData(): Promise<void> {
     ) => {
       const period = periodAfter(thisPeriod, -monthsBack);
       const cycle = ELECTRICITY_CYCLES[ELECTRICITY_CYCLES.length - 1 - monthsBack];
-      // Settled the day before it fell due, unless that day is still ahead of
-      // us: a receipt dated in the future is not a receipt.
       const settledOn = addDaysUtc(rentDueDate(period, lease.dueDay), -1);
       return billUtility(
         ctx,
@@ -432,11 +341,6 @@ export async function seedProdData(): Promise<void> {
       );
     };
 
-    // 101 Juan Dela Cruz, settled, and the Stable badge.
-    // Half a year paid a day or three *before* the due date, plus metered
-    // electricity across the last three months. This is the good-payer half of
-    // the delinquency demo: the panel reads "Pays on or before the due date",
-    // the lateness strip is all green, and the trend is flat.
     const juan = await createTenant({
       firstName: 'Juan',
       lastName: 'Dela Cruz',
@@ -452,17 +356,11 @@ export async function seedProdData(): Promise<void> {
       endDate: yearsAfter(opened, 1),
       dueDay: 5,
     });
-    // Negative lateBy is an early payer, which is the words on his tenant card
-    // now visible as arithmetic on his profile.
     await billMonths(ctx, juanLease, UNIT_RENTS['101'], periods, today, [
       ...settledLate(DEMO_RENT_PATTERNS.stable),
       'auto',
     ]);
 
-    // Three months of readings on a room with a window aircon: up through the
-    // hot spell, back down when the rains start. Three is the shortest run the
-    // risk panel can call a baseline from, which is also what an abandonment
-    // signal would have to fall away from.
     await billElectricity(juanLease, 3, 4218, 4382, true);
     await billElectricity(juanLease, 2, 4382, 4560, true);
     await billElectricity(juanLease, 1, 4560, 4711, true);
@@ -476,13 +374,6 @@ export async function seedProdData(): Promise<void> {
     );
     await provisionResidenceCare(tx, organization.id, juan, 'juan.delacruz@gmail.com', 'juan101rent');
 
-    // 102 Maria Santos, high default risk, and chased.
-    // Paid for four months, slipping a little further each time, then stopped.
-    // Everything she owes is recent and belongs to one story: two months of
-    // rent and this month's electricity. The badge reads "High default risk"
-    // on the arrears rule rather than on the trend, she is red on the
-    // dashboard and top of delinquency, and the texts below are the trail the
-    // reminder job would have left behind.
     const maria = await createTenant({
       firstName: 'Maria',
       lastName: 'Santos',
@@ -507,19 +398,8 @@ export async function seedProdData(): Promise<void> {
       [...settledLate(DEMO_RENT_PATTERNS.highRisk), 'unpaid', 'unpaid'],
       { method: PaymentMethod.GCASH, referenceNo: 'GC-8842013' },
     );
-    // Fan and a rice cooker, no aircon, so a fraction of what 101 draws.
     await billElectricity(mariaLease, 0, 2864, 2956, false);
 
-    /**
-     * The chase log, on this month's rent.
-     *
-     * One bill's ladder, replayed in full and left to run out on its own
-     * rather than truncated: four or five texts, which is a chase a person can
-     * read at a glance. Her older unpaid month carries no log, the state you
-     * get when texts were switched on part-way through, and the point of the
-     * fixture is to show the ladder working, not to fill a panel with two
-     * months of weekly nudges nobody scrolls through.
-     */
     const chasedRent = await tx.bill.findFirst({
       where: {
         leaseId: mariaLease.id,
@@ -542,21 +422,16 @@ export async function seedProdData(): Promise<void> {
         '102',
         0,
         today,
-        // One undeliverable text, so the log is not uniformly clean.
         'OVERDUE_2',
       );
     }
     await provisionResidenceCare(tx, organization.id, maria, 'maria.santos@gmail.com', 'maria102rent');
 
-    // 103 Jose Ramirez, paid up, next month already raised.
-    // Rent is generated ahead of its due date, so an unpaid future bill is a
-    // normal state, and it is the only thing that puts a figure in the
-    // "not yet due" column whatever day of the month this is seeded on.
     const joseStart = addDaysUtc(today, -42);
     const jose = await createTenant({
-      firstName: 'Jose',
-      lastName: 'Ramirez',
-      email: 'jose.ramirez@gmail.com',
+      firstName: 'Lauren',
+      lastName: 'Tan',
+      email: 'poteto@gmail.com',
       contactNo: '09193456789',
       createdAt: joseStart,
     });
@@ -567,19 +442,12 @@ export async function seedProdData(): Promise<void> {
       endDate: yearsAfter(joseStart, 1),
       dueDay: 10,
     });
-    // Every month up to today settles on its due date, and next month's rent
-    // is raised and waiting. No explicit states: the defaults already say that.
     await billMonths(ctx, joseLease, UNIT_RENTS['103'], [...periods, periodAfter(thisPeriod, 1)], today, [], {
       method: PaymentMethod.BANK_TRANSFER,
       referenceNo: 'BPI-449021',
     });
     await provisionResidenceCare(tx, organization.id, jose, 'jose.ramirez@gmail.com', 'jose103rent');
 
-    // 104 Ana Reyes, lease running out.
-    // A three-month contract that expires inside two weeks: the renewal
-    // decision, and Kit's LEASE_EXPIRING trigger. Dated back from the day it
-    // ends so the term really is three months, and her rent falls due on the
-    // day she moved in, the way a short let usually runs.
     const anaEnd = addDaysUtc(today, 12);
     const anaStart = monthsBefore(anaEnd, 3);
     const ana = await createTenant({
@@ -604,13 +472,6 @@ export async function seedProdData(): Promise<void> {
     });
     await provisionResidenceCare(tx, organization.id, ana, 'ana.reyes@gmail.com', 'ana104rent');
 
-    // 105 Mark Anthony Bello, payment drift.
-    // The case the delinquency read exists for. Every one of these months was
-    // paid, so he never appears on an arrears report and never triggers a
-    // reminder, but the day he pays has walked from the 5th to the end of the
-    // month, and this month he has only managed part of the rent. Nothing here
-    // is overdue enough to be "high risk". The badge is earned by the *slope*,
-    // which is the thing a manager cannot see any other way.
     const mark = await createTenant({
       firstName: 'Mark Anthony',
       lastName: 'Bello',
@@ -638,11 +499,6 @@ export async function seedProdData(): Promise<void> {
     await billElectricity(markLease, 1, 1976, 2064, true);
     await provisionResidenceCare(tx, organization.id, mark, 'ma.bello@gmail.com', 'mark105rent');
 
-    // 106 Ace Pasiliao, Residence Care.
-    // The mobile app needs a login and something real to pay, so this month's
-    // rent, electricity and water are all open. Rent falls due on the 28th, so
-    // he reads as a tenant a few days behind rather than a second arrears case
-    // competing with 102 for the top of every report.
     const aceStart = periodOf(monthsBefore(today, 3));
     const ace = await createTenant({
       firstName: 'Ace Gabriel',
@@ -677,10 +533,6 @@ export async function seedProdData(): Promise<void> {
       water(thisPeriod, periodAfter(thisPeriod, 1), 168, 175),
     );
     await provisionResidenceCare(tx, organization.id, ace, 'acegabriel0809@gmail.com', 'pogingace');
-
-    // 107 and 108 are vacant: two rooms still to let, mapped on the plan and
-    // ready to lease from the app. 107 is the oldest vacancy, empty since the
-    // doors opened, which is what carries it past Kit's 30-day threshold.
   });
 
   await seedParkingFloor(organization.id);
@@ -706,13 +558,8 @@ export async function seedProdData(): Promise<void> {
 
 const LATE_FEE_AMOUNT = new Prisma.Decimal('500.00');
 const LATE_FEE_GRACE_DAYS = 5;
-/** Maria in 102 is the overdue story. Two unpaid rents, two late-fee bills. */
 const LATE_FEE_DEMO_UNIT = '102';
 
-/**
- * Org late-fee rule plus two posted fees on 102's unpaid rent. Safe to re-run:
- * the rule upserts, and createMany skipDuplicates leaves existing fees alone.
- */
 async function seedLateFeeDemoForOrg(organizationId: string): Promise<void> {
   await prisma.$transaction(async (tx) => {
     const ctx: SeedContext = { tx, organizationId };
@@ -782,20 +629,12 @@ async function seedLateFeeDemo(ctx: SeedContext, today: Date): Promise<void> {
   await ctx.tx.bill.createMany({ data: rows, skipDuplicates: true });
 }
 
-/**
- * A parking gate with two months of trading behind it, so the Overview has a
- * floor to read and the gate reports have a period to cover before any handheld
- * exists. Skips itself once the organization has a terminal of its own.
- */
 async function seedParkingFloor(organizationId: string): Promise<void> {
   await prisma.$transaction(
     async (tx) => {
       await useOrganizationContext({ tx, organizationId });
       await ensureParkingFloor(tx, organizationId);
     },
-    // Two months of a working gate is a few hundred tills and stays, and the
-    // RLS org id is set for the life of one transaction, so it cannot be split
-    // into smaller ones. Prisma's five-second default would abort it halfway.
     { timeout: 180_000, maxWait: 30_000 },
   );
 }

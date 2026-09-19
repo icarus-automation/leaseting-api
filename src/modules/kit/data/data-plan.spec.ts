@@ -22,8 +22,6 @@ describe('dataPlanSchema', () => {
   });
 
   it('answers rather than refuses when topic comes back unrecognisable', () => {
-    // A garbled field is a router that failed to decide. Refusing on it would
-    // lock the user out of their own assistant over a bad completion.
     expect(dataPlanSchema.parse({ topic: 'maybe?', dataset: null }).topic).toBe('in_scope');
   });
 
@@ -37,15 +35,10 @@ describe('dataPlanSchema', () => {
   });
 
   it('leaves shape unset on a turn that asked for no file', () => {
-    // Nullish rather than strictly null: the router omits the key entirely on
-    // the turns that want no file, which is most of them. Either way it means
-    // "no opinion", and resolveFormat treats both the same.
     expect(dataPlanSchema.parse({ topic: 'in_scope', dataset: null }).shape ?? null).toBeNull();
   });
 
   it('degrades an unusable shape to null rather than guessing a format', () => {
-    // Null falls through to PDF in resolveFormat, which is the safe medium:
-    // prose in a spreadsheet is a mess, a small grid on a page is fine.
     expect(dataPlanSchema.parse({ topic: 'in_scope', shape: 'excel' }).shape).toBeNull();
   });
 
@@ -121,8 +114,6 @@ describe('planPrompt', () => {
     expect(prompt).toContain('"why?" -> in_scope');
   });
 
-  // The blank-notice regression started here: routing a notice for a named
-  // tenant to "no records needed" guarantees a document full of dashes.
   it('routes a notice for a named party to their records', () => {
     expect(prompt).toContain('put that name in `search`');
     expect(prompt).toContain("needs Maria Santos's balance");

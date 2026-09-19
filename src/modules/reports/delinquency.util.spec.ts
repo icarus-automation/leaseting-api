@@ -121,9 +121,9 @@ describe('delinquency.util', () => {
     it('averages lateness over settled bills only, ignoring the open one', () => {
       const profiles = buildProfiles(
         [
-          settled('2026-08-05', '2026-08-15'), // 10 days late
-          settled('2026-09-05', '2026-09-25'), // 20 days late
-          bill({ dueDate: utc('2026-01-05') }), // open, ancient — must not skew
+          settled('2026-08-05', '2026-08-15'),
+          settled('2026-09-05', '2026-09-25'),
+          bill({ dueDate: utc('2026-01-05') }),
         ],
         [],
         ASOF,

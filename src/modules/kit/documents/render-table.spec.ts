@@ -40,8 +40,6 @@ describe('parseNumericCell', () => {
   });
 
   it('never turns a value into a different number', () => {
-    // The guard that matters: anything ambiguous must stay text rather than
-    // become a figure the user did not write.
     for (const raw of ['1.2.3', '12abc', '$-', '%']) {
       expect(parseNumericCell(raw)).toBeNull();
     }
@@ -87,9 +85,6 @@ describe('fromDataset', () => {
   });
 
   it('tops a spreadsheet up with every column the dataset has', () => {
-    // The thin-workbook complaint: the model named two columns and the user
-    // got a five-column file where eleven were available, then had to ask
-    // again for the rest.
     const table = fromDataset(fixtureResult([fixtureRow()]), ['balance', 'tenantName'], {
       allColumns: true,
     });
@@ -155,8 +150,6 @@ describe('scopeLine', () => {
   });
 
   it('carries what the query actually filtered, verbatim', () => {
-    // The whole point: this text comes from the query, never from the model,
-    // so it cannot claim a filter that was not applied.
     const line = scopeLine(
       fixtureResult([fixtureRow()], false, ['tenants carrying a balance', 'as of Aug 21, 2026']),
     );
@@ -198,7 +191,6 @@ describe('fromTableBlock', () => {
       emphasizeLastRow: false,
     });
     expect(table.rows[0][0].align).toBe('left');
-    // Still stored as a number: alignment is a column decision, parsing is not.
     expect(table.rows[0][0].value).toBe(12500);
   });
 });

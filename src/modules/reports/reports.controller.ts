@@ -65,11 +65,6 @@ export class ReportsController {
     return this.delinquency.getReport(query);
   }
 
-  /**
-   * The gate-cash reports: the historical read of a floor worked entirely from
-   * handhelds. Read-only, all three of them. Correcting a stay or signing off a
-   * till lives on `/parking-overview` and stays there.
-   */
   @Get('parking/revenue')
   async getParkingRevenue(@Query() query: ParkingReportQueryDTO): Promise<ParkingRevenueReport> {
     return this.parking.getRevenue(query);

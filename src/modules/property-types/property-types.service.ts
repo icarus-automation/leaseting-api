@@ -22,8 +22,6 @@ type PropertyTypeWithCount = PropertyType & { _count: { properties: number } };
 export class PropertyTypesService {
   constructor(private readonly tenantPrisma: TenantPrismaService) {}
 
-  // Counts only live (unarchived) properties — the number Settings shows next
-  // to each type as "in use by n properties".
   private readonly propertyCountInclude = {
     _count: { select: { properties: { where: { isArchived: false } } } },
   } as const;
@@ -43,15 +41,10 @@ export class PropertyTypesService {
     }
   }
 
-  // Full list, unpaginated: an org curates a few dozen types at most, and both
-  // Settings and the property-form picker want them all (picker filters
-  // archived ones client-side).
   async getAllPropertyTypes(): Promise<PropertyTypeResponse[]> {
     const propertyTypes = await this.tenantPrisma.client.propertyType.findMany({
       include: this.propertyCountInclude,
     });
-    // Ordered in JS, not SQL: sortLookupRows pins catch-all names ("Other")
-    // last, which no ORDER BY expresses without leaking the rule into the query.
     return sortLookupRows(propertyTypes).map((propertyType) => this.toPropertyTypeResponse(propertyType));
   }
 
@@ -70,8 +63,6 @@ export class PropertyTypesService {
     }
   }
 
-  // Archive instead of delete — properties keep pointing at the type (FK is
-  // Restrict), it just leaves the pickers. Reversible via restore.
   async archivePropertyType(id: string): Promise<PropertyTypeResponse> {
     return this.setArchived(id, true);
   }

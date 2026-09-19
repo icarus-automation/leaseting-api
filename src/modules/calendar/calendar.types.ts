@@ -3,7 +3,6 @@ export type CalendarEventStatus =
   | 'UPCOMING' | 'DUE' | 'TODAY' | 'OVERDUE'
   | 'PAID' | 'COMPLETED' | 'TERMINATED' | 'IN_PROGRESS';
 
-/** A projection of a source record. Dates are Manila calendar days, never instants. */
 export interface CalendarEvent {
   id: string;
   type: CalendarEventType;

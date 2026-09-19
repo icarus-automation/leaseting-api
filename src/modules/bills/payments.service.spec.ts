@@ -113,7 +113,6 @@ describe('PaymentsService', () => {
         where: { id: 'bill-1' },
         data: { status: BillStatus.PAID, paidAt: expect.any(Date) as Date },
       });
-      // No other overdue rent for this tenant — the merged notice can close.
       expect(tx.bill.count).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({ id: { not: 'bill-1' }, lease: { tenantId: 'tenant-1' } }) as object,

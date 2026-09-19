@@ -18,7 +18,6 @@ interface CreatedBillData {
   utilityDetail: Record<string, string>;
 }
 
-/** Typed view over the untyped jest mock call args. */
 const firstCreatedBill = (mock: jest.Mock): CreatedBillData =>
   (mock.mock.calls as [[{ data: CreatedBillData }]])[0][0].data;
 
@@ -73,11 +72,9 @@ describe('UtilityRunsService.createRun', () => {
 
     expect(result.created).toBe(2);
     expect(result.skipped).toEqual([]);
-    // 27,493.93 ÷ 189 = 145.4705/cu.m; 136 consumed → 19,783.99 + 3% admin fee.
     const first = firstCreatedBill(txMock.bill.create);
     expect(first.amount.toFixed(2)).toBe('20377.51');
     expect(first.billingPeriod.toISOString().slice(0, 10)).toBe('2026-07-01');
-    // LEASE_A's dueDay is 15 → due on the 15th of the billed month, like rent.
     expect(first.dueDate.toISOString().slice(0, 10)).toBe('2026-07-15');
     expect(first.utilityDetail['multiplier']).toBe('145.4705');
     expect(first.utilityDetail['adminFeeRate']).toBe('0.03');

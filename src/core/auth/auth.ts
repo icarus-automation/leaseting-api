@@ -33,8 +33,6 @@ const trustedOrigins = [
 // admin plugin        -> system-level role on user.role ('admin' = platform super admin, gates
 //                         the @Roles(['admin']) internal onboarding endpoints).
 // organization plugin  -> membership/roles on `members` (see organization-roles.ts).
-// sign-up disabled     -> accounts are created only via prisma/seeds/index.ts, internal
-//                         onboarding, or Residence Care activation — never through the public API.
 export const auth = betterAuth({
   baseURL: env.APP_URL,
   basePath: '/api/v1/auth',

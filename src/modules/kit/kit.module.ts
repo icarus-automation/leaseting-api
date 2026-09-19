@@ -1,20 +1,32 @@
 import { Module } from '@nestjs/common';
 
 import { AiModule } from '../../core/ai/ai.module';
+import { KitChatController } from './chat/kit-chat.controller';
+import { KitChatService } from './chat/kit-chat.service';
 import { KitDataService } from './data/kit-data.service';
+import { KitDocumentsController } from './documents/kit-documents.controller';
 import { KitDocumentStoreService } from './documents/kit-document-store.service';
 import { KitDocumentService } from './documents/kit-document.service';
-import { KitChatService } from './kit-chat.service';
-import { KitRulesService } from './kit-rules.service';
-import { KitUsageService } from './kit-usage.service';
+import { KitEventsController } from './events/kit-events.controller';
+import { KitService } from './events/kit-events.service';
+import { KitQueryController } from './query/kit-query.controller';
 import { GridReferenceCacheService } from './query/grid-reference-cache.service';
 import { KitQueryService } from './query/kit-query.service';
-import { KitController } from './kit.controller';
-import { KitService } from './kit.service';
+import { KitRulesController } from './rules/kit-rules.controller';
+import { KitRulesService } from './rules/kit-rules.service';
+import { KitUsageController } from './usage/kit-usage.controller';
+import { KitUsageService } from './usage/kit-usage.service';
 
 @Module({
   imports: [AiModule],
-  controllers: [KitController],
+  controllers: [
+    KitEventsController,
+    KitChatController,
+    KitDocumentsController,
+    KitQueryController,
+    KitUsageController,
+    KitRulesController,
+  ],
   providers: [
     KitService,
     KitChatService,

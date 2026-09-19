@@ -11,7 +11,6 @@ export interface ChargeItemResponse {
   id: string;
   name: string;
   billType: BillType;
-  /** Prisma Decimal serialises as a string; null when the item has no default. */
   defaultAmount: string | null;
   isArchived: boolean;
   createdAt: Date;
@@ -38,9 +37,6 @@ export class ChargeItemsService {
     }
   }
 
-  // Full list, unpaginated: an org curates a couple of dozen at most, and both
-  // Settings and the wizard pickers want them all (pickers filter archived
-  // ones client-side).
   async getAllChargeItems(): Promise<ChargeItemResponse[]> {
     const chargeItems = await this.tenantPrisma.client.chargeItem.findMany();
     return sortLookupRows(chargeItems).map((chargeItem) => this.toChargeItemResponse(chargeItem));
@@ -58,7 +54,6 @@ export class ChargeItemsService {
         data: {
           ...(body.name !== undefined && { name: body.name.trim() }),
           ...(body.billType !== undefined && { billType: body.billType }),
-          // `null` clears the default; an omitted key leaves it alone.
           ...(body.defaultAmount !== undefined && { defaultAmount: this.toDecimal(body.defaultAmount) }),
         },
       });
@@ -68,8 +63,6 @@ export class ChargeItemsService {
     }
   }
 
-  // Archive instead of delete: charge lines snapshot the name onto the lease
-  // and its bills, so a deleted item would still be referenced in history.
   async archiveChargeItem(id: string): Promise<ChargeItemResponse> {
     return this.setArchived(id, true);
   }

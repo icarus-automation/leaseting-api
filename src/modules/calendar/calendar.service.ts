@@ -1,8 +1,8 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { BillStatus, Prisma } from '@prisma/client';
 
-import { BILL_TYPE_LABELS } from '../../common/constants/bill-type-labels.const';
-import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../common/constants/confirmed-payment.const';
+import { BILL_TYPE_LABELS } from '../bills/bill-type-labels.const';
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { CalendarQueryDTO } from './dto/calendar-query.dto';
@@ -40,7 +40,6 @@ function jsonObject(value: Prisma.JsonValue | undefined): Prisma.JsonObject | nu
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null;
 }
 
-/** Older saved walks kept the same planned date in lease-terms. Never write on read. */
 export function plannedMoveIn(steps: Prisma.JsonValue): string | null {
   const state = jsonObject(steps);
   const overview = jsonObject(jsonObject(state?.['overview'])?.['data']);
@@ -58,7 +57,6 @@ export class CalendarService {
   constructor(private readonly tenantPrisma: TenantPrismaService) {}
 
   getProperties() {
-    // Include archived properties so retained financial history is still filterable.
     return this.tenantPrisma.client.property.findMany({
       where: { organizationId: this.tenantPrisma.organizationId },
       select: { id: true, name: true, isArchived: true },
@@ -82,8 +80,6 @@ export class CalendarService {
     const range = { gte: start, lt: end };
     const today = dateOnly(dateOnlyToday());
 
-    // The database bounds each source, including dates nested in saved onboarding JSON.
-    // No paginated list APIs, per-entry requests, recurrence guesses, or calendar table.
     const [leases, bills, onboardings] = await Promise.all([
       db.lease.findMany({
         where: {
@@ -154,13 +150,11 @@ export class CalendarService {
 
     for (const bill of bills) {
       const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-      // PAID is authoritative for legacy bills that predate the payments ledger.
       const balance = bill.status === BillStatus.PAID ? new Prisma.Decimal(0)
         : Prisma.Decimal.max(0, bill.amount.minus(paid));
       const day = dateOnly(bill.dueDate);
       const status: CalendarEventStatus = balance.isZero() ? 'PAID' : day < today ? 'OVERDUE'
         : day === today ? 'TODAY' : 'DUE';
-      // One payment label; partial payments remain visible in the outstanding balance.
       const statusLabel = status === 'PAID' ? 'Paid' : status === 'OVERDUE' ? 'Overdue'
         : status === 'TODAY' ? 'Due today' : 'Due';
       events.push({

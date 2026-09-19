@@ -1,17 +1,9 @@
 import { formatValue } from './dataset-format.util';
 import type { DatasetColumn, DatasetResult } from './dataset.types';
 
-/** Long enough for a name or a memo, short enough that 25 rows stay cheap. */
 const MAX_CELL_CHARS = 44;
 const SEPARATOR = ' | ';
 
-/**
- * Retrieved rows as plain text for the chat call.
- *
- * A pipe-delimited table rather than JSON: it costs roughly half the tokens for
- * the same rows, and the model is being asked to read values out of it, not to
- * parse it into anything.
- */
 export function buildDigest(result: DatasetResult): string {
   const columns = pickColumns(result);
   const header = `${result.dataset.title}: ${describeCount(result)}`;
@@ -33,12 +25,6 @@ export function buildDigest(result: DatasetResult): string {
   return lines.join('\n');
 }
 
-/**
- * Sums for money columns, computed here rather than left to the model.
- *
- * Asking a language model to add up 25 pesos figures is asking for a number
- * that looks right and is not. Giving it the total means it never has to.
- */
 function totalsLine(result: DatasetResult, columns: DatasetColumn[]): string | null {
   const money = columns.filter((column) => column.kind === 'money');
   if (money.length === 0) return null;
