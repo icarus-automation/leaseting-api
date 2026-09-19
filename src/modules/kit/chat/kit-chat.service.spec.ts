@@ -77,7 +77,14 @@ function build() {
     },
   };
 
-  const ai = { text: jest.fn().mockResolvedValue('Ordinary answer') };
+  const ai = {
+    text: jest.fn().mockResolvedValue('Ordinary answer'),
+    streamText: jest.fn().mockImplementation(async (_request, onDelta: (text: string) => void) => {
+      onDelta('Ordinary ');
+      onDelta('answer');
+      return 'Ordinary answer';
+    }),
+  };
   const documents = {
     createPendingDocument: jest.fn().mockResolvedValue(document),
     generateDocument: jest.fn().mockResolvedValue(undefined),
@@ -195,5 +202,161 @@ describe('KitChatService document routing', () => {
     expect(data.read).toHaveBeenCalledWith(expect.objectContaining({ plan: chatPlan }));
     expect(documents.createPendingDocument).not.toHaveBeenCalled();
     expect(documents.generateDocument).not.toHaveBeenCalled();
+  });
+});
+
+describe('KitChatService reply streaming', () => {
+  it('streams incremental assistant text for a new conversation', async () => {
+    const { service, tx, ai, data, documents } = build();
+    const chatPlan: DataPlan = {
+      topic: 'in_scope',
+      shape: null,
+      dataset: null,
+      params: null,
+    };
+    data.plan.mockResolvedValue({ ok: true, plan: chatPlan });
+    data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
+    tx.kitMessage.findMany.mockResolvedValue([
+      {
+        id: 'message-user',
+        role: KitChatRole.USER,
+        content: 'How do I record a partial payment?',
+        createdAt: NOW,
+      },
+      {
+        id: 'message-assistant',
+        role: KitChatRole.ASSISTANT,
+        content: 'Ordinary answer',
+        createdAt: NOW,
+      },
+    ]);
+
+    const events: unknown[] = [];
+    await service.startConversationStream(
+      AUTHOR,
+      'How do I record a partial payment?',
+      (event) => events.push(event),
+    );
+
+    expect(events).toEqual([
+      { event: 'started', data: { status: 'started', mode: 'chat' } },
+      { event: 'delta', data: { text: 'Ordinary ' } },
+      { event: 'delta', data: { text: 'answer' } },
+      {
+        event: 'done',
+        data: {
+          status: 'complete',
+          conversation: expect.objectContaining({
+            id: 'conversation-1',
+            messages: expect.arrayContaining([
+              expect.objectContaining({ content: 'Ordinary answer' }),
+            ]),
+          }),
+        },
+      },
+    ]);
+    expect(ai.streamText).toHaveBeenCalled();
+    expect(ai.text).not.toHaveBeenCalled();
+    expect(documents.generateDocument).not.toHaveBeenCalled();
+  });
+
+  it('streams incremental assistant text inside an existing conversation', async () => {
+    const { service, ai, data } = build();
+    data.plan.mockResolvedValue({
+      ok: true,
+      plan: { topic: 'in_scope', shape: null, dataset: null, params: null },
+    });
+    data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
+
+    const events: unknown[] = [];
+    await service.sendMessageStream(
+      'conversation-1',
+      AUTHOR,
+      'How do I record a partial payment?',
+      (event) => events.push(event),
+    );
+
+    expect(events[0]).toEqual({
+      event: 'started',
+      data: { status: 'started', mode: 'chat', conversationId: 'conversation-1' },
+    });
+    expect(events).toContainEqual({ event: 'delta', data: { text: 'Ordinary ' } });
+    expect(events.at(-1)).toEqual({
+      event: 'done',
+      data: { status: 'complete', message: expect.objectContaining({ role: KitChatRole.ASSISTANT }) },
+    });
+    expect(ai.streamText).toHaveBeenCalled();
+  });
+
+  it('does not persist a chat reply when the client disconnects mid-stream', async () => {
+    const { service, tx, ai, data } = build();
+    data.plan.mockResolvedValue({
+      ok: true,
+      plan: { topic: 'in_scope', shape: null, dataset: null, params: null },
+    });
+    data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
+    const abort = new AbortController();
+    ai.streamText.mockImplementation(async (_request, onDelta: (text: string) => void) => {
+      onDelta('Partial ');
+      abort.abort();
+      return 'Partial answer';
+    });
+
+    await service.startConversationStream(
+      AUTHOR,
+      'How do I record a partial payment?',
+      () => undefined,
+      abort.signal,
+    );
+
+    expect(tx.kitMessage.createMany).not.toHaveBeenCalled();
+  });
+
+  it('keeps /document on the pending-document path with no text deltas', async () => {
+    const { service, ai, data, documents, document } = build();
+    const events: unknown[] = [];
+
+    await service.startConversationStream(
+      AUTHOR,
+      '/document Export unpaid tenants to Excel',
+      (event) => events.push(event),
+    );
+
+    expect(events[0]).toEqual({ event: 'started', data: { status: 'started', mode: 'document' } });
+    expect(events.some((event) => (event as { event: string }).event === 'delta')).toBe(false);
+    expect(events.at(-1)).toEqual({
+      event: 'done',
+      data: {
+        status: 'complete',
+        conversation: expect.objectContaining({
+          messages: expect.arrayContaining([expect.objectContaining({ document })]),
+        }),
+      },
+    });
+    expect(data.plan).not.toHaveBeenCalled();
+    expect(ai.streamText).not.toHaveBeenCalled();
+    expect(documents.generateDocument).toHaveBeenCalled();
+  });
+
+  it('keeps a natural Excel export on the document path when streamed', async () => {
+    const { service, ai, data, documents } = build();
+    data.plan.mockResolvedValue({ ok: true, plan: EXPORT_PLAN });
+
+    const events: unknown[] = [];
+    await service.sendMessageStream(
+      'conversation-1',
+      AUTHOR,
+      'Export unpaid tenants to Excel',
+      (event) => events.push(event),
+    );
+
+    expect(events[0]).toEqual({
+      event: 'started',
+      data: { status: 'started', mode: 'document', conversationId: 'conversation-1' },
+    });
+    expect(ai.streamText).not.toHaveBeenCalled();
+    expect(documents.generateDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ plan: EXPORT_PLAN }),
+    );
   });
 });
