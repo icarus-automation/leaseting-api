@@ -91,16 +91,18 @@ Clear the logo only with `{ "logo": null }`. PATCH response `data.logo` is then 
 
 ### Error shapes (unwrapped)
 
+`message` is a string or a string array. `error` is the exception name or Nest label (`UnauthorizedException`, `ForbiddenException`, `Bad Request`).
+
 ```json
-{ "statusCode": 401, "message": "Unauthorized", "error": "Unauthorized", "path": "/api/v1/organization", "timestamp": "…" }
+{ "statusCode": 401, "message": "Unauthorized", "error": "UnauthorizedException", "path": "/api/v1/organization", "timestamp": "…" }
 ```
 
 ```json
-{ "statusCode": 403, "message": "Insufficient permissions", "error": "Forbidden", "path": "/api/v1/organization", "timestamp": "…" }
+{ "statusCode": 403, "message": "Insufficient permissions", "error": "ForbiddenException", "path": "/api/v1/organization", "timestamp": "…" }
 ```
 
 ```json
-{ "statusCode": 400, "message": "property slug should not exist", "error": "Bad Request", "path": "/api/v1/organization", "timestamp": "…" }
+{ "statusCode": 400, "message": ["property slug should not exist"], "error": "Bad Request", "path": "/api/v1/organization", "timestamp": "…" }
 ```
 
 ## Call sites
