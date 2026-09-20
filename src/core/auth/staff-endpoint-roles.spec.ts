@@ -64,6 +64,14 @@ describe('staff and dedicated app authorization matrix', () => {
     expect(source).not.toMatch(/exit|fee-preview|declare/);
   });
 
+  it('restricts organization updates to owner and admin', () => {
+    const source = readFileSync(
+      join(__dirname, '../../modules/organization/organization.controller.ts'),
+      'utf8',
+    );
+    expect(source).toMatch(/@OrgRoles\(\['owner', 'admin'\]\)\s*\r?\n\s*async updateOrganization/);
+  });
+
   it('restricts parking voids and shift confirmations to owner and admin', () => {
     const source = readFileSync(
       join(__dirname, '../../modules/parking-overview/parking-overview.controller.ts'),
@@ -95,6 +103,7 @@ describe('staff and dedicated app authorization matrix', () => {
       '../../modules/payment-submissions/payment-submissions.controller.ts',
       '../../modules/parking-overview/parking-overview.controller.ts',
       '../../modules/maintenance-requests/maintenance-requests.controller.ts',
+      '../../modules/organization/organization.controller.ts',
     ];
     for (const relative of samples) {
       const source = readFileSync(join(__dirname, relative), 'utf8');

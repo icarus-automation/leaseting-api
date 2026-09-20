@@ -20,6 +20,7 @@ import { ChargeItemsModule } from './modules/charge-items/charge-items.module';
 import { InternalModule } from './modules/internal/internal.module';
 import { KitModule } from './modules/kit/kit.module';
 import { LateFeesModule } from './modules/late-fees/late-fees.module';
+import { OrganizationModule } from './modules/organization/organization.module';
 import { LeasesModule } from './modules/leases/leases.module';
 import { MaintenanceRequestsModule } from './modules/maintenance-requests/maintenance-requests.module';
 import { OnboardingsModule } from './modules/onboardings/onboardings.module';
@@ -69,6 +70,7 @@ import { VehicleTypesModule } from './modules/vehicle-types/vehicle-types.module
     LeasesModule,
     BillsModule,
     LateFeesModule,
+    OrganizationModule,
     CalendarModule,
     SoaModule,
     OnboardingsModule,
