@@ -108,6 +108,9 @@ model Organization {
   logo     String?
   metadata String?
 
+  addressLine String? @map("address_line")
+  city        String?
+
   createdAt DateTime @default(now()) @map("created_at")
 
   members          Member[]
