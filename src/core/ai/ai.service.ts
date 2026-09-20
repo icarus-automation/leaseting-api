@@ -4,6 +4,7 @@ import {
   TypeValidationError,
   generateObject,
   generateText,
+  streamText as generateTextStream,
 } from 'ai';
 import { z } from 'zod';
 
@@ -44,6 +45,7 @@ export interface AiTextRequest {
   maxOutputTokens: number;
   timeoutMs: number;
   temperature?: number;
+  abortSignal?: AbortSignal;
 }
 
 @Injectable()
@@ -121,7 +123,7 @@ export class AiService {
         messages: request.messages,
         maxOutputTokens: request.maxOutputTokens,
         temperature: request.temperature,
-        abortSignal: AbortSignal.timeout(request.timeoutMs),
+        abortSignal: abortSignalFor(request),
         maxRetries: TRANSPORT_RETRIES,
       });
 
@@ -129,6 +131,54 @@ export class AiService {
       await this.record(request, resolved, {
         outcome: reply ? 'ok' : 'invalid',
         usage: result.usage,
+        latencyMs: Date.now() - startedAt,
+        attempts: 1,
+        detail: reply ? null : 'empty reply',
+      });
+
+      if (!reply) throw new ServiceUnavailableException('Kit came back empty. Try rephrasing.');
+      return reply;
+    } catch (error) {
+      if (error instanceof ServiceUnavailableException) throw error;
+      await this.record(request, resolved, {
+        outcome: classify(error),
+        usage: usageOf(error),
+        latencyMs: Date.now() - startedAt,
+        attempts: 1,
+        detail: describeError(error),
+      });
+      throw this.toHttp(request.role, error);
+    }
+  }
+
+  async streamText(request: AiTextRequest, onDelta: (delta: string) => void): Promise<string> {
+    const resolved = this.resolveOrThrow(request.role);
+    const startedAt = Date.now();
+
+    try {
+      let streamError: unknown;
+      const result = generateTextStream({
+        model: resolved.model,
+        system: request.system,
+        messages: request.messages,
+        maxOutputTokens: request.maxOutputTokens,
+        temperature: request.temperature,
+        abortSignal: abortSignalFor(request),
+        maxRetries: TRANSPORT_RETRIES,
+        onError: ({ error }) => {
+          streamError = error;
+        },
+      });
+
+      for await (const delta of result.textStream) {
+        if (delta) onDelta(delta);
+      }
+      if (streamError) throw streamError;
+
+      const reply = (await result.text).trim();
+      await this.record(request, resolved, {
+        outcome: reply ? 'ok' : 'invalid',
+        usage: await result.usage,
         latencyMs: Date.now() - startedAt,
         attempts: 1,
         detail: reply ? null : 'empty reply',
@@ -204,6 +254,12 @@ interface ProviderUsage {
   inputTokens?: number;
   outputTokens?: number;
   cachedInputTokens?: number;
+}
+
+function abortSignalFor(request: Pick<AiTextRequest, 'timeoutMs' | 'abortSignal'>): AbortSignal {
+  return request.abortSignal
+    ? AbortSignal.any([AbortSignal.timeout(request.timeoutMs), request.abortSignal])
+    : AbortSignal.timeout(request.timeoutMs);
 }
 
 function classify(error: unknown): AiOutcome {

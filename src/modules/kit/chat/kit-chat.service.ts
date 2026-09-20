@@ -28,6 +28,7 @@ import {
   PENDING_REPLY,
   toChatRole,
 } from '../documents/kit-document.service';
+import type { KitStreamEmit } from './kit-chat-stream';
 
 const HISTORY_LIMIT = 20;
 
@@ -116,21 +117,36 @@ export class KitChatService {
     }
 
     const reply = await this.answer(organizationId, content, [], plan.outcome);
-    return runInTenantTransaction(this.prisma, organizationId, async (tx) => {
-      const conversation = await this.createConversation(tx, organizationId, author.id, content);
-      await tx.kitMessage.createMany({
-        data: [
-          { organizationId, conversationId: conversation.id, role: KitChatRole.USER, content },
-          { organizationId, conversationId: conversation.id, role: KitChatRole.ASSISTANT, content: reply },
-        ],
-      });
-      const messages = await tx.kitMessage.findMany({
-        where: { conversationId: conversation.id },
-        orderBy: { createdAt: 'asc' },
-        select: MESSAGE_SELECT,
-      });
-      return { ...conversation, messages };
-    });
+    return this.saveStartedChat(author, content, reply);
+  }
+
+  async startConversationStream(
+    author: KitChatAuthor,
+    content: string,
+    emit: KitStreamEmit,
+    abortSignal?: AbortSignal,
+  ): Promise<void> {
+    const organizationId = this.tenantPrisma.organizationId;
+    const plan = await this.planAsk(organizationId, content, []);
+    if (plan.mode === 'document') {
+      emit({ event: 'started', data: { status: 'started', mode: 'document' } });
+      const conversation = await this.startWithDocument(author, content, plan.command, plan.dataPlan);
+      emit({ event: 'done', data: { status: 'complete', conversation } });
+      return;
+    }
+
+    emit({ event: 'started', data: { status: 'started', mode: 'chat' } });
+    const reply = await this.generateReply(
+      organizationId,
+      content,
+      [],
+      plan.outcome,
+      emit,
+      abortSignal,
+    );
+    if (reply === null) return;
+    const conversation = await this.saveStartedChat(author, content, reply);
+    emit({ event: 'done', data: { status: 'complete', conversation } });
   }
 
   async sendMessage(
@@ -153,17 +169,48 @@ export class KitChatService {
     }
 
     const reply = await this.answer(organizationId, content, history, plan.outcome);
-    return runInTenantTransaction(this.prisma, organizationId, async (tx) => {
-      await tx.kitMessage.create({
-        data: { organizationId, conversationId, role: KitChatRole.USER, content },
+    return this.saveSentMessage(conversationId, content, reply);
+  }
+
+  async sendMessageStream(
+    conversationId: string,
+    author: KitChatAuthor,
+    content: string,
+    emit: KitStreamEmit,
+    abortSignal?: AbortSignal,
+  ): Promise<void> {
+    const history = await this.historyFor(conversationId, author.id);
+    const organizationId = this.tenantPrisma.organizationId;
+    const plan = await this.planAsk(organizationId, content, history);
+    if (plan.mode === 'document') {
+      emit({
+        event: 'started',
+        data: { status: 'started', mode: 'document', conversationId },
       });
-      const assistant = await tx.kitMessage.create({
-        data: { organizationId, conversationId, role: KitChatRole.ASSISTANT, content: reply },
-        select: MESSAGE_SELECT,
-      });
-      await this.touch(tx, conversationId);
-      return assistant;
-    });
+      const message = await this.sendWithDocument(
+        conversationId,
+        author,
+        content,
+        plan.command,
+        history,
+        plan.dataPlan,
+      );
+      emit({ event: 'done', data: { status: 'complete', message } });
+      return;
+    }
+
+    emit({ event: 'started', data: { status: 'started', mode: 'chat', conversationId } });
+    const reply = await this.generateReply(
+      organizationId,
+      content,
+      history,
+      plan.outcome,
+      emit,
+      abortSignal,
+    );
+    if (reply === null) return;
+    const message = await this.saveSentMessage(conversationId, content, reply);
+    emit({ event: 'done', data: { status: 'complete', message } });
   }
 
   async refineDocument(
@@ -247,6 +294,107 @@ export class KitChatService {
       messages: [...history, { role: 'user', content }],
       maxOutputTokens: context ? CHAT_MAX_TOKENS_WITH_DATA : CHAT_MAX_TOKENS,
       timeoutMs: CHAT_TIMEOUT_MS,
+    });
+  }
+
+  private async generateReply(
+    organizationId: string,
+    content: string,
+    history: ChatMessage[],
+    outcome: KitReadOutcome,
+    emit: KitStreamEmit,
+    abortSignal?: AbortSignal,
+  ): Promise<string | null> {
+    try {
+      const reply = await this.answerStream(
+        organizationId,
+        content,
+        history,
+        outcome,
+        emit,
+        abortSignal,
+      );
+      return abortSignal?.aborted ? null : reply;
+    } catch (error) {
+      if (abortSignal?.aborted) return null;
+      throw error;
+    }
+  }
+
+  private async answerStream(
+    organizationId: string,
+    content: string,
+    history: ChatMessage[],
+    outcome: KitReadOutcome,
+    emit: KitStreamEmit,
+    abortSignal?: AbortSignal,
+  ): Promise<string> {
+    if (outcome.kind === 'off_topic') {
+      emit({ event: 'delta', data: { text: OFF_TOPIC_REPLY } });
+      return OFF_TOPIC_REPLY;
+    }
+    if (outcome.kind === 'no_match') {
+      const reply = noMatchReply(outcome.search);
+      emit({ event: 'delta', data: { text: reply } });
+      return reply;
+    }
+
+    const context =
+      outcome.kind === 'records' ? recordsContext(buildDigest(outcome.result)) : undefined;
+
+    return this.ai.streamText(
+      {
+        role: 'chat',
+        organizationId,
+        system: context ? `${CHAT_SYSTEM_PROMPT}\n\n${context}` : CHAT_SYSTEM_PROMPT,
+        messages: [...history, { role: 'user', content }],
+        maxOutputTokens: context ? CHAT_MAX_TOKENS_WITH_DATA : CHAT_MAX_TOKENS,
+        timeoutMs: CHAT_TIMEOUT_MS,
+        abortSignal,
+      },
+      (text) => emit({ event: 'delta', data: { text } }),
+    );
+  }
+
+  private saveStartedChat(
+    author: KitChatAuthor,
+    content: string,
+    reply: string,
+  ): Promise<KitConversationDetail> {
+    const organizationId = this.tenantPrisma.organizationId;
+    return runInTenantTransaction(this.prisma, organizationId, async (tx) => {
+      const conversation = await this.createConversation(tx, organizationId, author.id, content);
+      await tx.kitMessage.createMany({
+        data: [
+          { organizationId, conversationId: conversation.id, role: KitChatRole.USER, content },
+          { organizationId, conversationId: conversation.id, role: KitChatRole.ASSISTANT, content: reply },
+        ],
+      });
+      const messages = await tx.kitMessage.findMany({
+        where: { conversationId: conversation.id },
+        orderBy: { createdAt: 'asc' },
+        select: MESSAGE_SELECT,
+      });
+      return { ...conversation, messages };
+    });
+  }
+
+  private saveSentMessage(
+    conversationId: string,
+    content: string,
+    reply: string,
+  ): Promise<KitChatMessageResponse> {
+    const organizationId = this.tenantPrisma.organizationId;
+    return runInTenantTransaction(this.prisma, organizationId, async (tx) => {
+      await tx.kitMessage.create({
+        data: { organizationId, conversationId, role: KitChatRole.USER, content },
+      });
+      const assistant = await tx.kitMessage.create({
+        data: { organizationId, conversationId, role: KitChatRole.ASSISTANT, content: reply },
+        select: MESSAGE_SELECT,
+      });
+      await this.touch(tx, conversationId);
+      return assistant;
     });
   }
 

@@ -9,6 +9,8 @@ import {
 import { Prisma } from '@prisma/client';
 import { Request, Response } from 'express';
 
+import { isSseResponse, writeSse } from '../http/sse';
+
 type ErrorBody = {
   statusCode: number;
   message: string | string[];
@@ -29,6 +31,17 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const { status, message, error } = this.normalize(exception);
 
     if (status >= 500) this.logger.error(exception);
+
+    if (response.headersSent) {
+      if (isSseResponse(response) && !response.writableEnded) {
+        writeSse(response, 'error', {
+          status: 'error',
+          message: Array.isArray(message) ? message.join(', ') : message,
+        });
+        response.end();
+      }
+      return;
+    }
 
     const body: ErrorBody = {
       statusCode: status,

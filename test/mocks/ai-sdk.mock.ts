@@ -51,6 +51,7 @@ export class APICallError extends Error {
 
 export const generateObject = jest.fn();
 export const generateText = jest.fn();
+export const streamText = jest.fn();
 export const stepCountIs = jest.fn();
 
 export type LanguageModel = unknown;
