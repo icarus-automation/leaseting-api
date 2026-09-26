@@ -15,6 +15,11 @@ export interface DatasetColumn {
 export type DatasetValue = string | number | Date | null;
 export type DatasetRow = Record<string, DatasetValue>;
 
+
+export interface DatasetContext {
+  client: TenantClient;
+  organizationId: string;
+}
 export interface KitDataset {
   readonly id: string;
   readonly title: string;
@@ -23,7 +28,7 @@ export interface KitDataset {
   readonly columns: readonly DatasetColumn[];
   readonly defaultColumns: readonly string[];
   describeFilters(rawParams: unknown): string[];
-  run(client: TenantClient, rawParams: unknown, limit: number): Promise<DatasetRun>;
+  run(context: DatasetContext, rawParams: unknown, limit: number): Promise<DatasetRun>;
 }
 
 export interface DatasetRun {
@@ -47,7 +52,7 @@ export interface DatasetConfig<P> {
   columns: DatasetColumn[];
   defaultColumns: string[];
   describe(params: P): string[];
-  fetch(client: TenantClient, params: P, limit: number): Promise<DatasetRow[]>;
+  fetch(context: DatasetContext, params: P, limit: number): Promise<DatasetRow[]>;
 }
 
 export function defineDataset<P>(config: DatasetConfig<P>): KitDataset {
@@ -59,9 +64,9 @@ export function defineDataset<P>(config: DatasetConfig<P>): KitDataset {
     columns: config.columns,
     defaultColumns: config.defaultColumns,
     describeFilters: (rawParams) => config.describe(resolve(config, rawParams)),
-    run: async (client, rawParams, limit) => {
+    run: async (context, rawParams, limit) => {
       const params = resolve(config, rawParams);
-      return { rows: await config.fetch(client, params, limit), applied: config.describe(params) };
+      return { rows: await config.fetch(context, params, limit), applied: config.describe(params) };
     },
   };
 }

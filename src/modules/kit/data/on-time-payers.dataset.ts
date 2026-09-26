@@ -1,0 +1,177 @@
+import { Prisma } from '@prisma/client';
+import { z } from 'zod';
+
+import { CONFIRMED_PAYMENT_WHERE } from '../../bills/confirmed-payment.const';
+import { fullName } from '../../reports/report-format.util';
+import { formatValue } from './dataset-format.util';
+import { dateSchema, defineDataset, idSchema, resolveAsOf } from './dataset.types';
+
+const MONTH_COUNT = 3;
+
+const params = z.object({
+  asOf: dateSchema,
+  propertyId: idSchema,
+});
+
+interface PayerState {
+  tenantName: string;
+  propertyNames: Set<string>;
+  unitNos: Set<string>;
+  months: Set<string>;
+  billsReviewed: number;
+  amountPaid: Prisma.Decimal;
+  latestDueDate: Date | null;
+  latestPaidOn: Date | null;
+  allOnTime: boolean;
+}
+
+export const onTimePayersDataset = defineDataset({
+  id: 'on_time_payers',
+  title: 'On-time Payers',
+  summary:
+    'Current tenants whose every bill due in each of the last three calendar months was fully ' +
+    'paid on or before its due date. Use for "who pays on time" and reliable payer questions.',
+  paramsDoc: 'asOf (yyyy-mm-dd, defaults to today), propertyId',
+  params,
+  columns: [
+    { id: 'tenantName', header: 'Tenant', kind: 'text' },
+    { id: 'propertyName', header: 'Property', kind: 'text' },
+    { id: 'unitNo', header: 'Unit', kind: 'text' },
+    { id: 'periodFrom', header: 'Review From', kind: 'date' },
+    { id: 'periodTo', header: 'Review To', kind: 'date' },
+    { id: 'billsReviewed', header: 'Bills Reviewed', kind: 'number' },
+    { id: 'amountPaid', header: 'Paid On Time', kind: 'money' },
+    { id: 'latestDueDate', header: 'Latest Due Date', kind: 'date' },
+    { id: 'latestPaidOn', header: 'Latest Paid On', kind: 'date' },
+  ],
+  defaultColumns: [
+    'tenantName',
+    'propertyName',
+    'unitNo',
+    'billsReviewed',
+    'amountPaid',
+    'latestDueDate',
+    'latestPaidOn',
+  ],
+
+  describe: (filters) => {
+    const asOf = resolveAsOf(filters.asOf);
+    return [
+      'current tenants who paid every bill on or before its due date in each of the last 3 months',
+      `${formatValue(firstReviewMonth(asOf), 'date')} to ${formatValue(asOf, 'date')}`,
+      filters.propertyId ? 'one property' : 'all properties',
+    ];
+  },
+
+  async fetch({ client, organizationId }, filters, limit) {
+    const asOf = resolveAsOf(filters.asOf);
+    const periodFrom = firstReviewMonth(asOf);
+    const expectedMonths = reviewMonths(asOf);
+
+    const bills = await client.bill.findMany({
+      where: {
+        organizationId,
+        dueDate: { gte: periodFrom, lte: asOf },
+        lease: {
+          terminatedAt: null,
+          startDate: { lte: asOf },
+          endDate: { gte: asOf },
+          tenant: { isArchived: false },
+          ...(filters.propertyId ? { unit: { propertyId: filters.propertyId } } : {}),
+        },
+      },
+      orderBy: { dueDate: 'asc' },
+      select: {
+        amount: true,
+        dueDate: true,
+        payments: {
+          where: CONFIRMED_PAYMENT_WHERE,
+          orderBy: { paidOn: 'asc' },
+          select: { amount: true, paidOn: true },
+        },
+        lease: {
+          select: {
+            tenant: { select: { id: true, firstName: true, lastName: true } },
+            unit: { select: { unitNo: true, property: { select: { name: true } } } },
+          },
+        },
+      },
+    });
+
+    const byTenant = new Map<string, PayerState>();
+    for (const bill of bills) {
+      const tenant = bill.lease.tenant;
+      const state = byTenant.get(tenant.id) ?? {
+        tenantName: fullName(tenant),
+        propertyNames: new Set<string>(),
+        unitNos: new Set<string>(),
+        months: new Set<string>(),
+        billsReviewed: 0,
+        amountPaid: new Prisma.Decimal(0),
+        latestDueDate: null,
+        latestPaidOn: null,
+        allOnTime: true,
+      };
+
+      const paidOn = settledOn(bill.amount, bill.payments);
+      state.propertyNames.add(bill.lease.unit.property.name);
+      state.unitNos.add(bill.lease.unit.unitNo);
+      state.months.add(monthKey(bill.dueDate));
+      state.billsReviewed += 1;
+      state.amountPaid = state.amountPaid.plus(bill.amount);
+      state.allOnTime &&= paidOn !== null && paidOn <= bill.dueDate;
+
+      if (state.latestDueDate === null || bill.dueDate >= state.latestDueDate) {
+        state.latestDueDate = bill.dueDate;
+        state.latestPaidOn = paidOn;
+      }
+      byTenant.set(tenant.id, state);
+    }
+
+    return [...byTenant.values()]
+      .filter(
+        (state) =>
+          state.allOnTime &&
+          expectedMonths.every((month) => state.months.has(month)),
+      )
+      .sort((left, right) => left.tenantName.localeCompare(right.tenantName))
+      .slice(0, limit)
+      .map((state) => ({
+        tenantName: state.tenantName,
+        propertyName: [...state.propertyNames].sort().join(', '),
+        unitNo: [...state.unitNos].sort().join(', '),
+        periodFrom,
+        periodTo: asOf,
+        billsReviewed: state.billsReviewed,
+        amountPaid: state.amountPaid.toNumber(),
+        latestDueDate: state.latestDueDate,
+        latestPaidOn: state.latestPaidOn,
+      }));
+  },
+});
+
+function firstReviewMonth(asOf: Date): Date {
+  return new Date(Date.UTC(asOf.getUTCFullYear(), asOf.getUTCMonth() - (MONTH_COUNT - 1), 1));
+}
+
+function reviewMonths(asOf: Date): string[] {
+  return Array.from({ length: MONTH_COUNT }, (_, index) =>
+    monthKey(new Date(Date.UTC(asOf.getUTCFullYear(), asOf.getUTCMonth() - index, 1))),
+  );
+}
+
+function monthKey(date: Date): string {
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function settledOn(
+  amount: Prisma.Decimal,
+  payments: { amount: Prisma.Decimal; paidOn: Date }[],
+): Date | null {
+  let paid = new Prisma.Decimal(0);
+  for (const payment of payments) {
+    paid = paid.plus(payment.amount);
+    if (paid.greaterThanOrEqualTo(amount)) return payment.paidOn;
+  }
+  return null;
+}

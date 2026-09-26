@@ -65,7 +65,7 @@ export const leasesDataset = defineDataset({
     ].filter((phrase) => phrase !== null);
   },
 
-  async fetch(client, filters, limit) {
+  async fetch({ client, organizationId }, filters, limit) {
     const today = dateOnlyToday();
 
     const forwardLooking = filters.status === 'active' || filters.withinDays !== undefined;
@@ -76,6 +76,7 @@ export const leasesDataset = defineDataset({
 
     const leases = await client.lease.findMany({
       where: {
+        organizationId,
         ...statusWhere(filters.status, today),
         ...(horizon ? { endDate: { gte: today, lte: horizon } } : {}),
         ...(filters.propertyId ? { unit: { propertyId: filters.propertyId } } : {}),

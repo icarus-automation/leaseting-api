@@ -58,8 +58,11 @@ export class KitDataService {
     if (!dataset) return { kind: 'no_records_needed', shape };
 
     try {
-      const client = withTenantContext(this.prisma, request.organizationId);
-      const { rows, applied } = await dataset.run(client, plan.params ?? {}, request.limit + 1);
+      const context = {
+        client: withTenantContext(this.prisma, request.organizationId),
+        organizationId: request.organizationId,
+      };
+      const { rows, applied } = await dataset.run(context, plan.params ?? {}, request.limit + 1);
 
       const search = searchOf(plan.params);
       if (rows.length === 0 && search) return { kind: 'no_match', search };

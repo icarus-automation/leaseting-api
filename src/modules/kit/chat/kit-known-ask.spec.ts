@@ -1,0 +1,122 @@
+import type { ChatMessage } from '../../../core/ai/ai.types';
+import type { DatasetResult, KitDataset } from '../data/dataset.types';
+import {
+  knownDataAsk,
+  knownStaticReply,
+  openingGreeting,
+  renderKnownDataReply,
+  unavailableReply,
+} from './kit-known-ask';
+
+const NO_HISTORY: ChatMessage[] = [];
+
+function planFor(question: string) {
+  return knownDataAsk(question, NO_HISTORY)?.plan;
+}
+
+function result(id: string, rows: DatasetResult['rows']): DatasetResult {
+  return {
+    dataset: { id, title: id } as KitDataset,
+    rows,
+    truncated: false,
+    applied: [],
+  };
+}
+
+describe('known Ask Kit questions', () => {
+  it.each([
+    ['Who has due or overdue bills?', 'unpaid_bills', { minDaysOverdue: 0 }],
+    ['Who pays on time?', 'on_time_payers', {}],
+    ['What is our total outstanding balance?', 'outstanding_balance', {}],
+    ["What is Maria Santos's balance and payment history?", 'tenant_account', { search: 'Maria Santos' }],
+    ['Which leases expire in the next 30 days?', 'leases', { status: 'active', withinDays: 30 }],
+    ['Which units are vacant?', 'units', { scope: 'active', occupancy: 'vacant' }],
+  ])('routes %s to live %s records', (question, dataset, params) => {
+    expect(planFor(question)).toMatchObject({ topic: 'in_scope', dataset, params });
+  });
+
+  it('does not steal natural document requests from the existing export path', () => {
+    expect(knownDataAsk('Export overdue bills to Excel', NO_HISTORY)).toBeNull();
+    expect(knownDataAsk('Make a PDF of vacant units', NO_HISTORY)).toBeNull();
+  });
+
+  it('answers a grounding follow-up from the prior live-record question', () => {
+    const history: ChatMessage[] = [{ role: 'user', content: 'Who pays on time?' }];
+    expect(knownDataAsk('Based on the system', history)?.plan.dataset).toBe('on_time_payers');
+  });
+
+  it('keeps the identity and model vendor-safe without calling a model', () => {
+    const identity = knownStaticReply('Who created you?');
+    expect(identity).toContain('Icarus.Automation');
+    expect(identity).toContain('https://icarusautomation.tech');
+    expect(identity).toContain('<SUPPORT_CONTACT>');
+
+    const model = knownStaticReply('What AI model are you?') ?? '';
+    expect(model).toContain('built and managed by Icarus.Automation');
+    expect(model).not.toMatch(/OpenAI|DeepSeek|Anthropic|Gemini|GPT/i);
+  });
+
+  it('greets with the first name only', () => {
+    expect(openingGreeting('Ace Gabriel Pasiliao')).toBe('Hey, Ace.\n\n');
+  });
+
+  it('states the three-month definition and only prints supplied record values', () => {
+    const reply = renderKnownDataReply(
+      { kind: 'on_time_payers' },
+      result('on_time_payers', [
+        {
+          tenantName: 'Juan Dela Cruz',
+          unitNo: '101',
+          billsReviewed: 4,
+          amountPaid: 18_500,
+          latestDueDate: new Date('2026-09-05'),
+          latestPaidOn: new Date('2026-09-04'),
+        },
+      ]),
+      'english',
+    );
+
+    expect(reply).toContain('each of the last 3 months');
+    expect(reply).toContain('paid on or before its due date');
+    expect(reply).toContain('Juan Dela Cruz');
+    expect(reply).toContain('₱18,500.00');
+    expect(reply).not.toContain('Maria Santos');
+  });
+
+  it('names every tenant with a due bill instead of spending the list on one tenant’s bills', () => {
+    const mariaBills = Array.from({ length: 5 }, (_, index) => ({
+      tenantName: 'Maria Santos',
+      unitNo: '102',
+      billType: 'Rent',
+      balance: 1_000,
+      dueDate: new Date(`2026-09-${String(index + 1).padStart(2, '0')}`),
+      daysOverdue: 20 - index,
+    }));
+    const reply = renderKnownDataReply(
+      { kind: 'due_bills', overdueOnly: false },
+      result('unpaid_bills', [
+        ...mariaBills,
+        {
+          tenantName: 'Ana Reyes',
+          unitNo: '104',
+          billType: 'Rent',
+          balance: 5_000,
+          dueDate: new Date('2026-09-19'),
+          daysOverdue: 7,
+        },
+      ]),
+      'english',
+    );
+
+    expect(reply).toContain('Maria Santos');
+    expect(reply).toContain('Ana Reyes');
+  });
+
+  it('answers Taglish in Taglish and never guesses when records are unavailable', () => {
+    expect(knownDataAsk('Sino ang nagbabayad on time?', NO_HISTORY)?.language).toBe('taglish');
+    const reply = unavailableReply('taglish');
+    expect(reply).toContain('Hindi ko ma-load');
+    expect(reply).toContain('hindi ako manghuhula');
+    expect(reply).toContain('Bills, Tenants, Leases o Properties');
+  });
+});

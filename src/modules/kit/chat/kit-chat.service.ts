@@ -10,12 +10,19 @@ import { buildDigest } from '../data/dataset-digest.util';
 import type { DataPlan } from '../data/data-plan';
 import { KitDataService, type KitReadOutcome } from '../data/kit-data.service';
 import { CHAT_ROW_LIMIT } from '../data/row-limits.const';
+import { CHAT_SYSTEM_PROMPT, recordsContext } from './kit-chat.prompt';
 import {
-  CHAT_SYSTEM_PROMPT,
-  OFF_TOPIC_REPLY,
+  type KnownDataIntent,
+  type ReplyLanguage,
+  knownDataAsk,
+  knownStaticReply,
   noMatchReply,
-  recordsContext,
-} from './kit-chat.prompt';
+  offTopicReply,
+  openingGreeting,
+  renderKnownDataReply,
+  replyLanguage,
+  unavailableReply,
+} from './kit-known-ask';
 import {
   type DocumentCommand,
   detectExplicitFormat,
@@ -43,7 +50,8 @@ const EMPTY_COMMAND_HINT =
   'Tell me what to build after /document. For example: /document a late-rent notice for unit 4B.';
 
 type KitAskPlan =
-  | { mode: 'chat'; outcome: KitReadOutcome }
+  | { mode: 'chat'; outcome: KitReadOutcome; intent?: KnownDataIntent; language: ReplyLanguage }
+  | { mode: 'reply'; reply: string }
   | { mode: 'document'; command: DocumentCommand; dataPlan?: DataPlan };
 
 export interface KitConversationSummary {
@@ -113,10 +121,27 @@ export class KitChatService {
     const organizationId = this.tenantPrisma.organizationId;
     const plan = await this.planAsk(organizationId, content, []);
     if (plan.mode === 'document') {
-      return this.startWithDocument(author, content, plan.command, plan.dataPlan);
+      return this.startWithDocument(
+        author,
+        content,
+        plan.command,
+        plan.dataPlan,
+        openingGreeting(author.name),
+      );
     }
 
-    const reply = await this.answer(organizationId, content, [], plan.outcome);
+    const answer =
+      plan.mode === 'reply'
+        ? plan.reply
+        : await this.answer(
+            organizationId,
+            content,
+            [],
+            plan.outcome,
+            plan.language,
+            plan.intent,
+          );
+    const reply = `${openingGreeting(author.name)}${answer}`;
     return this.saveStartedChat(author, content, reply);
   }
 
@@ -130,21 +155,35 @@ export class KitChatService {
     const plan = await this.planAsk(organizationId, content, []);
     if (plan.mode === 'document') {
       emit({ event: 'started', data: { status: 'started', mode: 'document' } });
-      const conversation = await this.startWithDocument(author, content, plan.command, plan.dataPlan);
+      const conversation = await this.startWithDocument(
+        author,
+        content,
+        plan.command,
+        plan.dataPlan,
+        openingGreeting(author.name),
+      );
       emit({ event: 'done', data: { status: 'complete', conversation } });
       return;
     }
 
     emit({ event: 'started', data: { status: 'started', mode: 'chat' } });
-    const reply = await this.generateReply(
-      organizationId,
-      content,
-      [],
-      plan.outcome,
-      emit,
-      abortSignal,
-    );
-    if (reply === null) return;
+    const greeting = openingGreeting(author.name);
+    emit({ event: 'delta', data: { text: greeting } });
+    const answer =
+      plan.mode === 'reply'
+        ? this.emitReply(plan.reply, emit)
+        : await this.generateReply(
+            organizationId,
+            content,
+            [],
+            plan.outcome,
+            plan.language,
+            emit,
+            abortSignal,
+            plan.intent,
+          );
+    if (answer === null || abortSignal?.aborted) return;
+    const reply = `${greeting}${answer}`;
     const conversation = await this.saveStartedChat(author, content, reply);
     emit({ event: 'done', data: { status: 'complete', conversation } });
   }
@@ -168,7 +207,17 @@ export class KitChatService {
       );
     }
 
-    const reply = await this.answer(organizationId, content, history, plan.outcome);
+    const reply =
+      plan.mode === 'reply'
+        ? plan.reply
+        : await this.answer(
+            organizationId,
+            content,
+            history,
+            plan.outcome,
+            plan.language,
+            plan.intent,
+          );
     return this.saveSentMessage(conversationId, content, reply);
   }
 
@@ -200,15 +249,20 @@ export class KitChatService {
     }
 
     emit({ event: 'started', data: { status: 'started', mode: 'chat', conversationId } });
-    const reply = await this.generateReply(
-      organizationId,
-      content,
-      history,
-      plan.outcome,
-      emit,
-      abortSignal,
-    );
-    if (reply === null) return;
+    const reply =
+      plan.mode === 'reply'
+        ? this.emitReply(plan.reply, emit)
+        : await this.generateReply(
+            organizationId,
+            content,
+            history,
+            plan.outcome,
+            plan.language,
+            emit,
+            abortSignal,
+            plan.intent,
+          );
+    if (reply === null || abortSignal?.aborted) return;
     const message = await this.saveSentMessage(conversationId, content, reply);
     emit({ event: 'done', data: { status: 'complete', message } });
   }
@@ -249,9 +303,33 @@ export class KitChatService {
     const command = parseDocumentCommand(content);
     if (command) return { mode: 'document', command };
 
+    const staticReply = knownStaticReply(content);
+    if (staticReply) return { mode: 'reply', reply: staticReply };
+
+    const known = knownDataAsk(content, history);
+    if (known) {
+      const outcome = await this.data.read({
+        organizationId,
+        instruction: content,
+        history,
+        limit: CHAT_ROW_LIMIT,
+        plan: known.plan,
+      });
+      return {
+        mode: 'chat',
+        outcome,
+        intent: known.intent,
+        language: known.language,
+      };
+    }
+
     const routed = await this.data.plan({ organizationId, instruction: content, history });
     if (!routed.ok) {
-      return { mode: 'chat', outcome: { kind: 'unavailable', reason: routed.reason } };
+      return {
+        mode: 'chat',
+        outcome: { kind: 'unavailable', reason: routed.reason },
+        language: replyLanguage(content),
+      };
     }
 
     if (routed.plan.topic === 'in_scope' && routed.plan.shape) {
@@ -272,7 +350,7 @@ export class KitChatService {
       limit: CHAT_ROW_LIMIT,
       plan: routed.plan,
     });
-    return { mode: 'chat', outcome };
+    return { mode: 'chat', outcome, language: replyLanguage(content) };
   }
 
   private async answer(
@@ -280,9 +358,15 @@ export class KitChatService {
     content: string,
     history: ChatMessage[],
     outcome: KitReadOutcome,
+    language: ReplyLanguage,
+    intent?: KnownDataIntent,
   ): Promise<string> {
-    if (outcome.kind === 'off_topic') return OFF_TOPIC_REPLY;
-    if (outcome.kind === 'no_match') return noMatchReply(outcome.search);
+    if (outcome.kind === 'off_topic') return offTopicReply(language);
+    if (outcome.kind === 'no_match') return noMatchReply(outcome.search, language);
+    if (outcome.kind === 'unavailable') return unavailableReply(language);
+    if (outcome.kind === 'records' && intent) {
+      return renderKnownDataReply(intent, outcome.result, language);
+    }
 
     const context =
       outcome.kind === 'records' ? recordsContext(buildDigest(outcome.result)) : undefined;
@@ -302,8 +386,10 @@ export class KitChatService {
     content: string,
     history: ChatMessage[],
     outcome: KitReadOutcome,
+    language: ReplyLanguage,
     emit: KitStreamEmit,
     abortSignal?: AbortSignal,
+    intent?: KnownDataIntent,
   ): Promise<string | null> {
     try {
       const reply = await this.answerStream(
@@ -311,8 +397,10 @@ export class KitChatService {
         content,
         history,
         outcome,
+        language,
         emit,
         abortSignal,
+        intent,
       );
       return abortSignal?.aborted ? null : reply;
     } catch (error) {
@@ -326,17 +414,18 @@ export class KitChatService {
     content: string,
     history: ChatMessage[],
     outcome: KitReadOutcome,
+    language: ReplyLanguage,
     emit: KitStreamEmit,
     abortSignal?: AbortSignal,
+    intent?: KnownDataIntent,
   ): Promise<string> {
-    if (outcome.kind === 'off_topic') {
-      emit({ event: 'delta', data: { text: OFF_TOPIC_REPLY } });
-      return OFF_TOPIC_REPLY;
-    }
+    if (outcome.kind === 'off_topic') return this.emitReply(offTopicReply(language), emit);
     if (outcome.kind === 'no_match') {
-      const reply = noMatchReply(outcome.search);
-      emit({ event: 'delta', data: { text: reply } });
-      return reply;
+      return this.emitReply(noMatchReply(outcome.search, language), emit);
+    }
+    if (outcome.kind === 'unavailable') return this.emitReply(unavailableReply(language), emit);
+    if (outcome.kind === 'records' && intent) {
+      return this.emitReply(renderKnownDataReply(intent, outcome.result, language), emit);
     }
 
     const context =
@@ -354,6 +443,11 @@ export class KitChatService {
       },
       (text) => emit({ event: 'delta', data: { text } }),
     );
+  }
+  
+  private emitReply(reply: string, emit: KitStreamEmit): string {
+    emit({ event: 'delta', data: { text: reply } });
+    return reply;
   }
 
   private saveStartedChat(
@@ -403,6 +497,7 @@ export class KitChatService {
     content: string,
     command: DocumentCommand,
     dataPlan?: DataPlan,
+    replyPrefix = '',
   ): Promise<KitConversationDetail> {
     assertInstruction(command);
     const organizationId = this.tenantPrisma.organizationId;
@@ -412,11 +507,25 @@ export class KitChatService {
       await tx.kitMessage.create({
         data: { organizationId, conversationId: conversation.id, role: KitChatRole.USER, content },
       });
-      const assistant = await this.createPendingTurn(tx, organizationId, conversation.id, command);
+      const assistant = await this.createPendingTurn(
+        tx,
+        organizationId,
+        conversation.id,
+        command,
+        replyPrefix,
+      );
       return { conversation, assistant };
     });
 
-    this.startGeneration(organizationId, author, created.assistant, command, [], dataPlan);
+    this.startGeneration(
+      organizationId,
+      author,
+      created.assistant,
+      command,
+      [],
+      dataPlan,
+      replyPrefix,
+    );
 
     const messages = await this.tenantPrisma.client.kitMessage.findMany({
       where: { conversationId: created.conversation.id },
@@ -455,13 +564,14 @@ export class KitChatService {
     organizationId: string,
     conversationId: string,
     command: DocumentCommand,
+    replyPrefix = '',
   ): Promise<KitChatMessageResponse> {
     const message = await tx.kitMessage.create({
       data: {
         organizationId,
         conversationId,
         role: KitChatRole.ASSISTANT,
-        content: PENDING_REPLY,
+        content: `${replyPrefix}${PENDING_REPLY}`,
       },
       select: { id: true, role: true, content: true, createdAt: true },
     });
@@ -480,6 +590,7 @@ export class KitChatService {
     command: DocumentCommand,
     history: ChatMessage[],
     dataPlan?: DataPlan,
+    replyPrefix = '',
   ): void {
     const documentId = assistant.document?.id;
     if (!documentId) return;
@@ -494,6 +605,7 @@ export class KitChatService {
       history,
       plan: dataPlan,
       preparedBy: author.name,
+      replyPrefix,
     });
   }
 

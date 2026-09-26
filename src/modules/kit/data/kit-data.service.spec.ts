@@ -2,6 +2,7 @@ import { ServiceUnavailableException } from '@nestjs/common';
 
 import type { AiService } from '../../../core/ai/ai.service';
 import type { PrismaService } from '../../../core/database/prisma.service';
+import { withTenantContext } from '../../../core/database/tenant-context';
 import type { DataPlan } from './data-plan';
 import { findDataset } from './dataset-catalog';
 import { KitDataService } from './kit-data.service';
@@ -14,6 +15,7 @@ jest.mock('./dataset-catalog', () => ({
 jest.mock('../../../core/database/tenant-context', () => ({ withTenantContext: jest.fn(() => ({})) }));
 
 const findDatasetMock = findDataset as jest.MockedFunction<typeof findDataset>;
+const withTenantContextMock = jest.mocked(withTenantContext);
 
 const request = {
   organizationId: 'org-1',
@@ -221,5 +223,16 @@ describe('KitDataService.read', () => {
     const { service, object } = build({ plan: { topic: 'in_scope', dataset: null, params: null } });
     await service.read(request);
     expect(object).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-1' }));
+  });
+
+  it('runs the dataset through the requesting organization tenant context', async () => {
+    const { service } = build({
+      plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: {} },
+      rows: [],
+    });
+
+    await service.read({ ...request, organizationId: 'org-2' });
+
+    expect(withTenantContextMock).toHaveBeenCalledWith(expect.anything(), 'org-2');
   });
 });

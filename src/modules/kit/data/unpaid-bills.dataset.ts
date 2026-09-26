@@ -57,9 +57,10 @@ export const unpaidBillsDataset = defineDataset({
       filters.tenantId ? 'one tenant' : null,
     ].filter((phrase) => phrase !== null),
 
-  async fetch(client, filters, limit) {
+  async fetch({ client, organizationId }, filters, limit) {
     const asOf = resolveAsOf(filters.asOf);
     const bills = await fetchOutstandingBills(client, {
+      organizationId,
       asOf,
       propertyId: filters.propertyId,
       tenantId: filters.tenantId,

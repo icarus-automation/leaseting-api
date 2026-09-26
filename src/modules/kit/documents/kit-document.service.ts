@@ -87,6 +87,7 @@ export interface GenerateDocumentInput {
   history: ChatMessage[];
   plan?: DataPlan;
   preparedBy: string;
+  replyPrefix?: string;
 }
 
 export const DOCUMENT_SELECT = {
@@ -261,7 +262,7 @@ export class KitDocumentService {
       });
       await tx.kitMessage.update({
         where: { id: input.messageId },
-        data: { content: composed.spec.reply },
+        data: { content: `${input.replyPrefix ?? ''}${composed.spec.reply}` },
       });
     });
   }
@@ -343,7 +344,7 @@ export class KitDocumentService {
         });
         await tx.kitMessage.update({
           where: { id: input.messageId },
-          data: { content: FAILED_REPLY },
+          data: { content: `${input.replyPrefix ?? ''}${FAILED_REPLY}` },
         });
       });
     } catch (writeError) {

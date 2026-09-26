@@ -7,6 +7,7 @@ import { fullName } from './report-format.util';
 import type { OutstandingBill } from './receivables.util';
 
 export interface OutstandingBillsFilter {
+  organizationId?: string;
   asOf: Date;
   propertyId?: string;
   tenantId?: string;
@@ -17,7 +18,7 @@ export async function fetchOutstandingBills(
   client: TenantClient,
   filter: OutstandingBillsFilter,
 ): Promise<OutstandingBill[]> {
-  const { asOf, propertyId, tenantId, tenantIds } = filter;
+  const { organizationId, asOf, propertyId, tenantId, tenantIds } = filter;
 
   const lease: Prisma.LeaseWhereInput = {
     ...(propertyId ? { unit: { propertyId } } : {}),
@@ -27,6 +28,7 @@ export async function fetchOutstandingBills(
 
   const bills = await client.bill.findMany({
     where: {
+      ...(organizationId ? { organizationId } : {}),
       createdAt: { lt: nextDay(asOf) },
       OR: [{ status: BillStatus.UNPAID }, { payments: { some: { paidOn: { gt: asOf }, ...CONFIRMED_PAYMENT_WHERE } } }],
       ...(Object.keys(lease).length > 0 ? { lease } : {}),

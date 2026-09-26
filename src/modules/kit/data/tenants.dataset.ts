@@ -58,13 +58,14 @@ export const tenantsDataset = defineDataset({
       filters.propertyId ? 'one property' : null,
     ].filter((phrase) => phrase !== null),
 
-  async fetch(client, filters, limit) {
+  async fetch({ client, organizationId }, filters, limit) {
     const today = dateOnlyToday();
 
-    const balances = await balancesByTenant(client, today, filters.propertyId);
+    const balances = await balancesByTenant(client, organizationId, today, filters.propertyId);
 
     const tenants = await client.tenant.findMany({
       where: {
+        organizationId,
         ...archivedFilter(filters.scope),
         ...(filters.propertyId ? { leases: { some: { unit: { propertyId: filters.propertyId } } } } : {}),
         ...nameWhere(filters.search),
@@ -122,10 +123,11 @@ export const tenantsDataset = defineDataset({
 
 async function balancesByTenant(
   client: TenantClient,
+  organizationId: string,
   asOf: Date,
   propertyId?: string,
 ): Promise<Map<string, number>> {
-  const bills = await fetchOutstandingBills(client, { asOf, propertyId });
+  const bills = await fetchOutstandingBills(client, { organizationId, asOf, propertyId });
   const balances = new Map<string, number>();
 
   for (const bill of bills) {

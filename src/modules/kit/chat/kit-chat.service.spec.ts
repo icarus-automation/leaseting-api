@@ -8,6 +8,7 @@ import type { DataPlan } from '../data/data-plan';
 import type { KitDataService } from '../data/kit-data.service';
 import type { KitDocumentService } from '../documents/kit-document.service';
 import { KitChatService } from './kit-chat.service';
+import type { KitStreamEvent } from './kit-chat-stream';
 
 jest.mock('../../../core/database/tenant-context', () => ({
   runInTenantTransaction: jest.fn(),
@@ -49,6 +50,7 @@ function build() {
     error: null,
     expiresAt: EXPIRES_AT,
   };
+  const savedMessages: { role: KitChatRole; content: string }[] = [];
 
   const tx = {
     kitConversation: {
@@ -57,7 +59,10 @@ function build() {
     },
     kitMessage: {
       create: jest.fn().mockResolvedValue(assistantMessage),
-      createMany: jest.fn().mockResolvedValue({ count: 2 }),
+      createMany: jest.fn((input: { data: { role: KitChatRole; content: string }[] }) => {
+        savedMessages.push(...input.data);
+        return Promise.resolve({ count: input.data.length });
+      }),
       findMany: jest.fn().mockResolvedValue([userMessage, assistantMessage]),
     },
   };
@@ -79,10 +84,10 @@ function build() {
 
   const ai = {
     text: jest.fn().mockResolvedValue('Ordinary answer'),
-    streamText: jest.fn().mockImplementation(async (_request, onDelta: (text: string) => void) => {
+    streamText: jest.fn().mockImplementation((_request, onDelta: (text: string) => void) => {
       onDelta('Ordinary ');
       onDelta('answer');
-      return 'Ordinary answer';
+      return Promise.resolve('Ordinary answer');
     }),
   };
   const documents = {
@@ -106,7 +111,7 @@ function build() {
     data as unknown as KitDataService,
   );
 
-  return { service, tx, ai, data, documents, document };
+  return { service, tx, ai, data, documents, document, savedMessages };
 }
 
 beforeEach(() => jest.clearAllMocks());
@@ -186,7 +191,7 @@ describe('KitChatService document routing', () => {
       {
         id: 'message-assistant',
         role: KitChatRole.ASSISTANT,
-        content: 'Ordinary answer',
+        content: 'Hey, Pat.\n\nOrdinary answer',
         createdAt: NOW,
       },
     ]);
@@ -196,12 +201,27 @@ describe('KitChatService document routing', () => {
       'How do I record a partial payment?',
     );
 
-    expect(conversation.messages.at(-1)).toMatchObject({ content: 'Ordinary answer' });
+    expect(conversation.messages.at(-1)).toMatchObject({
+      content: 'Hey, Pat.\n\nOrdinary answer',
+    });
     expect(conversation.messages.at(-1)).not.toHaveProperty('document');
     expect(ai.text).toHaveBeenCalled();
     expect(data.read).toHaveBeenCalledWith(expect.objectContaining({ plan: chatPlan }));
     expect(documents.createPendingDocument).not.toHaveBeenCalled();
     expect(documents.generateDocument).not.toHaveBeenCalled();
+  });
+
+  it('answers identity questions directly and keeps the opening greeting', async () => {
+    const { service, ai, data, savedMessages } = build();
+
+    await service.startConversation(AUTHOR, 'Who created you?');
+
+    expect(data.plan).not.toHaveBeenCalled();
+    expect(ai.text).not.toHaveBeenCalled();
+    const savedAssistant = savedMessages.find(
+      (message) => message.role === KitChatRole.ASSISTANT,
+    );
+    expect(savedAssistant?.content).toMatch(/^Hey, Pat\.\n\n.*Icarus\.Automation/s);
   });
 });
 
@@ -226,35 +246,32 @@ describe('KitChatService reply streaming', () => {
       {
         id: 'message-assistant',
         role: KitChatRole.ASSISTANT,
-        content: 'Ordinary answer',
+        content: 'Hey, Pat.\n\nOrdinary answer',
         createdAt: NOW,
       },
     ]);
 
-    const events: unknown[] = [];
+    const events: KitStreamEvent[] = [];
     await service.startConversationStream(
       AUTHOR,
       'How do I record a partial payment?',
       (event) => events.push(event),
     );
 
-    expect(events).toEqual([
+    expect(events.slice(0, 3)).toEqual([
       { event: 'started', data: { status: 'started', mode: 'chat' } },
+      { event: 'delta', data: { text: 'Hey, Pat.\n\n' } },
       { event: 'delta', data: { text: 'Ordinary ' } },
-      { event: 'delta', data: { text: 'answer' } },
-      {
-        event: 'done',
-        data: {
-          status: 'complete',
-          conversation: expect.objectContaining({
-            id: 'conversation-1',
-            messages: expect.arrayContaining([
-              expect.objectContaining({ content: 'Ordinary answer' }),
-            ]),
-          }),
-        },
-      },
     ]);
+    expect(events[3]).toEqual({ event: 'delta', data: { text: 'answer' } });
+    const done = events.at(-1);
+    if (done?.event !== 'done') throw new Error('expected a done event');
+    expect(done.data.conversation?.id).toBe('conversation-1');
+    expect(
+      done.data.conversation?.messages.some(
+        (message) => message.content === 'Hey, Pat.\n\nOrdinary answer',
+      ),
+    ).toBe(true);
     expect(ai.streamText).toHaveBeenCalled();
     expect(ai.text).not.toHaveBeenCalled();
     expect(documents.generateDocument).not.toHaveBeenCalled();
@@ -268,7 +285,7 @@ describe('KitChatService reply streaming', () => {
     });
     data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
 
-    const events: unknown[] = [];
+    const events: KitStreamEvent[] = [];
     await service.sendMessageStream(
       'conversation-1',
       AUTHOR,
@@ -281,10 +298,10 @@ describe('KitChatService reply streaming', () => {
       data: { status: 'started', mode: 'chat', conversationId: 'conversation-1' },
     });
     expect(events).toContainEqual({ event: 'delta', data: { text: 'Ordinary ' } });
-    expect(events.at(-1)).toEqual({
-      event: 'done',
-      data: { status: 'complete', message: expect.objectContaining({ role: KitChatRole.ASSISTANT }) },
-    });
+    expect(events).not.toContainEqual({ event: 'delta', data: { text: 'Hey, Pat.\n\n' } });
+    const done = events.at(-1);
+    if (done?.event !== 'done') throw new Error('expected a done event');
+    expect(done.data.message?.role).toBe(KitChatRole.ASSISTANT);
     expect(ai.streamText).toHaveBeenCalled();
   });
 
@@ -296,10 +313,10 @@ describe('KitChatService reply streaming', () => {
     });
     data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
     const abort = new AbortController();
-    ai.streamText.mockImplementation(async (_request, onDelta: (text: string) => void) => {
+    ai.streamText.mockImplementation((_request, onDelta: (text: string) => void) => {
       onDelta('Partial ');
       abort.abort();
-      return 'Partial answer';
+      return Promise.resolve('Partial answer');
     });
 
     await service.startConversationStream(
@@ -314,7 +331,7 @@ describe('KitChatService reply streaming', () => {
 
   it('keeps /document on the pending-document path with no text deltas', async () => {
     const { service, ai, data, documents, document } = build();
-    const events: unknown[] = [];
+    const events: KitStreamEvent[] = [];
 
     await service.startConversationStream(
       AUTHOR,
@@ -324,15 +341,13 @@ describe('KitChatService reply streaming', () => {
 
     expect(events[0]).toEqual({ event: 'started', data: { status: 'started', mode: 'document' } });
     expect(events.some((event) => (event as { event: string }).event === 'delta')).toBe(false);
-    expect(events.at(-1)).toEqual({
-      event: 'done',
-      data: {
-        status: 'complete',
-        conversation: expect.objectContaining({
-          messages: expect.arrayContaining([expect.objectContaining({ document })]),
-        }),
-      },
-    });
+    const done = events.at(-1);
+    if (done?.event !== 'done') throw new Error('expected a done event');
+    expect(
+      done.data.conversation?.messages.some(
+        (message) => message.document?.id === document.id,
+      ),
+    ).toBe(true);
     expect(data.plan).not.toHaveBeenCalled();
     expect(ai.streamText).not.toHaveBeenCalled();
     expect(documents.generateDocument).toHaveBeenCalled();
@@ -342,7 +357,7 @@ describe('KitChatService reply streaming', () => {
     const { service, ai, data, documents } = build();
     data.plan.mockResolvedValue({ ok: true, plan: EXPORT_PLAN });
 
-    const events: unknown[] = [];
+    const events: KitStreamEvent[] = [];
     await service.sendMessageStream(
       'conversation-1',
       AUTHOR,

@@ -1,13 +1,19 @@
 import { leasesDataset } from './leases.dataset';
+import { onTimePayersDataset } from './on-time-payers.dataset';
+import { outstandingBalanceDataset } from './outstanding-balance.dataset';
 import { paymentsDataset } from './payments.dataset';
 import { propertiesDataset } from './properties.dataset';
 import { tenantsDataset } from './tenants.dataset';
+import { tenantAccountDataset } from './tenant-account.dataset';
 import { unitsDataset } from './units.dataset';
 import { unpaidBillsDataset } from './unpaid-bills.dataset';
 
 describe('describeFilters', () => {
   const DATASETS = [
     unpaidBillsDataset,
+    outstandingBalanceDataset,
+    onTimePayersDataset,
+    tenantAccountDataset,
     paymentsDataset,
     tenantsDataset,
     leasesDataset,

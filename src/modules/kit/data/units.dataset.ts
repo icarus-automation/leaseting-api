@@ -48,11 +48,12 @@ export const unitsDataset = defineDataset({
       filters.propertyId ? 'one property' : null,
     ].filter((phrase) => phrase !== null),
 
-  async fetch(client, filters, limit) {
+  async fetch({ client, organizationId }, filters, limit) {
     const today = dateOnlyToday();
 
     const units = await client.unit.findMany({
       where: {
+        organizationId,
         ...archivedFilter(filters.scope),
         ...(filters.propertyId ? { propertyId: filters.propertyId } : {}),
         ...(filters.occupancy === 'all' ? {} : { leases: { [occupancyMode(filters.occupancy)]: liveLease(today) } }),
