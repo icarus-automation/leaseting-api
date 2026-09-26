@@ -14,6 +14,7 @@ import {
   DepositStepDTO,
   LeaseTermsStepDTO,
   MoveInPaymentStepDTO,
+  ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL,
   ONBOARDING_STEP_DTOS,
   ONBOARDING_STEP_KEYS,
   OnboardingStepKey,
@@ -170,6 +171,8 @@ export class OnboardingsService {
       const tenantId = onboarding.tenantId;
       if (!tenantId) throw new ConflictException('This tenant is no longer attached. Redo the tenant step.');
 
+      await this.assertGovernmentIdOnFile(tx, tenantId);
+
       const [unit, tenant] = await Promise.all([
         tx.unit.findFirst({ where: { id: overview.unitId, isArchived: false }, select: { id: true } }),
         tx.tenant.findFirst({ where: { id: tenantId, isArchived: false }, select: { id: true } }),
@@ -290,6 +293,10 @@ export class OnboardingsService {
 
     if (stepKey === 'requirements' || stepKey === 'contract') {
       if (!onboarding.tenantId) throw new ConflictException('Complete the tenant step first');
+    }
+
+    if (stepKey === 'requirements') {
+      await this.assertGovernmentIdOnFile(this.tenantPrisma.client, onboarding.tenantId!);
     }
 
     if (stepKey === 'contract') {
@@ -417,6 +424,19 @@ export class OnboardingsService {
   private assertWithinBill(label: string, paid: Prisma.Decimal, billTotal: Prisma.Decimal): void {
     if (paid.gt(billTotal)) {
       throw new BadRequestException(`${label} payment exceeds the billed amount of ${billTotal.toFixed(2)}`);
+    }
+  }
+
+  private async assertGovernmentIdOnFile(
+    db: { tenantDocument: { findFirst(args: Prisma.TenantDocumentFindFirstArgs): Promise<unknown> } },
+    tenantId: string,
+  ): Promise<void> {
+    const document = await db.tenantDocument.findFirst({
+      where: { tenantId, label: ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL },
+      select: { id: true },
+    });
+    if (!document) {
+      throw new BadRequestException('A valid government ID file is required');
     }
   }
 

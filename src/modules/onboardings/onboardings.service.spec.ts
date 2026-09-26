@@ -3,6 +3,7 @@ import { BillStatus, OnboardingStatus } from '@prisma/client';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL } from './dto/onboarding-step.dto';
 import { OnboardingsService } from './onboardings.service';
 
 describe('OnboardingsService', () => {
@@ -67,6 +68,7 @@ describe('OnboardingsService', () => {
   const mockCompletionLookups = (): void => {
     client.unit.findFirst.mockResolvedValue({ id: UNIT_ID });
     client.tenant.findFirst.mockResolvedValue({ id: TENANT_ID });
+    client.tenantDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
     client.lease.findFirst.mockResolvedValue(null);
     client.lease.create.mockResolvedValue({ id: 'lease-1' });
     client.bill.create.mockImplementation(({ data }: { data: { notes: string } }) =>
@@ -105,6 +107,41 @@ describe('OnboardingsService', () => {
       await expect(service.updateOnboardingStep('ob-1', 'requirements', { validId: false })).rejects.toBeInstanceOf(
         BadRequestException,
       );
+    });
+
+    it('rejects the requirements step when no government ID file is on the tenant', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue({
+        ...inProgressRow,
+        stepsState: { overview: completedState.overview, tenant: completedState.tenant },
+      });
+      client.tenantDocument.findFirst.mockResolvedValue(null);
+
+      await expect(service.updateOnboardingStep('ob-1', 'requirements', { validId: true })).rejects.toThrow(
+        'A valid government ID file is required',
+      );
+      expect(client.tenantOnboarding.update).not.toHaveBeenCalled();
+    });
+
+    it('accepts the requirements step when only the required ID file is present', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue({
+        ...inProgressRow,
+        stepsState: { overview: completedState.overview, tenant: completedState.tenant },
+      });
+      client.tenantDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
+      client.tenantOnboarding.update.mockResolvedValue({ ...inProgressRow, tenant: null, unit: null });
+
+      await service.updateOnboardingStep('ob-1', 'requirements', {
+        validId: true,
+        proofOfIncome: true,
+        priorAddress: false,
+      });
+
+      expect(client.tenantDocument.findFirst).toHaveBeenCalledTimes(1);
+      expect(client.tenantDocument.findFirst).toHaveBeenCalledWith({
+        where: { tenantId: TENANT_ID, label: ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL },
+        select: { id: true },
+      });
+      expect(client.tenantOnboarding.update).toHaveBeenCalled();
     });
 
     it('rejects lease terms with no charge lines', async () => {
@@ -196,6 +233,7 @@ describe('OnboardingsService', () => {
         stepsState: { overview: completedState.overview, tenant: completedState.tenant },
       });
       client.tenant.findFirst.mockResolvedValue({ id: TENANT_ID });
+      client.tenantDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
       client.tenantOnboarding.update.mockResolvedValue({ ...inProgressRow, tenant: null, unit: null });
 
       await service.updateOnboardingStep('ob-1', 'requirements', { validId: true });
@@ -217,10 +255,19 @@ describe('OnboardingsService', () => {
       expect(client.lease.create).not.toHaveBeenCalled();
     });
 
+    it('refuses when the required government ID file is missing', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.tenantDocument.findFirst.mockResolvedValue(null);
+
+      await expect(service.completeOnboarding('ob-1')).rejects.toThrow('A valid government ID file is required');
+      expect(client.lease.create).not.toHaveBeenCalled();
+    });
+
     it('refuses when the unit gained an overlapping lease since the overview step', async () => {
       client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
       client.unit.findFirst.mockResolvedValue({ id: UNIT_ID });
       client.tenant.findFirst.mockResolvedValue({ id: TENANT_ID });
+      client.tenantDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
       client.lease.findFirst.mockResolvedValue({ id: 'existing-lease' });
 
       await expect(service.completeOnboarding('ob-1')).rejects.toBeInstanceOf(ConflictException);
@@ -236,6 +283,10 @@ describe('OnboardingsService', () => {
       const [[{ data }]] = client.lease.create.mock.calls as [[{ data: { monthlyRent: unknown; rentCharges: unknown } }]];
       expect(Number(data.monthlyRent)).toBe(8000);
       expect(data.rentCharges).toEqual(termsData.charges);
+      expect(client.tenantDocument.findFirst).toHaveBeenCalledWith({
+        where: { tenantId: TENANT_ID, label: ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL },
+        select: { id: true },
+      });
     });
 
     it('posts the advance and deposit bills, then marks COMPLETED', async () => {

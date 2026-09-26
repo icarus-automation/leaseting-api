@@ -83,6 +83,9 @@ export class TenantStepDTO {
   tenantId!: string;
 }
 
+/** Label the staff client writes on `POST /tenants/:tenantId/documents` for the required ID. */
+export const ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL = 'Onboarding · Valid ID';
+
 export class RequirementsStepDTO {
   @IsBoolean()
   @Equals(true, { message: 'A valid government ID is required to proceed' })
