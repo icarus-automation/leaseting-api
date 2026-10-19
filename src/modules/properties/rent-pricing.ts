@@ -71,7 +71,6 @@ function decimalNumber(value: Prisma.Decimal | null): number | null {
 }
 
 function resolvedRate(input: UnitPricingInput): Prisma.Decimal | null {
-  // Zero is a rate. Null means unset. `||` would treat zero as missing.
   return input.ratePerSqmOverride !== null ? input.ratePerSqmOverride : input.defaultRatePerSqm;
 }
 
