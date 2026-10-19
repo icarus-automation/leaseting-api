@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { BillStatus, BillType, LateFeeBasis, PaymentMethod, Prisma, TenantAccountStatus } from '@prisma/client';
+import { BillStatus, BillType, LateFeeBasis, PaymentMethod, PricingBasis, Prisma, TenantAccountStatus } from '@prisma/client';
 
 import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.util';
 import { createCredentialUser } from '../../src/core/auth/provisioning';
@@ -9,6 +9,7 @@ import { ensureParkingFloor } from './parking-floor';
 import { env } from '../../src/core/config/env.config';
 import { prisma } from '../../src/core/database/prisma.client';
 import { ensureDefaultChargeItems } from '../../src/modules/charge-items/charge-item.defaults';
+import { snapshotLeaseRent, viewUnitRent, type UnitPricingInput } from '../../src/modules/properties/rent-pricing';
 import {
   DEMO_RENT_PATTERNS,
   ProviderCycle,
@@ -51,6 +52,51 @@ const UNIT_RENTS: Record<string, number> = {
   '107': 4200,
   '108': 5000,
 };
+
+const BRICKSTONE_RATE = new Prisma.Decimal(200);
+
+const UNIT_PRICING: Record<string, Omit<UnitPricingInput, 'defaultRatePerSqm'>> = {
+  '101': { pricingBasis: PricingBasis.FIXED, floorAreaSqm: null, ratePerSqmOverride: null },
+  '102': { pricingBasis: PricingBasis.FIXED, floorAreaSqm: null, ratePerSqmOverride: null },
+  '103': { pricingBasis: PricingBasis.FIXED, floorAreaSqm: new Prisma.Decimal('22.5'), ratePerSqmOverride: null },
+  '104': { pricingBasis: PricingBasis.PER_SQM, floorAreaSqm: new Prisma.Decimal(25), ratePerSqmOverride: null },
+  '105': { pricingBasis: PricingBasis.FIXED, floorAreaSqm: null, ratePerSqmOverride: null },
+  '106': {
+    pricingBasis: PricingBasis.PER_SQM,
+    floorAreaSqm: new Prisma.Decimal(30),
+    ratePerSqmOverride: new Prisma.Decimal(150),
+  },
+  '107': { pricingBasis: PricingBasis.PER_SQM, floorAreaSqm: new Prisma.Decimal(21), ratePerSqmOverride: null },
+  '108': {
+    pricingBasis: PricingBasis.PER_SQM,
+    floorAreaSqm: new Prisma.Decimal('45.5'),
+    ratePerSqmOverride: new Prisma.Decimal(650),
+  },
+};
+
+const LEASED_UNIT_NOS = ['101', '102', '103', '104', '105', '106'] as const;
+
+function brickstonePricing(unitNo: string): UnitPricingInput {
+  const row = UNIT_PRICING[unitNo];
+  if (!row) throw new Error(`Missing per-sqm seed pricing for unit ${unitNo}`);
+  return { ...row, defaultRatePerSqm: BRICKSTONE_RATE };
+}
+
+function assertBrickstoneRentSeed(): void {
+  const computed = viewUnitRent(brickstonePricing('108')).computedMonthlyRent;
+  if (computed !== 29575) {
+    throw new Error(`Unit 108 computedMonthlyRent is ${computed}, expected 29575`);
+  }
+  for (const unitNo of LEASED_UNIT_NOS) {
+    const offered = new Prisma.Decimal(UNIT_RENTS[unitNo]);
+    const snapshot = snapshotLeaseRent(brickstonePricing(unitNo), offered);
+    if (!snapshot.monthlyRent.equals(offered)) {
+      throw new Error(
+        `Seeded lease for unit ${unitNo} snapshot monthlyRent ${snapshot.monthlyRent.toFixed()} does not equal UNIT_RENTS ${UNIT_RENTS[unitNo]}`,
+      );
+    }
+  }
+}
 
 const UNIT_OUTLINES: Record<string, Prisma.InputJsonValue> = {
   '101': {
@@ -244,6 +290,7 @@ export async function seedProdData(): Promise<void> {
         propertyTypeId: boardingHouseTypeId,
         addressLine: '624 Quezon Ave.',
         city: 'Quezon City',
+        defaultRatePerSqm: BRICKSTONE_RATE,
         createdAt: opened,
       },
     });
@@ -259,8 +306,11 @@ export async function seedProdData(): Promise<void> {
       },
     });
 
+    assertBrickstoneRentSeed();
+
     const units: Record<string, { id: string }> = {};
     for (const [unitNo, mapCoordinates] of Object.entries(UNIT_OUTLINES)) {
+      const pricing = brickstonePricing(unitNo);
       units[unitNo] = await tx.unit.create({
         data: {
           organizationId: organization.id,
@@ -268,6 +318,9 @@ export async function seedProdData(): Promise<void> {
           floorId: floor.id,
           unitNo,
           monthlyRent: UNIT_RENTS[unitNo],
+          pricingBasis: pricing.pricingBasis,
+          floorAreaSqm: pricing.floorAreaSqm,
+          ratePerSqmOverride: pricing.ratePerSqmOverride,
           mapCoordinates,
           createdAt: opened,
         },
@@ -308,13 +361,22 @@ export async function seedProdData(): Promise<void> {
       notes?: string;
     }) => {
       const { unitNo, ...rest } = data;
-      const monthlyRent = UNIT_RENTS[unitNo];
+      const offered = new Prisma.Decimal(UNIT_RENTS[unitNo]);
+      const snapshot = snapshotLeaseRent(brickstonePricing(unitNo), offered);
+      if (!snapshot.monthlyRent.equals(offered)) {
+        throw new Error(
+          `Seeded lease for unit ${unitNo} snapshot monthlyRent ${snapshot.monthlyRent.toFixed()} does not equal UNIT_RENTS ${UNIT_RENTS[unitNo]}`,
+        );
+      }
       return tx.lease.create({
         data: {
           organizationId: organization.id,
           unitId: units[unitNo].id,
-          monthlyRent,
-          rentCharges: singleRentCharge(monthlyRent),
+          monthlyRent: snapshot.monthlyRent,
+          rentPricingBasis: snapshot.rentPricingBasis,
+          rentFloorAreaSqm: snapshot.rentFloorAreaSqm,
+          rentRatePerSqm: snapshot.rentRatePerSqm,
+          rentCharges: singleRentCharge(UNIT_RENTS[unitNo]),
           createdAt: data.startDate,
           ...rest,
         },

@@ -370,7 +370,19 @@ describe('OnboardingsService', () => {
 
       await service.completeOnboarding('ob-1');
 
-      const [[{ data }]] = client.lease.create.mock.calls as [[{ data: { monthlyRent: unknown; rentCharges: unknown } }]];
+      const [[{ data }]] = client.lease.create.mock.calls as [
+        [
+          {
+            data: {
+              monthlyRent: unknown;
+              rentCharges: unknown;
+              rentPricingBasis: string;
+              rentFloorAreaSqm: unknown;
+              rentRatePerSqm: unknown;
+            };
+          },
+        ],
+      ];
       expect(Number(data.monthlyRent)).toBe(8000);
       expect(data.rentCharges).toEqual(termsData.charges);
       expect(data.rentPricingBasis).toBe(PricingBasis.FIXED);
