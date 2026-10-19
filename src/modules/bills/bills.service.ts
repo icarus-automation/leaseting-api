@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { BillStatus, BillType, Prisma } from '@prisma/client';
+import { BillStatus, BillType, PricingBasis, Prisma } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -18,6 +18,7 @@ import {
   computeUtilityBreakdown,
   toUtilityDetailJson,
 } from './utility-detail.util';
+import { toLeaseRentWire, type LeaseRentWire } from '../properties/rent-pricing';
 
 export interface BillResponse {
   id: string;
@@ -47,6 +48,7 @@ export interface BillListItem extends BillResponse {
 
 export interface BillDetail extends BillListItem {
   payments: PaymentResponse[];
+  lease: BillListItem['lease'] & LeaseRentWire & { monthlyRent: Prisma.Decimal };
 }
 
 interface BillsSummaryBucket {
@@ -64,6 +66,20 @@ const billLeaseSelect = {
   lease: {
     select: {
       id: true,
+      tenant: { select: { id: true, firstName: true, lastName: true } },
+      unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
+    },
+  },
+} as const;
+
+const billDetailLeaseSelect = {
+  lease: {
+    select: {
+      id: true,
+      monthlyRent: true,
+      rentPricingBasis: true,
+      rentFloorAreaSqm: true,
+      rentRatePerSqm: true,
       tenant: { select: { id: true, firstName: true, lastName: true } },
       unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
     },
@@ -214,15 +230,25 @@ export class BillsService {
   async getBill(id: string): Promise<BillDetail> {
     const bill = await this.tenantPrisma.client.bill.findFirst({
       where: { id },
-      include: { ...billLeaseSelect, payments: { orderBy: { paidOn: 'desc' as const } } },
+      include: { ...billDetailLeaseSelect, payments: { orderBy: { paidOn: 'desc' as const } } },
     });
     if (!bill) throw new NotFoundException('Bill not found');
 
     const { payments, ...rest } = bill;
     const confirmed = payments.filter((payment) => payment.voidedAt === null);
+    const leaseRow = bill.lease;
+    const listLease = { id: leaseRow.id, tenant: leaseRow.tenant, unit: leaseRow.unit };
     return {
-      ...withPaymentTotals({ ...rest, payments: confirmed.map(({ amount }) => ({ amount })) }),
-      lease: bill.lease,
+      ...withPaymentTotals({ ...rest, lease: listLease, payments: confirmed.map(({ amount }) => ({ amount })) }),
+      lease: {
+        ...listLease,
+        monthlyRent: leaseRow.monthlyRent,
+        ...toLeaseRentWire({
+          rentPricingBasis: leaseRow.rentPricingBasis ?? PricingBasis.FIXED,
+          rentFloorAreaSqm: leaseRow.rentFloorAreaSqm ?? null,
+          rentRatePerSqm: leaseRow.rentRatePerSqm ?? null,
+        }),
+      },
       payments: payments.map(toPaymentResponse),
     };
   }

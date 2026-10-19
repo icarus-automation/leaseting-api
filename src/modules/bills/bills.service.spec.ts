@@ -1,5 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { BillStatus, Prisma } from '@prisma/client';
+import { BillStatus, PricingBasis, Prisma } from '@prisma/client';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
@@ -137,6 +137,32 @@ describe('BillsService', () => {
 
       expect(detail.paidAmount.toNumber()).toBe(0);
       expect(detail.balance.toNumber()).toBe(0);
+    });
+
+    it('returns the signed rent snapshot and does not reprice the bill', async () => {
+      client.bill.findFirst.mockResolvedValue({
+        id: 'bill-1',
+        status: BillStatus.UNPAID,
+        amount: new Prisma.Decimal(5000),
+        payments: [],
+        lease: {
+          id: 'lease-1',
+          monthlyRent: new Prisma.Decimal(5000),
+          rentPricingBasis: PricingBasis.PER_SQM,
+          rentFloorAreaSqm: new Prisma.Decimal(25),
+          rentRatePerSqm: new Prisma.Decimal(200),
+          tenant: { id: 'tenant-1', firstName: 'Ana', lastName: 'Reyes' },
+          unit: { id: 'unit-1', unitNo: '104', property: { id: 'property-1', name: 'Brickstone' } },
+        },
+      });
+
+      const detail = await service.getBill('bill-1');
+
+      expect(detail.amount.toNumber()).toBe(5000);
+      expect(detail.lease.monthlyRent.toNumber()).toBe(5000);
+      expect(detail.lease.rentPricingBasis).toBe(PricingBasis.PER_SQM);
+      expect(detail.lease.rentFloorAreaSqm).toBe(25);
+      expect(detail.lease.rentRatePerSqm).toBe(200);
     });
   });
 });
