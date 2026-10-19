@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { BillStatus, BillType, OnboardingStatus, Prisma, TenantOnboarding } from '@prisma/client';
+import { BillStatus, BillType, OnboardingStatus, PricingBasis, Prisma, TenantOnboarding } from '@prisma/client';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
@@ -22,6 +22,7 @@ import {
   TenantStepDTO,
 } from './dto/onboarding-step.dto';
 import { normalizeLegacyStepsState } from './legacy-steps.util';
+import { priceOnboardingCharges, type UnitPricingInput } from '../properties/rent-pricing';
 
 interface StepEntry {
   completedAt: string;
@@ -174,7 +175,16 @@ export class OnboardingsService {
       await this.assertGovernmentIdOnFile(tx, tenantId);
 
       const [unit, tenant] = await Promise.all([
-        tx.unit.findFirst({ where: { id: overview.unitId, isArchived: false }, select: { id: true } }),
+        tx.unit.findFirst({
+          where: { id: overview.unitId, isArchived: false },
+          select: {
+            id: true,
+            pricingBasis: true,
+            floorAreaSqm: true,
+            ratePerSqmOverride: true,
+            property: { select: { defaultRatePerSqm: true } },
+          },
+        }),
         tx.tenant.findFirst({ where: { id: tenantId, isArchived: false }, select: { id: true } }),
       ]);
       if (!unit) throw new ConflictException('The chosen unit no longer exists. Redo the overview step.');
@@ -184,7 +194,18 @@ export class OnboardingsService {
       const endDate = new Date(overview.endDate);
       await this.assertNoOverlappingLease(tx, overview.unitId, startDate, endDate);
 
-      const monthlyRent = this.sumCharges(terms.charges);
+      const pricedAgain = priceOnboardingCharges(this.pricingInput(unit), terms.charges);
+      const rentChanged = pricedAgain.charges.some(
+        (line, index) =>
+          line.billType !== terms.charges[index]?.billType || line.amount !== terms.charges[index]?.amount,
+      );
+      if (rentChanged) {
+        throw new ConflictException(
+          'Per-sqm rent changed after lease terms. Redo lease terms and the move-in payment.',
+        );
+      }
+
+      const monthlyRent = pricedAgain.snapshot.monthlyRent;
       const lease = await tx.lease.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
@@ -194,7 +215,10 @@ export class OnboardingsService {
           endDate,
           monthlyRent,
           dueDay: terms.dueDay,
-          rentCharges: terms.charges as unknown as Prisma.InputJsonValue,
+          rentCharges: pricedAgain.charges as unknown as Prisma.InputJsonValue,
+          rentPricingBasis: pricedAgain.snapshot.rentPricingBasis,
+          rentFloorAreaSqm: pricedAgain.snapshot.rentFloorAreaSqm,
+          rentRatePerSqm: pricedAgain.snapshot.rentRatePerSqm,
           notes: 'Created by tenant onboarding',
         },
       });
@@ -315,9 +339,25 @@ export class OnboardingsService {
 
     if (stepKey === 'lease-terms') {
       const terms = stepData as LeaseTermsStepDTO;
-      if (this.sumCharges(terms.charges).lte(0)) {
+      const overview = stepsState.overview?.data as OverviewStepDTO | undefined;
+      if (!overview?.unitId) throw new ConflictException('Choose a unit before lease terms.');
+
+      const unit = await this.tenantPrisma.client.unit.findFirst({
+        where: { id: overview.unitId, isArchived: false },
+        select: {
+          pricingBasis: true,
+          floorAreaSqm: true,
+          ratePerSqmOverride: true,
+          property: { select: { defaultRatePerSqm: true } },
+        },
+      });
+      if (!unit) throw new NotFoundException('Unit not found');
+
+      const priced = priceOnboardingCharges(this.pricingInput(unit), terms.charges);
+      if (priced.snapshot.monthlyRent.lte(0)) {
         throw new BadRequestException('The rent charges must add up to more than zero');
       }
+      terms.charges = priced.charges;
     }
 
     if (stepKey === 'deposit') {
@@ -412,6 +452,20 @@ export class OnboardingsService {
 
   private monthsLabel(months: number): string {
     return `${months} month${months === 1 ? '' : 's'}`;
+  }
+
+  private pricingInput(unit: {
+    pricingBasis?: PricingBasis;
+    floorAreaSqm?: Prisma.Decimal | null;
+    ratePerSqmOverride?: Prisma.Decimal | null;
+    property?: { defaultRatePerSqm?: Prisma.Decimal | null } | null;
+  }): UnitPricingInput {
+    return {
+      pricingBasis: unit.pricingBasis ?? PricingBasis.FIXED,
+      floorAreaSqm: unit.floorAreaSqm ?? null,
+      ratePerSqmOverride: unit.ratePerSqmOverride ?? null,
+      defaultRatePerSqm: unit.property?.defaultRatePerSqm ?? null,
+    };
   }
 
   private sumCharges(charges: ChargeLineDTO[] | undefined): Prisma.Decimal {

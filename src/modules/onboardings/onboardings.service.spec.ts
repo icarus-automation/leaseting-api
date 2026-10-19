@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { BillStatus, OnboardingStatus } from '@prisma/client';
+import { BillStatus, OnboardingStatus, PricingBasis, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -66,7 +66,13 @@ describe('OnboardingsService', () => {
   };
 
   const mockCompletionLookups = (): void => {
-    client.unit.findFirst.mockResolvedValue({ id: UNIT_ID });
+    client.unit.findFirst.mockResolvedValue({
+      id: UNIT_ID,
+      pricingBasis: PricingBasis.FIXED,
+      floorAreaSqm: null,
+      ratePerSqmOverride: null,
+      property: { defaultRatePerSqm: null },
+    });
     client.tenant.findFirst.mockResolvedValue({ id: TENANT_ID });
     client.tenantDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
     client.lease.findFirst.mockResolvedValue(null);
@@ -154,13 +160,97 @@ describe('OnboardingsService', () => {
 
     it('rejects lease terms whose charges add up to zero', async () => {
       client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.unit.findFirst.mockResolvedValue({
+        pricingBasis: PricingBasis.FIXED,
+        floorAreaSqm: null,
+        ratePerSqmOverride: null,
+        property: { defaultRatePerSqm: null },
+      });
 
       await expect(
         service.updateOnboardingStep('ob-1', 'lease-terms', {
           dueDay: 5,
           charges: [{ name: 'Monthly Rent', billType: 'RENT', amount: 0 }],
         }),
-      ).rejects.toBeInstanceOf(BadRequestException);
+      ).rejects.toThrow('The rent charges must add up to more than zero');
+    });
+
+    it('rejects lease terms before a unit is chosen', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: {} });
+
+      await expect(
+        service.updateOnboardingStep('ob-1', 'lease-terms', {
+          dueDay: 5,
+          charges: [{ name: 'Monthly Rent', billType: 'RENT', amount: 1000 }],
+        }),
+      ).rejects.toThrow('Choose a unit before lease terms.');
+    });
+
+    it('returns NotFound when the lease-terms unit is gone', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue({
+        ...inProgressRow,
+        stepsState: { overview: completedState.overview },
+      });
+      client.unit.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.updateOnboardingStep('ob-1', 'lease-terms', {
+          dueDay: 5,
+          charges: [{ name: 'Monthly Rent', billType: 'RENT', amount: 1000 }],
+        }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('replaces the single per-sqm rent line and keeps the other charges', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue({
+        ...inProgressRow,
+        stepsState: { overview: completedState.overview },
+      });
+      client.unit.findFirst.mockResolvedValue({
+        pricingBasis: PricingBasis.PER_SQM,
+        floorAreaSqm: new Prisma.Decimal(25),
+        ratePerSqmOverride: null,
+        property: { defaultRatePerSqm: new Prisma.Decimal(200) },
+      });
+      client.tenantOnboarding.update.mockResolvedValue({ ...inProgressRow, tenant: null, unit: null });
+
+      await service.updateOnboardingStep('ob-1', 'lease-terms', {
+        dueDay: 5,
+        charges: [
+          { name: 'Monthly Rent', billType: 'RENT', amount: 1 },
+          { name: 'Parking', billType: 'OTHER', description: 'Slot B2', amount: 1500 },
+        ],
+      });
+
+      const saved = client.tenantOnboarding.update.mock.calls[0][0].data.stepsState['lease-terms'].data.charges;
+      expect(saved).toEqual([
+        expect.objectContaining({ billType: 'RENT', amount: 5000 }),
+        expect.objectContaining({ name: 'Parking', billType: 'OTHER', amount: 1500 }),
+      ]);
+    });
+
+    it('rejects two rent lines on a per-sqm unit', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue({
+        ...inProgressRow,
+        stepsState: { overview: completedState.overview },
+      });
+      client.unit.findFirst.mockResolvedValue({
+        pricingBasis: PricingBasis.PER_SQM,
+        floorAreaSqm: new Prisma.Decimal(25),
+        ratePerSqmOverride: null,
+        property: { defaultRatePerSqm: new Prisma.Decimal(200) },
+      });
+
+      await expect(
+        service.updateOnboardingStep('ob-1', 'lease-terms', {
+          dueDay: 5,
+          charges: [
+            { name: 'Monthly Rent', billType: 'RENT', amount: 1 },
+            { name: 'Parking rent', billType: 'RENT', amount: 2 },
+          ],
+        }),
+      ).rejects.toThrow('A per-sqm unit has one rent charge.');
+      expect(client.tenantOnboarding.update).not.toHaveBeenCalled();
     });
 
     it('rejects "yes, advance" with zero months', async () => {
@@ -283,6 +373,9 @@ describe('OnboardingsService', () => {
       const [[{ data }]] = client.lease.create.mock.calls as [[{ data: { monthlyRent: unknown; rentCharges: unknown } }]];
       expect(Number(data.monthlyRent)).toBe(8000);
       expect(data.rentCharges).toEqual(termsData.charges);
+      expect(data.rentPricingBasis).toBe(PricingBasis.FIXED);
+      expect(data.rentFloorAreaSqm).toBeNull();
+      expect(data.rentRatePerSqm).toBeNull();
       expect(client.tenantDocument.findFirst).toHaveBeenCalledWith({
         where: { tenantId: TENANT_ID, label: ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL },
         select: { id: true },
@@ -341,6 +434,73 @@ describe('OnboardingsService', () => {
       await service.completeOnboarding('ob-1');
 
       expect(billData().map((bill) => Number(bill.amount))).toEqual([16000]);
+    });
+
+    it('keeps the conflict when the chosen unit is gone', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.unit.findFirst.mockResolvedValue(null);
+      client.tenant.findFirst.mockResolvedValue({ id: TENANT_ID });
+      client.tenantDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
+
+      await expect(service.completeOnboarding('ob-1')).rejects.toThrow(
+        'The chosen unit no longer exists. Redo the overview step.',
+      );
+      expect(client.lease.create).not.toHaveBeenCalled();
+    });
+
+    it('writes the per-sqm rent line into the total and keeps the other charge', async () => {
+      const charges = [
+        { name: 'Monthly Rent', billType: 'RENT', amount: 5000 },
+        { name: 'Parking', billType: 'OTHER', description: 'Slot B2', amount: 1500 },
+      ];
+      client.tenantOnboarding.findFirst.mockResolvedValue({
+        ...inProgressRow,
+        stepsState: {
+          ...completedState,
+          'lease-terms': { completedAt: at, data: { dueDay: 5, charges } },
+          'move-in-payment': {
+            completedAt: at,
+            data: { ...moveInData, advanceAmount: 6500, depositAmount: 13000 },
+          },
+        },
+      });
+      mockCompletionLookups();
+      client.unit.findFirst.mockResolvedValue({
+        id: UNIT_ID,
+        pricingBasis: PricingBasis.PER_SQM,
+        floorAreaSqm: new Prisma.Decimal(25),
+        ratePerSqmOverride: null,
+        property: { defaultRatePerSqm: new Prisma.Decimal(200) },
+      });
+
+      await service.completeOnboarding('ob-1');
+
+      const [[{ data }]] = client.lease.create.mock.calls as [
+        [{ data: { monthlyRent: Prisma.Decimal; rentCharges: typeof charges; rentFloorAreaSqm: Prisma.Decimal; rentRatePerSqm: Prisma.Decimal; rentPricingBasis: string } }],
+      ];
+      expect(data.monthlyRent.toNumber()).toBe(6500);
+      expect(data.rentPricingBasis).toBe(PricingBasis.PER_SQM);
+      expect(data.rentFloorAreaSqm.toNumber()).toBe(25);
+      expect(data.rentRatePerSqm.toNumber()).toBe(200);
+      expect(data.rentCharges.map((line) => line.amount)).toEqual([5000, 1500]);
+      expect(billData().map((bill) => Number(bill.amount))).toEqual([6500, 13000]);
+    });
+
+    it('conflicts and writes nothing when the per-sqm rate changed after lease terms', async () => {
+      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      mockCompletionLookups();
+      client.unit.findFirst.mockResolvedValue({
+        id: UNIT_ID,
+        pricingBasis: PricingBasis.PER_SQM,
+        floorAreaSqm: new Prisma.Decimal('45.5'),
+        ratePerSqmOverride: new Prisma.Decimal(650),
+        property: { defaultRatePerSqm: new Prisma.Decimal(200) },
+      });
+
+      await expect(service.completeOnboarding('ob-1')).rejects.toThrow(
+        'Per-sqm rent changed after lease terms. Redo lease terms and the move-in payment.',
+      );
+      expect(client.lease.create).not.toHaveBeenCalled();
     });
 
     it('posts no deposit bill when the landlord holds none', async () => {
