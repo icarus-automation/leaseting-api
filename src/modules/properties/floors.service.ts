@@ -1,5 +1,5 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Floor, Prisma } from '@prisma/client';
+import { Floor, PricingBasis, Prisma } from '@prisma/client';
 
 import { constrainSourceImage } from '../../core/media/constrain-source-image';
 import { publicMediaUrl } from '../../core/media/media-registry';
@@ -10,6 +10,7 @@ import { activeLeaseFilter, overdueBillFilter } from '../leases/lease-filters.ut
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { CreateFloorDTO } from './dto/create-floor.dto';
 import { UpdateFloorDTO } from './dto/update-floor.dto';
+import { viewUnitRent } from './rent-pricing';
 import { deriveUnitState, summarizeUnits, UnitOccupancyStatus, UnitSummary } from './unit-status.util';
 
 export interface FloorResponse {
@@ -32,6 +33,11 @@ export interface FloorUnitItem {
   status: UnitOccupancyStatus;
   hasOverdueBills: boolean;
   activeLease: { id: string; tenantName: string } | null;
+  pricingBasis: PricingBasis;
+  floorAreaSqm: number | null;
+  ratePerSqmOverride: number | null;
+  effectiveRatePerSqm: number | null;
+  computedMonthlyRent: number | null;
 }
 
 export interface FloorDetail extends FloorResponse {
@@ -83,6 +89,7 @@ export class FloorsService {
     const floor = await this.tenantPrisma.client.floor.findFirst({
       where: { id },
       include: {
+        property: { select: { defaultRatePerSqm: true } },
         units: {
           where: { isArchived: false },
           orderBy: { unitNo: 'asc' },
@@ -102,6 +109,7 @@ export class FloorsService {
     });
     if (!floor) throw new NotFoundException('Floor not found');
 
+    const defaultRatePerSqm = floor.property?.defaultRatePerSqm ?? null;
     const units = floor.units.map((unit): FloorUnitItem => {
       const state = deriveUnitState(unit.leases);
       const activeLease = unit.leases[0];
@@ -111,6 +119,12 @@ export class FloorsService {
         monthlyRent: unit.monthlyRent,
         mapCoordinates: unit.mapCoordinates,
         notes: unit.notes,
+        ...viewUnitRent({
+          pricingBasis: unit.pricingBasis ?? PricingBasis.FIXED,
+          floorAreaSqm: unit.floorAreaSqm ?? null,
+          ratePerSqmOverride: unit.ratePerSqmOverride ?? null,
+          defaultRatePerSqm,
+        }),
         ...state,
         activeLease: activeLease
           ? { id: activeLease.id, tenantName: `${activeLease.tenant.firstName} ${activeLease.tenant.lastName}` }

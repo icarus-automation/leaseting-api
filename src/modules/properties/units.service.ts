@@ -1,5 +1,5 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { BillStatus, BillType, Prisma, Unit } from '@prisma/client';
+import { BillStatus, BillType, PricingBasis, Prisma, Unit } from '@prisma/client';
 
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
@@ -10,6 +10,7 @@ import { toRentCharges, type LeaseRentCharge } from '../leases/lease-rent-charge
 import { FilterUnitsDTO } from './dto/filter-units.dto';
 import { UpdateUnitDTO } from './dto/update-unit.dto';
 import { UnitOccupancyStatus } from './unit-status.util';
+import { acceptUnitPricing, toLeaseRentWire, viewUnitRent, type UnitPricingInput } from './rent-pricing';
 
 export interface UnitResponse {
   id: string;
@@ -21,6 +22,11 @@ export interface UnitResponse {
   propertyId: string;
   createdAt: Date;
   updatedAt: Date;
+  pricingBasis: PricingBasis;
+  floorAreaSqm: number | null;
+  ratePerSqmOverride: number | null;
+  effectiveRatePerSqm: number | null;
+  computedMonthlyRent: number | null;
 }
 
 export interface UnitOutstandingBill {
@@ -38,6 +44,9 @@ export interface UnitActiveLease {
   endDate: Date;
   monthlyRent: Prisma.Decimal;
   rentCharges: LeaseRentCharge[] | null;
+  rentPricingBasis: PricingBasis;
+  rentFloorAreaSqm: number | null;
+  rentRatePerSqm: number | null;
   dueDay: number;
   tenant: {
     id: string;
@@ -62,6 +71,33 @@ export interface UnitPickerItem {
   status: UnitOccupancyStatus;
   floor: { id: string; level: number };
   property: { id: string; name: string };
+  pricingBasis: PricingBasis;
+  floorAreaSqm: number | null;
+  ratePerSqmOverride: number | null;
+  effectiveRatePerSqm: number | null;
+  computedMonthlyRent: number | null;
+}
+
+function decimalPatch(patch: number | null | undefined, existing: Prisma.Decimal | null): Prisma.Decimal | null {
+  if (patch === undefined) return existing;
+  if (patch === null) return null;
+  return new Prisma.Decimal(patch);
+}
+
+function pricingOf(
+  unit: {
+    pricingBasis?: PricingBasis;
+    floorAreaSqm?: Prisma.Decimal | null;
+    ratePerSqmOverride?: Prisma.Decimal | null;
+  },
+  defaultRatePerSqm: Prisma.Decimal | null,
+): UnitPricingInput {
+  return {
+    pricingBasis: unit.pricingBasis ?? PricingBasis.FIXED,
+    floorAreaSqm: unit.floorAreaSqm ?? null,
+    ratePerSqmOverride: unit.ratePerSqmOverride ?? null,
+    defaultRatePerSqm,
+  };
 }
 
 @Injectable()
@@ -71,9 +107,16 @@ export class UnitsService {
   async createUnit(floorId: string, body: CreateUnitDTO): Promise<UnitResponse> {
     const floor = await this.tenantPrisma.client.floor.findFirst({
       where: { id: floorId },
-      select: { id: true, propertyId: true },
+      select: { id: true, propertyId: true, property: { select: { defaultRatePerSqm: true } } },
     });
     if (!floor) throw new NotFoundException('Floor not found');
+
+    const columns = acceptUnitPricing({
+      pricingBasis: body.pricingBasis ?? PricingBasis.FIXED,
+      floorAreaSqm: body.floorAreaSqm === undefined ? null : new Prisma.Decimal(body.floorAreaSqm),
+      ratePerSqmOverride: body.ratePerSqmOverride === undefined ? null : new Prisma.Decimal(body.ratePerSqmOverride),
+      defaultRatePerSqm: floor.property.defaultRatePerSqm,
+    });
 
     try {
       const unit = await this.tenantPrisma.client.unit.create({
@@ -83,11 +126,14 @@ export class UnitsService {
           floorId,
           unitNo: body.unitNo,
           monthlyRent: body.monthlyRent,
+          pricingBasis: columns.pricingBasis,
+          floorAreaSqm: columns.floorAreaSqm,
+          ratePerSqmOverride: columns.ratePerSqmOverride,
           mapCoordinates: body.mapCoordinates ? { points: body.mapCoordinates.points } : undefined,
           notes: body.notes,
         },
       });
-      return this.toUnitResponse(unit);
+      return this.toUnitResponse(unit, floor.property.defaultRatePerSqm);
     } catch (error) {
       throw mapPrismaWriteError(error, 'Unit number already in use for this property');
     }
@@ -100,7 +146,7 @@ export class UnitsService {
       orderBy: [{ property: { name: 'asc' } }, { unitNo: 'asc' }],
       include: {
         floor: { select: { id: true, level: true } },
-        property: { select: { id: true, name: true } },
+        property: { select: { id: true, name: true, defaultRatePerSqm: true } },
         leases: { where: activeLeaseFilter(today), take: 1, select: { id: true } },
       },
     });
@@ -111,7 +157,8 @@ export class UnitsService {
       monthlyRent: unit.monthlyRent,
       status: unit.leases.length > 0 ? 'OCCUPIED' : 'VACANT',
       floor: unit.floor,
-      property: unit.property,
+      property: { id: unit.property.id, name: unit.property.name },
+      ...viewUnitRent(pricingOf(unit, unit.property.defaultRatePerSqm)),
     }));
     return query.occupancy ? items.filter((item) => item.status === query.occupancy) : items;
   }
@@ -121,6 +168,7 @@ export class UnitsService {
     const unit = await this.tenantPrisma.client.unit.findFirst({
       where: { id, isArchived: false },
       include: {
+        property: { select: { defaultRatePerSqm: true } },
         leases: {
           where: activeLeaseFilter(today),
           take: 1,
@@ -141,7 +189,7 @@ export class UnitsService {
     const outstandingBills = lease?.bills ?? [];
 
     return {
-      ...this.toUnitResponse(unit),
+      ...this.toUnitResponse(unit, unit.property?.defaultRatePerSqm ?? null),
       status: lease ? 'OCCUPIED' : 'VACANT',
       hasOverdueBills: outstandingBills.some((bill) => bill.dueDate < today),
       activeLease: lease
@@ -154,14 +202,29 @@ export class UnitsService {
             dueDay: lease.dueDay,
             tenant: lease.tenant,
             outstandingBills,
+            ...toLeaseRentWire({
+              rentPricingBasis: lease.rentPricingBasis ?? PricingBasis.FIXED,
+              rentFloorAreaSqm: lease.rentFloorAreaSqm ?? null,
+              rentRatePerSqm: lease.rentRatePerSqm ?? null,
+            }),
           }
         : null,
     };
   }
 
   async updateUnit(id: string, body: UpdateUnitDTO): Promise<UnitResponse> {
-    const existing = await this.tenantPrisma.client.unit.findFirst({ where: { id, isArchived: false } });
+    const existing = await this.tenantPrisma.client.unit.findFirst({
+      where: { id, isArchived: false },
+      include: { property: { select: { defaultRatePerSqm: true } } },
+    });
     if (!existing) throw new NotFoundException('Unit not found');
+
+    const columns = acceptUnitPricing({
+      pricingBasis: body.pricingBasis ?? existing.pricingBasis,
+      floorAreaSqm: decimalPatch(body.floorAreaSqm, existing.floorAreaSqm),
+      ratePerSqmOverride: decimalPatch(body.ratePerSqmOverride, existing.ratePerSqmOverride),
+      defaultRatePerSqm: existing.property.defaultRatePerSqm,
+    });
 
     try {
       const unit = await this.tenantPrisma.client.unit.update({
@@ -169,6 +232,9 @@ export class UnitsService {
         data: {
           unitNo: body.unitNo,
           monthlyRent: body.monthlyRent,
+          pricingBasis: columns.pricingBasis,
+          floorAreaSqm: columns.floorAreaSqm,
+          ratePerSqmOverride: columns.ratePerSqmOverride,
           mapCoordinates:
             body.mapCoordinates === null
               ? Prisma.DbNull
@@ -178,7 +244,7 @@ export class UnitsService {
           notes: body.notes,
         },
       });
-      return this.toUnitResponse(unit);
+      return this.toUnitResponse(unit, existing.property.defaultRatePerSqm);
     } catch (error) {
       throw mapPrismaWriteError(error, 'Unit number already in use for this property');
     }
@@ -186,7 +252,10 @@ export class UnitsService {
 
   async archiveUnit(id: string): Promise<UnitResponse> {
     const today = dateOnlyToday();
-    const existing = await this.tenantPrisma.client.unit.findFirst({ where: { id, isArchived: false } });
+    const existing = await this.tenantPrisma.client.unit.findFirst({
+      where: { id, isArchived: false },
+      include: { property: { select: { defaultRatePerSqm: true } } },
+    });
     if (!existing) throw new NotFoundException('Unit not found');
 
     const activeLease = await this.tenantPrisma.client.lease.findFirst({
@@ -199,10 +268,10 @@ export class UnitsService {
       where: { id },
       data: { isArchived: true },
     });
-    return this.toUnitResponse(unit);
+    return this.toUnitResponse(unit, existing.property?.defaultRatePerSqm ?? null);
   }
 
-  private toUnitResponse(unit: Unit): UnitResponse {
+  private toUnitResponse(unit: Unit, defaultRatePerSqm: Prisma.Decimal | null): UnitResponse {
     return {
       id: unit.id,
       unitNo: unit.unitNo,
@@ -213,6 +282,7 @@ export class UnitsService {
       propertyId: unit.propertyId,
       createdAt: unit.createdAt,
       updatedAt: unit.updatedAt,
+      ...viewUnitRent(pricingOf(unit, defaultRatePerSqm)),
     };
   }
 
