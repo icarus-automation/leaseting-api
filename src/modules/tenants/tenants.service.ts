@@ -1,5 +1,5 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { BillStatus, BillType, Prisma, Tenant } from '@prisma/client';
+import { BillStatus, BillType, PricingBasis, Prisma, Tenant } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -11,6 +11,7 @@ import { CreateTenantDTO } from './dto/create-tenant.dto';
 import { FilterTenantsDTO, TenantScope } from './dto/filter-tenants.dto';
 import { UpdateTenantDTO } from './dto/update-tenant.dto';
 import { TenantDocumentResponse, toTenantDocumentResponse } from './tenant-documents.service';
+import { toLeaseRentWire } from '../properties/rent-pricing';
 
 export interface TenantResponse {
   id: string;
@@ -44,6 +45,9 @@ export interface TenantLeaseItem {
   startDate: Date;
   endDate: Date;
   monthlyRent: Prisma.Decimal;
+  rentPricingBasis: PricingBasis;
+  rentFloorAreaSqm: number | null;
+  rentRatePerSqm: number | null;
   dueDay: number;
   terminatedAt: Date | null;
   unit: {
@@ -172,6 +176,9 @@ export class TenantsService {
             startDate: true,
             endDate: true,
             monthlyRent: true,
+            rentPricingBasis: true,
+            rentFloorAreaSqm: true,
+            rentRatePerSqm: true,
             dueDay: true,
             terminatedAt: true,
             unit: {
@@ -206,7 +213,10 @@ export class TenantsService {
 
     return {
       ...this.toTenantResponse(rest),
-      leases,
+      leases: leases.map((lease) => ({
+        ...lease,
+        ...toLeaseRentWire(lease),
+      })),
       documents: documents.map((document) => toTenantDocumentResponse(document, this.storage)),
       outstandingBalance: unpaidBills.reduce(
         (sum, bill) => sum.plus(bill.amount),

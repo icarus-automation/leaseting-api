@@ -1,5 +1,6 @@
+import { PricingBasis } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsNumber, IsOptional, IsString, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
+import { IsEnum, IsNumber, IsOptional, IsString, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
 
 import { MapCoordinatesDTO } from './map-coordinates.dto';
 
@@ -14,6 +15,22 @@ export class CreateUnitDTO {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   monthlyRent?: number;
+
+  @IsOptional()
+  @IsEnum(PricingBasis)
+  pricingBasis?: PricingBasis;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  floorAreaSqm?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  ratePerSqmOverride?: number;
 
   @IsOptional()
   @ValidateNested()

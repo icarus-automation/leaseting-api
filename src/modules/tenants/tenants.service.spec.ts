@@ -1,4 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
+import { PricingBasis, Prisma } from '@prisma/client';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
@@ -92,5 +93,34 @@ describe('TenantsService', () => {
     client.tenant.findFirst.mockResolvedValue(null);
 
     await expect(service.getTenant('missing')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('returns per-sqm lease columns as numbers beside the signed monthly rent', async () => {
+    client.tenant.findFirst.mockResolvedValue({
+      ...baseTenant,
+      documents: [],
+      leases: [
+        {
+          id: 'lease-1',
+          startDate: new Date('2026-01-01'),
+          endDate: new Date('2027-01-01'),
+          monthlyRent: new Prisma.Decimal(29575),
+          rentPricingBasis: PricingBasis.PER_SQM,
+          rentFloorAreaSqm: new Prisma.Decimal('45.5'),
+          rentRatePerSqm: new Prisma.Decimal(650),
+          dueDay: 5,
+          terminatedAt: null,
+          unit: { id: 'unit-1', unitNo: '108', property: { id: 'property-1', name: 'Brickstone' } },
+          bills: [],
+        },
+      ],
+    });
+
+    const tenant = await service.getTenant('tenant-1');
+
+    expect(tenant.leases[0].monthlyRent.toNumber()).toBe(29575);
+    expect(tenant.leases[0].rentPricingBasis).toBe(PricingBasis.PER_SQM);
+    expect(tenant.leases[0].rentFloorAreaSqm).toBe(45.5);
+    expect(tenant.leases[0].rentRatePerSqm).toBe(650);
   });
 });

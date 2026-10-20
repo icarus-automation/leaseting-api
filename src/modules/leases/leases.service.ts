@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { BillStatus, BillType, Prisma } from '@prisma/client';
+import { BillStatus, BillType, PricingBasis, Prisma } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -15,6 +15,7 @@ import { addDaysUtc } from '../bills/billing-period.util';
 import { CreateLeaseDTO } from './dto/create-lease.dto';
 import { FilterLeasesDTO } from './dto/filter-leases.dto';
 import { UpdateLeaseDTO } from './dto/update-lease.dto';
+import { assertLeaseRentEditable, snapshotLeaseRent, toLeaseRentWire } from '../properties/rent-pricing';
 
 export interface LeaseResponse {
   id: string;
@@ -22,6 +23,9 @@ export interface LeaseResponse {
   endDate: Date;
   monthlyRent: Prisma.Decimal;
   rentCharges: LeaseRentCharge[] | null;
+  rentPricingBasis: PricingBasis;
+  rentFloorAreaSqm: number | null;
+  rentRatePerSqm: number | null;
   dueDay: number;
   terminatedAt: Date | null;
   notes: string | null;
@@ -54,11 +58,30 @@ const leaseRelationsSelect = {
   unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
 } as const;
 
-function withValidatedRentCharges<T extends { rentCharges: Prisma.JsonValue | null }>(
+function withValidatedRentCharges<
+  T extends {
+    rentCharges?: Prisma.JsonValue | null;
+    rentPricingBasis?: PricingBasis;
+    rentFloorAreaSqm?: Prisma.Decimal | null;
+    rentRatePerSqm?: Prisma.Decimal | null;
+  },
+>(
   lease: T,
-): Omit<T, 'rentCharges'> & { rentCharges: LeaseRentCharge[] | null } {
-  const { rentCharges, ...rest } = lease;
-  return { ...rest, rentCharges: toRentCharges(rentCharges) };
+): Omit<T, 'rentCharges' | 'rentPricingBasis' | 'rentFloorAreaSqm' | 'rentRatePerSqm'> & {
+  rentCharges: LeaseRentCharge[] | null;
+} & ReturnType<typeof toLeaseRentWire> {
+  const {
+    rentCharges = null,
+    rentPricingBasis = PricingBasis.FIXED,
+    rentFloorAreaSqm = null,
+    rentRatePerSqm = null,
+    ...rest
+  } = lease;
+  return {
+    ...rest,
+    rentCharges: toRentCharges(rentCharges),
+    ...toLeaseRentWire({ rentPricingBasis, rentFloorAreaSqm, rentRatePerSqm }),
+  };
 }
 
 function buildEndDateWhere(query: FilterLeasesDTO, today: Date): Prisma.LeaseWhereInput {
@@ -116,13 +139,32 @@ export class LeasesService {
 
     return runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
       const [unit, tenant] = await Promise.all([
-        tx.unit.findFirst({ where: { id: body.unitId, isArchived: false }, select: { id: true } }),
+        tx.unit.findFirst({
+          where: { id: body.unitId, isArchived: false },
+          select: {
+            id: true,
+            pricingBasis: true,
+            floorAreaSqm: true,
+            ratePerSqmOverride: true,
+            property: { select: { defaultRatePerSqm: true } },
+          },
+        }),
         tx.tenant.findFirst({ where: { id: body.tenantId, isArchived: false }, select: { id: true } }),
       ]);
       if (!unit) throw new NotFoundException('Unit not found');
       if (!tenant) throw new NotFoundException('Tenant not found');
 
       await this.assertNoOverlappingLease(tx, body.unitId, startDate, endDate);
+
+      const snapshot = snapshotLeaseRent(
+        {
+          pricingBasis: unit.pricingBasis ?? PricingBasis.FIXED,
+          floorAreaSqm: unit.floorAreaSqm ?? null,
+          ratePerSqmOverride: unit.ratePerSqmOverride ?? null,
+          defaultRatePerSqm: unit.property?.defaultRatePerSqm ?? null,
+        },
+        new Prisma.Decimal(body.monthlyRent),
+      );
 
       const lease = await tx.lease.create({
         data: {
@@ -131,9 +173,12 @@ export class LeasesService {
           tenantId: body.tenantId,
           startDate,
           endDate,
-          monthlyRent: body.monthlyRent,
           dueDay: body.dueDay,
           notes: body.notes,
+          monthlyRent: snapshot.monthlyRent,
+          rentPricingBasis: snapshot.rentPricingBasis,
+          rentFloorAreaSqm: snapshot.rentFloorAreaSqm,
+          rentRatePerSqm: snapshot.rentRatePerSqm,
         },
         include: leaseRelationsSelect,
       });
@@ -178,6 +223,8 @@ export class LeasesService {
     if (!existing) throw new NotFoundException('Lease not found');
     if (existing.terminatedAt) throw new ConflictException('Cannot update a terminated lease');
 
+    assertLeaseRentEditable(existing, body);
+
     const startDate = body.startDate ? new Date(body.startDate) : existing.startDate;
     const endDate = body.endDate ? new Date(body.endDate) : existing.endDate;
     if (body.startDate || body.endDate) {
@@ -190,7 +237,7 @@ export class LeasesService {
       data: {
         startDate: body.startDate ? startDate : undefined,
         endDate: body.endDate ? endDate : undefined,
-        monthlyRent: body.monthlyRent,
+        monthlyRent: existing.rentPricingBasis === PricingBasis.PER_SQM ? undefined : body.monthlyRent,
         dueDay: body.dueDay,
         notes: body.notes,
       },

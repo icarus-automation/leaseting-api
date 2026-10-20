@@ -124,6 +124,43 @@ describe('PropertiesService', () => {
     });
   });
 
+  describe('defaultRatePerSqm', () => {
+    it('stores a new default and returns it as a JSON number', async () => {
+      client.property.create.mockImplementation(async ({ data }: { data: { defaultRatePerSqm: number } }) => ({
+        ...baseProperty,
+        defaultRatePerSqm: new Prisma.Decimal(data.defaultRatePerSqm),
+      }));
+
+      const result = await service.createProperty(
+        {
+          name: 'Brickstone Boarding House',
+          propertyTypeId: 'type-1',
+          addressLine: 'A',
+          city: 'B',
+          defaultRatePerSqm: 200,
+        },
+        undefined,
+      );
+
+      expect(result.defaultRatePerSqm).toBe(200);
+      expect(client.property.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ defaultRatePerSqm: 200 }) }),
+      );
+    });
+
+    it('clears the default when the patch sends null', async () => {
+      client.property.findFirst.mockResolvedValue({ ...baseProperty, defaultRatePerSqm: new Prisma.Decimal(200) });
+      client.property.update.mockResolvedValue({ ...baseProperty, defaultRatePerSqm: null });
+
+      const result = await service.updateProperty('prop-1', { defaultRatePerSqm: null }, undefined);
+
+      expect(result.defaultRatePerSqm).toBeNull();
+      expect(client.property.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ defaultRatePerSqm: null }) }),
+      );
+    });
+  });
+
   describe('getProperty', () => {
     it('emits a photo thumb and floor map/thumb URLs that go null together', async () => {
       client.property.findFirst.mockResolvedValue({

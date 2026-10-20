@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { BillType } from '@prisma/client';
+import { BillType, PricingBasis, Prisma } from '@prisma/client';
 
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -57,6 +57,113 @@ describe('LeasesService', () => {
       await expect(service.createLease(createBody)).rejects.toBeInstanceOf(ConflictException);
       expect(client.lease.create).not.toHaveBeenCalled();
     });
+
+    const dec = (value: number | string) => new Prisma.Decimal(value);
+
+    function readyUnit(unit: Record<string, unknown>): void {
+      client.unit.findFirst.mockResolvedValue({
+        id: 'unit-1',
+        pricingBasis: PricingBasis.FIXED,
+        floorAreaSqm: null,
+        ratePerSqmOverride: null,
+        property: { defaultRatePerSqm: null },
+        ...unit,
+      });
+      client.tenant.findFirst.mockResolvedValue({ id: 'tenant-1' });
+      client.lease.findFirst.mockResolvedValue(null);
+      client.lease.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+        id: 'lease-1',
+        rentCharges: null,
+        terminatedAt: null,
+        notes: null,
+        unitId: 'unit-1',
+        tenantId: 'tenant-1',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        tenant: { id: 'tenant-1', firstName: 'Mina', lastName: 'Santos' },
+        unit: { id: 'unit-1', unitNo: '108', property: { id: 'property-1', name: 'Brickstone' } },
+        ...data,
+      }));
+    }
+
+    it('stores the client amount and a null breakdown for a fixed unit', async () => {
+      readyUnit({ floorAreaSqm: dec('22.5'), property: { defaultRatePerSqm: dec(200) } });
+
+      const lease = await service.createLease({ ...createBody, monthlyRent: 3900.25 });
+
+      const data = client.lease.create.mock.calls[0][0].data;
+      expect(data.monthlyRent.equals(dec('3900.25'))).toBe(true);
+      expect(data.rentPricingBasis).toBe(PricingBasis.FIXED);
+      expect(data.rentFloorAreaSqm).toBeNull();
+      expect(data.rentRatePerSqm).toBeNull();
+      expect(lease.monthlyRent.equals(dec('3900.25'))).toBe(true);
+      expect(lease.rentPricingBasis).toBe(PricingBasis.FIXED);
+      expect(lease.rentFloorAreaSqm).toBeNull();
+      expect(lease.rentRatePerSqm).toBeNull();
+    });
+
+    it('stores 45.5 sqm at the property default of 650 as 29575 and ignores the body amount', async () => {
+      readyUnit({
+        pricingBasis: PricingBasis.PER_SQM,
+        floorAreaSqm: dec('45.5'),
+        property: { defaultRatePerSqm: dec(650) },
+      });
+
+      const lease = await service.createLease({ ...createBody, monthlyRent: 1 });
+
+      const data = client.lease.create.mock.calls[0][0].data;
+      expect(data.monthlyRent.equals(dec(29575))).toBe(true);
+      expect(data.rentFloorAreaSqm.equals(dec('45.5'))).toBe(true);
+      expect(data.rentRatePerSqm.equals(dec(650))).toBe(true);
+      expect(lease.monthlyRent.equals(dec(29575))).toBe(true);
+      expect(lease.rentFloorAreaSqm).toBe(45.5);
+      expect(lease.rentRatePerSqm).toBe(650);
+    });
+
+    it('stores the unit override instead of the property default', async () => {
+      readyUnit({
+        pricingBasis: PricingBasis.PER_SQM,
+        floorAreaSqm: dec(30),
+        ratePerSqmOverride: dec(150),
+        property: { defaultRatePerSqm: dec(200) },
+      });
+
+      await service.createLease({ ...createBody, monthlyRent: 1 });
+
+      const data = client.lease.create.mock.calls[0][0].data;
+      expect(data.monthlyRent.equals(dec(4500))).toBe(true);
+      expect(data.rentRatePerSqm.equals(dec(150))).toBe(true);
+    });
+
+    it('rounds 10.25 sqm at 10 half-up to 103', async () => {
+      readyUnit({
+        pricingBasis: PricingBasis.PER_SQM,
+        floorAreaSqm: dec('10.25'),
+        ratePerSqmOverride: dec(10),
+        property: { defaultRatePerSqm: dec(999) },
+      });
+
+      await service.createLease({ ...createBody, monthlyRent: 1 });
+
+      expect(client.lease.create.mock.calls[0][0].data.monthlyRent.equals(dec(103))).toBe(true);
+    });
+
+    it.each([
+      [{ floorAreaSqm: null, ratePerSqmOverride: dec(650) }, 'A per-sqm unit needs a floor area.'],
+      [
+        { floorAreaSqm: dec(25), ratePerSqmOverride: null },
+        'A per-sqm unit needs a rate per sqm. Set the unit override or the property default.',
+      ],
+      [
+        { floorAreaSqm: null, ratePerSqmOverride: null },
+        'A per-sqm unit needs a floor area. A per-sqm unit needs a rate per sqm. Set the unit override or the property default.',
+      ],
+    ])('rejects a per-sqm lease when pricing is incomplete', async (unit, message) => {
+      readyUnit({ pricingBasis: PricingBasis.PER_SQM, property: { defaultRatePerSqm: null }, ...unit });
+
+      await expect(service.createLease(createBody)).rejects.toThrow(message);
+      expect(client.lease.create).not.toHaveBeenCalled();
+    });
   });
 
   describe('getLease', () => {
@@ -88,6 +195,9 @@ describe('LeasesService', () => {
 
       const lease = await service.getLease('lease-1');
 
+      expect(lease.rentPricingBasis).toBe(PricingBasis.FIXED);
+      expect(lease.rentFloorAreaSqm).toBeNull();
+      expect(lease.rentRatePerSqm).toBeNull();
       expect(lease.rentCharges).toEqual([
         { name: 'Monthly Rent', billType: BillType.RENT, amount: 6500 },
         { name: 'Parking', billType: BillType.OTHER, description: 'Slot B2', amount: 1500 },
@@ -101,6 +211,83 @@ describe('LeasesService', () => {
       });
 
       await expect(service.getLease('lease-1')).resolves.toMatchObject({ rentCharges: null });
+    });
+  });
+
+  describe('updateLease', () => {
+    const signed = {
+      id: 'lease-1',
+      startDate: new Date('2026-01-01'),
+      endDate: new Date('2031-01-01'),
+      terminatedAt: null,
+      unitId: 'unit-1',
+      monthlyRent: new Prisma.Decimal(29575),
+      rentPricingBasis: PricingBasis.PER_SQM,
+      rentFloorAreaSqm: new Prisma.Decimal('45.5'),
+      rentRatePerSqm: new Prisma.Decimal(650),
+      rentCharges: null,
+      dueDay: 5,
+      notes: null,
+      tenantId: 'tenant-1',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    it('rejects a monthly rent change on a per-sqm lease', async () => {
+      client.lease.findFirst.mockResolvedValue(signed);
+
+      await expect(service.updateLease('lease-1', { monthlyRent: 100 })).rejects.toThrow(
+        'Per-sqm rent is fixed at signing. Create a new lease to change it.',
+      );
+      expect(client.lease.update).not.toHaveBeenCalled();
+    });
+
+    it('still patches notes and the due day on a per-sqm lease', async () => {
+      client.lease.findFirst.mockResolvedValue(signed);
+      client.lease.update.mockImplementation(async ({ data }: { data: { notes?: string; dueDay?: number } }) => ({
+        ...signed,
+        notes: data.notes,
+        dueDay: data.dueDay,
+        tenant: { id: 'tenant-1', firstName: 'Mina', lastName: 'Santos' },
+        unit: { id: 'unit-1', unitNo: '108', property: { id: 'property-1', name: 'Brickstone' } },
+      }));
+
+      const lease = await service.updateLease('lease-1', { notes: 'keep rent', dueDay: 7 });
+
+      const data = client.lease.update.mock.calls[0][0].data;
+      expect(data.notes).toBe('keep rent');
+      expect(data.dueDay).toBe(7);
+      expect(data.monthlyRent).toBeUndefined();
+      expect(data.rentPricingBasis).toBeUndefined();
+      expect(data.rentFloorAreaSqm).toBeUndefined();
+      expect(data.rentRatePerSqm).toBeUndefined();
+      expect(lease.monthlyRent.equals(new Prisma.Decimal(29575))).toBe(true);
+      expect(lease.rentRatePerSqm).toBe(650);
+    });
+
+    it('still accepts a monthly rent change on a fixed lease', async () => {
+      client.lease.findFirst.mockResolvedValue({
+        ...signed,
+        rentPricingBasis: PricingBasis.FIXED,
+        monthlyRent: new Prisma.Decimal(4800),
+        rentFloorAreaSqm: null,
+        rentRatePerSqm: null,
+      });
+      client.lease.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...signed,
+        rentPricingBasis: PricingBasis.FIXED,
+        rentFloorAreaSqm: null,
+        rentRatePerSqm: null,
+        ...data,
+        tenant: { id: 'tenant-1', firstName: 'Mina', lastName: 'Santos' },
+        unit: { id: 'unit-1', unitNo: '101', property: { id: 'property-1', name: 'Brickstone' } },
+      }));
+
+      const lease = await service.updateLease('lease-1', { monthlyRent: 5000 });
+
+      expect(client.lease.update.mock.calls[0][0].data.monthlyRent).toBe(5000);
+      expect(lease.monthlyRent).toBe(5000);
+      expect(lease.rentFloorAreaSqm).toBeNull();
     });
   });
 

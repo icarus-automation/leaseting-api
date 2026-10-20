@@ -1,4 +1,5 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { PricingBasis, Prisma } from '@prisma/client';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { UnitsService } from './units.service';
@@ -7,7 +8,8 @@ describe('UnitsService', () => {
   const client = {
     floor: { findFirst: jest.fn() },
     unit: { create: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
-    lease: { findFirst: jest.fn() },
+    lease: { findFirst: jest.fn(), update: jest.fn() },
+    bill: { update: jest.fn() },
   };
 
   const service = new UnitsService({ client, organizationId: 'org-1' } as unknown as TenantPrismaService);
@@ -66,6 +68,146 @@ describe('UnitsService', () => {
       client.floor.findFirst.mockResolvedValue(null);
 
       await expect(service.createUnit('missing', { unitNo: '101' })).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('keeps a fixed asking rent and writes a null per-sqm breakdown', async () => {
+      client.floor.findFirst.mockResolvedValue({
+        id: 'floor-1',
+        propertyId: 'prop-1',
+        property: { defaultRatePerSqm: new Prisma.Decimal(200) },
+      });
+      client.unit.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...baseUnit,
+        ...data,
+      }));
+
+      const unit = await service.createUnit('floor-1', { unitNo: '101', monthlyRent: 4800 });
+
+      expect(unit.monthlyRent).toBe(4800);
+      expect(unit.pricingBasis).toBe(PricingBasis.FIXED);
+      expect(unit.floorAreaSqm).toBeNull();
+      expect(unit.ratePerSqmOverride).toBeNull();
+      expect(unit.computedMonthlyRent).toBeNull();
+      expect(unit.effectiveRatePerSqm).toBe(200);
+      const data = client.unit.create.mock.calls[0][0].data;
+      expect(data.monthlyRent).toBe(4800);
+      expect(data.pricingBasis).toBe(PricingBasis.FIXED);
+      expect(data.floorAreaSqm).toBeNull();
+      expect(data.ratePerSqmOverride).toBeNull();
+    });
+
+    it('prices a per-sqm unit from the property default', async () => {
+      client.floor.findFirst.mockResolvedValue({
+        id: 'floor-1',
+        propertyId: 'prop-1',
+        property: { defaultRatePerSqm: new Prisma.Decimal(650) },
+      });
+      client.unit.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...baseUnit,
+        ...data,
+      }));
+
+      const unit = await service.createUnit('floor-1', {
+        unitNo: '108',
+        monthlyRent: 5000,
+        pricingBasis: PricingBasis.PER_SQM,
+        floorAreaSqm: 45.5,
+      });
+
+      expect(unit.monthlyRent).toBe(5000);
+      expect(unit.computedMonthlyRent).toBe(29575);
+      expect(unit.effectiveRatePerSqm).toBe(650);
+      expect(unit.floorAreaSqm).toBe(45.5);
+      expect(unit.ratePerSqmOverride).toBeNull();
+      const data = client.unit.create.mock.calls[0][0].data;
+      expect(data.floorAreaSqm.toNumber()).toBe(45.5);
+      expect(data.ratePerSqmOverride).toBeNull();
+      expect(data.pricingBasis).toBe(PricingBasis.PER_SQM);
+    });
+
+    it('stores an override that beats the property default', async () => {
+      client.floor.findFirst.mockResolvedValue({
+        id: 'floor-1',
+        propertyId: 'prop-1',
+        property: { defaultRatePerSqm: new Prisma.Decimal(200) },
+      });
+      client.unit.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...baseUnit,
+        ...data,
+      }));
+
+      const unit = await service.createUnit('floor-1', {
+        unitNo: '106',
+        pricingBasis: PricingBasis.PER_SQM,
+        floorAreaSqm: 30,
+        ratePerSqmOverride: 150,
+      });
+
+      expect(unit.computedMonthlyRent).toBe(4500);
+      expect(unit.effectiveRatePerSqm).toBe(150);
+      expect(client.unit.create.mock.calls[0][0].data.ratePerSqmOverride.toNumber()).toBe(150);
+    });
+
+    it.each([
+      [{ pricingBasis: PricingBasis.PER_SQM, ratePerSqmOverride: 650 }, 'A per-sqm unit needs a floor area.'],
+      [
+        { pricingBasis: PricingBasis.PER_SQM, floorAreaSqm: 25 },
+        'A per-sqm unit needs a rate per sqm. Set the unit override or the property default.',
+      ],
+      [
+        { pricingBasis: PricingBasis.PER_SQM },
+        'A per-sqm unit needs a floor area. A per-sqm unit needs a rate per sqm. Set the unit override or the property default.',
+      ],
+    ])('rejects an incomplete per-sqm save (%j)', async (body, message) => {
+      client.floor.findFirst.mockResolvedValue({
+        id: 'floor-1',
+        propertyId: 'prop-1',
+        property: { defaultRatePerSqm: null },
+      });
+
+      await expect(service.createUnit('floor-1', { unitNo: '108', ...body })).rejects.toThrow(message);
+      expect(client.unit.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('updateUnit', () => {
+    it('changes area and rate without writing the lease or its bills', async () => {
+      client.unit.findFirst.mockResolvedValue({
+        ...baseUnit,
+        pricingBasis: PricingBasis.PER_SQM,
+        floorAreaSqm: new Prisma.Decimal('45.5'),
+        ratePerSqmOverride: new Prisma.Decimal(650),
+        property: { defaultRatePerSqm: new Prisma.Decimal(200) },
+      });
+      client.unit.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...baseUnit,
+        pricingBasis: PricingBasis.PER_SQM,
+        ...data,
+      }));
+
+      const unit = await service.updateUnit('unit-1', { floorAreaSqm: 50 });
+
+      expect(unit.computedMonthlyRent).toBe(32500);
+      expect(unit.floorAreaSqm).toBe(50);
+      expect(client.unit.update.mock.calls[0][0].data.floorAreaSqm.toNumber()).toBe(50);
+      expect(client.unit.update.mock.calls[0][0].data.ratePerSqmOverride.toNumber()).toBe(650);
+      expect(client.lease.update).not.toHaveBeenCalled();
+      expect(client.bill.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects a per-sqm basis that has no area', async () => {
+      client.unit.findFirst.mockResolvedValue({
+        ...baseUnit,
+        pricingBasis: PricingBasis.FIXED,
+        floorAreaSqm: null,
+        ratePerSqmOverride: null,
+        property: { defaultRatePerSqm: new Prisma.Decimal(650) },
+      });
+
+      await expect(service.updateUnit('unit-1', { pricingBasis: PricingBasis.PER_SQM })).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(client.unit.update).not.toHaveBeenCalled();
     });
   });
 

@@ -1,4 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
+import { PricingBasis, Prisma } from '@prisma/client';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
@@ -70,6 +71,40 @@ describe('FloorsService', () => {
       expect(floor.units[1]).toMatchObject({ status: 'OCCUPIED', hasOverdueBills: true });
       expect(floor.units[2]).toMatchObject({ status: 'VACANT', activeLease: null });
       expect(floor.summary).toEqual({ total: 3, settled: 1, overdue: 1, vacant: 1 });
+      expect(floor.units[2].computedMonthlyRent).toBeNull();
+      expect(floor.units[2].pricingBasis).toBe(PricingBasis.FIXED);
+    });
+
+    it('copies the property rate onto a per-sqm floor unit', async () => {
+      client.floor.findFirst.mockResolvedValue({
+        ...baseFloor,
+        property: { defaultRatePerSqm: new Prisma.Decimal(650) },
+        units: [
+          {
+            id: 'u108',
+            unitNo: '108',
+            monthlyRent: new Prisma.Decimal(5000),
+            mapCoordinates: null,
+            notes: null,
+            pricingBasis: PricingBasis.PER_SQM,
+            floorAreaSqm: new Prisma.Decimal('45.5'),
+            ratePerSqmOverride: null,
+            leases: [],
+          },
+        ],
+      });
+
+      const floor = await service.getFloor('floor-1');
+
+      expect(floor.units[0]).toMatchObject({
+        monthlyRent: new Prisma.Decimal(5000),
+        pricingBasis: PricingBasis.PER_SQM,
+        floorAreaSqm: 45.5,
+        ratePerSqmOverride: null,
+        effectiveRatePerSqm: 650,
+        computedMonthlyRent: 29575,
+        status: 'VACANT',
+      });
     });
 
     it('emits null plan URLs together when the floor has no plan', async () => {

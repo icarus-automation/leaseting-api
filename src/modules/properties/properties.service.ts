@@ -21,6 +21,7 @@ export interface PropertyResponse {
   addressLine: string;
   city: string;
   imageUrl: string | null;
+  defaultRatePerSqm: number | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -65,6 +66,7 @@ export class PropertiesService {
           addressLine: body.addressLine,
           city: body.city,
           imageKey,
+          defaultRatePerSqm: body.defaultRatePerSqm ?? null,
         },
         include: propertyTypeInclude,
       });
@@ -157,6 +159,7 @@ export class PropertiesService {
           addressLine: body.addressLine,
           city: body.city,
           imageKey: removeExisting ? null : imageKey,
+          defaultRatePerSqm: body.defaultRatePerSqm === undefined ? undefined : body.defaultRatePerSqm,
         },
         include: propertyTypeInclude,
       });
@@ -205,6 +208,7 @@ export class PropertiesService {
       addressLine: property.addressLine,
       city: property.city,
       imageUrl: publicMediaUrl(property.imageKey, 'thumb'),
+      defaultRatePerSqm: property.defaultRatePerSqm == null ? null : property.defaultRatePerSqm.toNumber(),
       createdAt: property.createdAt,
       updatedAt: property.updatedAt,
     };
