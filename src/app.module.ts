@@ -3,6 +3,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { AuthModule } from '@thallesp/nestjs-better-auth';
+import { AccessModule } from './core/auth/access.module';
 import { AudienceModule } from './core/auth/audience.module';
 
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
@@ -53,6 +54,8 @@ import { VehicleTypesModule } from './modules/vehicle-types/vehicle-types.module
     AuthModule.forRoot({ auth }),
     // Must come after AuthModule: see AudienceModule for why the order matters.
     AudienceModule,
+    // Must come after AudienceModule: PermissionGuard runs once audiences are settled.
+    AccessModule,
     UsersModule,
     InternalModule,
     PropertiesModule,

@@ -1,10 +1,11 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Res } from '@nestjs/common';
-import { OrgRoles, Session } from '@thallesp/nestjs-better-auth';
+import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Response } from 'express';
 
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
 import { streamPrivateObject } from '../../common/utils/private-object.util';
+import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { FilterPaymentSubmissionsDTO } from './dto/filter-payment-submissions.dto';
 import { RejectPaymentSubmissionDTO } from './dto/reject-payment-submission.dto';
@@ -14,7 +15,6 @@ import {
 } from './payment-submissions.service';
 
 @Controller('payment-submissions')
-@OrgRoles(['owner', 'admin', 'member'])
 export class PaymentSubmissionsController {
   constructor(
     private readonly submissions: PaymentSubmissionsService,
@@ -22,6 +22,7 @@ export class PaymentSubmissionsController {
   ) {}
 
   @Get()
+  @RequirePermission('payment_submissions:view')
   async getAllSubmissions(
     @Query() query: FilterPaymentSubmissionsDTO,
   ): Promise<PaginatedResponse<PaymentSubmissionResponse>> {
@@ -29,23 +30,26 @@ export class PaymentSubmissionsController {
   }
 
   @Get('pending-count')
+  @RequirePermission('payment_submissions:view')
   async getPendingCount(): Promise<{ pendingCount: number }> {
     return this.submissions.getPendingCount();
   }
 
   @Get(':id')
+  @RequirePermission('payment_submissions:view')
   async getSubmission(@Param('id', ParseUUIDPipe) id: string): Promise<PaymentSubmissionResponse> {
     return this.submissions.getSubmissionDetail(id);
   }
 
   @Get(':id/proof')
+  @RequirePermission('payment_submissions:view')
   async getSubmissionProof(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response): Promise<void> {
     const submission = await this.submissions.getSubmission(id);
     await streamPrivateObject(this.storage, submission.proofKey, res);
   }
 
   @Post(':id/approve')
-  @OrgRoles(['owner', 'admin'])
+  @RequirePermission('payment_submissions:review')
   async approveSubmission(
     @Param('id', ParseUUIDPipe) id: string,
     @Session() session: UserSession,
@@ -54,7 +58,7 @@ export class PaymentSubmissionsController {
   }
 
   @Post(':id/reject')
-  @OrgRoles(['owner', 'admin'])
+  @RequirePermission('payment_submissions:review')
   async rejectSubmission(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: RejectPaymentSubmissionDTO,

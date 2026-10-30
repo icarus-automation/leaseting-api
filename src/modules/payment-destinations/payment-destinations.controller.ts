@@ -11,7 +11,6 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { OrgRoles } from '@thallesp/nestjs-better-auth';
 import type { Response } from 'express';
 
 import {
@@ -19,6 +18,7 @@ import {
   buildProofImageUploadPipe,
 } from '../../common/pipes/proof-image-upload.pipe';
 import { streamPrivateObject } from '../../common/utils/private-object.util';
+import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { CreatePaymentDestinationDTO } from './dto/create-payment-destination.dto';
 import { ReorderPaymentDestinationsDTO } from './dto/reorder-payment-destinations.dto';
@@ -29,7 +29,6 @@ import {
 } from './payment-destinations.service';
 
 @Controller('payment-destinations')
-@OrgRoles(['owner', 'admin', 'member'])
 export class PaymentDestinationsController {
   constructor(
     private readonly destinations: PaymentDestinationsService,
@@ -37,12 +36,13 @@ export class PaymentDestinationsController {
   ) {}
 
   @Get()
+  @RequirePermission('payments:view')
   async getAllDestinations(): Promise<PaymentDestinationResponse[]> {
     return this.destinations.getAllDestinations();
   }
 
   @Post('reorder')
-  @OrgRoles(['owner', 'admin'])
+  @RequirePermission('payment_destinations:manage')
   async reorderDestinations(
     @Body() body: ReorderPaymentDestinationsDTO,
   ): Promise<PaymentDestinationResponse[]> {
@@ -50,7 +50,7 @@ export class PaymentDestinationsController {
   }
 
   @Post()
-  @OrgRoles(['owner', 'admin'])
+  @RequirePermission('payment_destinations:manage')
   @UseInterceptors(FileInterceptor('qrImage'))
   async createDestination(
     @Body() body: CreatePaymentDestinationDTO,
@@ -60,13 +60,14 @@ export class PaymentDestinationsController {
   }
 
   @Get(':id/qr')
+  @RequirePermission('payments:view')
   async getDestinationQr(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response): Promise<void> {
     const destination = await this.destinations.getDestination(id);
     await streamPrivateObject(this.storage, destination.qrImageKey, res);
   }
 
   @Patch(':id')
-  @OrgRoles(['owner', 'admin'])
+  @RequirePermission('payment_destinations:manage')
   @UseInterceptors(FileInterceptor('qrImage'))
   async updateDestination(
     @Param('id', ParseUUIDPipe) id: string,

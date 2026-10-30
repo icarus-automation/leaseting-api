@@ -1,7 +1,8 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
-import { OrgRoles, Session } from '@thallesp/nestjs-better-auth';
+import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 
+import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { FilterParkingOverviewSessionsDTO } from './dto/filter-parking-overview-sessions.dto';
 import { FilterParkingOverviewShiftsDTO } from './dto/filter-parking-overview-shifts.dto';
 import { ParkingOverviewScopeDTO } from './dto/parking-overview-scope.dto';
@@ -14,16 +15,17 @@ import {
 } from './parking-overview.service';
 
 @Controller('parking-overview')
-@OrgRoles(['owner', 'admin', 'member'])
 export class ParkingOverviewController {
   constructor(private readonly overview: ParkingOverviewService) {}
 
   @Get('summary')
+  @RequirePermission('parking:view')
   async getSummary(@Query() query: ParkingOverviewScopeDTO): Promise<ParkingOverviewSummary> {
     return this.overview.getSummary(query);
   }
 
   @Get('sessions')
+  @RequirePermission('parking:view')
   async getSessions(
     @Query() query: FilterParkingOverviewSessionsDTO,
   ): Promise<ParkingOverviewSessionResponse[]> {
@@ -31,7 +33,7 @@ export class ParkingOverviewController {
   }
 
   @Post('sessions/:id/void')
-  @OrgRoles(['owner', 'admin'])
+  @RequirePermission('parking:void')
   async voidSession(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: VoidParkingSessionDTO,
@@ -41,6 +43,7 @@ export class ParkingOverviewController {
   }
 
   @Get('shifts')
+  @RequirePermission('parking:view')
   async getShifts(
     @Query() query: FilterParkingOverviewShiftsDTO,
   ): Promise<ParkingOverviewShiftResponse[]> {
@@ -48,7 +51,7 @@ export class ParkingOverviewController {
   }
 
   @Post('shifts/:id/confirm')
-  @OrgRoles(['owner', 'admin'])
+  @RequirePermission('parking:confirm_shift')
   async confirmShift(
     @Param('id', ParseUUIDPipe) id: string,
     @Session() session: UserSession,

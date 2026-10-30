@@ -1,33 +1,35 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 
-import { OrgRoles } from '@thallesp/nestjs-better-auth';
-
+import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { CreateOnboardingDTO } from './dto/create-onboarding.dto';
 import { FilterOnboardingsDTO } from './dto/filter-onboardings.dto';
 import { UpdateOnboardingStepDTO } from './dto/onboarding-step.dto';
 import { OnboardingDetail, OnboardingListItem, OnboardingsService } from './onboardings.service';
 
 @Controller('onboardings')
-@OrgRoles(['owner', 'admin', 'member'])
 export class OnboardingsController {
   constructor(private readonly onboardingsService: OnboardingsService) {}
 
   @Post()
+  @RequirePermission('leases:manage')
   async createOnboarding(@Body() body: CreateOnboardingDTO): Promise<OnboardingDetail> {
     return this.onboardingsService.createOnboarding(body);
   }
 
   @Get()
+  @RequirePermission('leases:view')
   async getAllOnboardings(@Query() query: FilterOnboardingsDTO): Promise<OnboardingListItem[]> {
     return this.onboardingsService.getAllOnboardings(query);
   }
 
   @Get(':id')
+  @RequirePermission('leases:view')
   async getOnboarding(@Param('id', ParseUUIDPipe) id: string): Promise<OnboardingDetail> {
     return this.onboardingsService.getOnboarding(id);
   }
 
   @Patch(':id/steps/:stepKey')
+  @RequirePermission('leases:manage')
   async updateOnboardingStep(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('stepKey') stepKey: string,
@@ -37,11 +39,13 @@ export class OnboardingsController {
   }
 
   @Post(':id/complete')
+  @RequirePermission('leases:manage')
   async completeOnboarding(@Param('id', ParseUUIDPipe) id: string): Promise<OnboardingDetail> {
     return this.onboardingsService.completeOnboarding(id);
   }
 
   @Post(':id/cancel')
+  @RequirePermission('leases:manage')
   async cancelOnboarding(@Param('id', ParseUUIDPipe) id: string): Promise<OnboardingDetail> {
     return this.onboardingsService.cancelOnboarding(id);
   }

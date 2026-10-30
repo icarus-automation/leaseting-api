@@ -84,7 +84,9 @@
     "moduleFileExtensions": [
       "js",
       "json",
-      "ts"
+      "ts",
+      "mjs",
+      "cjs"
     ],
     "rootDir": "src",
     "testRegex": ".*\\.spec\\.ts$",
@@ -92,8 +94,12 @@
       "<rootDir>/../test/setup-env.ts"
     ],
     "transform": {
-      "^.+\\.(t|j)s$": "ts-jest"
+      "^.+\\.(t|j)s$": "ts-jest",
+      "^.+\\.mjs$": "<rootDir>/../test/transforms/esm-to-cjs.transform.js"
     },
+    "transformIgnorePatterns": [
+      "/node_modules/(?!(better-auth|@better-auth)/)"
+    ],
     "moduleNameMapper": {
       "^@thallesp/nestjs-better-auth$": "<rootDir>/../test/mocks/nestjs-better-auth.mock.ts",
       "^ai$": "<rootDir>/../test/mocks/ai-sdk.mock.ts",

@@ -12,12 +12,12 @@ import {
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
-import { OrgRoles } from '@thallesp/nestjs-better-auth';
 import { FileInterceptor } from '@nestjs/platform-express';
 
 import { buildImageUploadPipe } from '../../common/pipes/image-upload.pipe';
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
 import { OpenRouterService, ReceiptScanResult } from '../../core/ai/openrouter.service';
+import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { BillDetail, BillListItem, BillResponse, BillsService, BillsSummary } from './bills.service';
 import { CreateBillDTO } from './dto/create-bill.dto';
@@ -26,7 +26,6 @@ import { UpdateBillDTO } from './dto/update-bill.dto';
 import { ManualReminderResult, PaymentRemindersService } from './payment-reminders.service';
 
 @Controller()
-@OrgRoles(['owner', 'admin', 'member'])
 export class BillsController {
   constructor(
     private readonly billsService: BillsService,
@@ -36,6 +35,7 @@ export class BillsController {
   ) {}
 
   @Post('bills/receipt-scan')
+  @RequirePermission('bills:manage')
   @UseInterceptors(FileInterceptor('image'))
   async scanReceipt(
     @UploadedFile(buildImageUploadPipe()) image?: Express.Multer.File,
@@ -45,6 +45,7 @@ export class BillsController {
   }
 
   @Post('leases/:leaseId/bills')
+  @RequirePermission('bills:manage')
   async createBill(
     @Param('leaseId', ParseUUIDPipe) leaseId: string,
     @Body() body: CreateBillDTO,
@@ -53,31 +54,37 @@ export class BillsController {
   }
 
   @Get('bills')
+  @RequirePermission('bills:view')
   async getAllBills(@Query() query: FilterBillsDTO): Promise<PaginatedResponse<BillListItem>> {
     return this.billsService.getAllBills(query);
   }
 
   @Get('bills/summary')
+  @RequirePermission('bills:view')
   async getBillsSummary(): Promise<BillsSummary> {
     return this.billsService.getBillsSummary();
   }
 
   @Get('bills/:id')
+  @RequirePermission('bills:view')
   async getBill(@Param('id', ParseUUIDPipe) id: string): Promise<BillDetail> {
     return this.billsService.getBill(id);
   }
 
   @Patch('bills/:id')
+  @RequirePermission('bills:manage')
   async updateBill(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateBillDTO): Promise<BillListItem> {
     return this.billsService.updateBill(id, body);
   }
 
   @Post('bills/:id/remind')
+  @RequirePermission('bills:manage')
   async remindBill(@Param('id', ParseUUIDPipe) id: string): Promise<ManualReminderResult> {
     return this.paymentReminders.sendManualReminder(this.tenantPrisma.organizationId, id);
   }
 
   @Delete('bills/:id')
+  @RequirePermission('bills:manage')
   async deleteBill(@Param('id', ParseUUIDPipe) id: string): Promise<BillResponse> {
     return this.billsService.deleteBill(id);
   }

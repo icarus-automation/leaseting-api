@@ -1,22 +1,22 @@
 import { Body, Controller, Get, Patch } from '@nestjs/common';
-import { OrgRoles } from '@thallesp/nestjs-better-auth';
 
+import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { toOrganizationPatch, UpdateOrganizationDTO } from './dto/update-organization.dto';
 import type { OrganizationRecord } from './organization-patch';
 import { OrganizationService } from './organization.service';
 
 @Controller('organization')
-@OrgRoles(['owner', 'admin', 'member'])
 export class OrganizationController {
   constructor(private readonly organizationService: OrganizationService) {}
 
   @Get()
+  @RequirePermission('organization:view')
   async getOrganization(): Promise<OrganizationRecord> {
     return this.organizationService.getOrganization();
   }
 
   @Patch()
-  @OrgRoles(['owner', 'admin'])
+  @RequirePermission('organization:update')
   async updateOrganization(
     @Body() body: UpdateOrganizationDTO,
   ): Promise<OrganizationRecord> {

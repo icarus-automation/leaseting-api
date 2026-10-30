@@ -8,19 +8,19 @@ import {
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
-import { OrgRoles } from '@thallesp/nestjs-better-auth';
 import { FileInterceptor } from '@nestjs/platform-express';
 
 import { buildDocumentUploadPipe } from '../../common/pipes/document-upload.pipe';
+import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { UploadTenantDocumentDTO } from './dto/upload-tenant-document.dto';
 import { TenantDocumentResponse, TenantDocumentsService } from './tenant-documents.service';
 
 @Controller()
-@OrgRoles(['owner', 'admin', 'member'])
 export class TenantDocumentsController {
   constructor(private readonly tenantDocumentsService: TenantDocumentsService) {}
 
   @Post('tenants/:tenantId/documents')
+  @RequirePermission('tenants:manage')
   @UseInterceptors(FileInterceptor('file'))
   async uploadTenantDocument(
     @Param('tenantId', ParseUUIDPipe) tenantId: string,
@@ -31,6 +31,7 @@ export class TenantDocumentsController {
   }
 
   @Delete('tenant-documents/:id')
+  @RequirePermission('tenants:manage')
   async deleteTenantDocument(@Param('id', ParseUUIDPipe) id: string): Promise<TenantDocumentResponse> {
     return this.tenantDocumentsService.deleteTenantDocument(id);
   }

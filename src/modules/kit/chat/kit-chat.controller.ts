@@ -1,9 +1,10 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Req, Res } from '@nestjs/common';
-import { OrgRoles, Session } from '@thallesp/nestjs-better-auth';
+import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Request, Response } from 'express';
 
 import { openSse, writeSse } from '../../../common/http/sse';
+import { RequirePermission } from '../../../core/auth/require-permission.decorator';
 import { KitMessageDTO } from './kit-chat.dto';
 import type { KitStreamEvent } from './kit-chat-stream';
 import {
@@ -15,16 +16,17 @@ import {
 } from './kit-chat.service';
 
 @Controller()
-@OrgRoles(['owner', 'admin', 'member'])
 export class KitChatController {
   constructor(private readonly kitChat: KitChatService) {}
 
   @Get('kit/conversations')
+  @RequirePermission('kit:use')
   async listConversations(@Session() session: UserSession): Promise<KitConversationSummary[]> {
     return this.kitChat.listConversations(session.user.id);
   }
 
   @Post('kit/conversations')
+  @RequirePermission('kit:use')
   async startConversation(
     @Body() body: KitMessageDTO,
     @Session() session: UserSession,
@@ -33,6 +35,7 @@ export class KitChatController {
   }
 
   @Post('kit/conversations/stream')
+  @RequirePermission('kit:use')
   async startConversationStream(
     @Body() body: KitMessageDTO,
     @Session() session: UserSession,
@@ -49,6 +52,7 @@ export class KitChatController {
   }
 
   @Get('kit/conversations/:id')
+  @RequirePermission('kit:use')
   async getConversation(
     @Param('id', ParseUUIDPipe) id: string,
     @Session() session: UserSession,
@@ -57,6 +61,7 @@ export class KitChatController {
   }
 
   @Post('kit/conversations/:id/messages')
+  @RequirePermission('kit:use')
   async sendMessage(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: KitMessageDTO,
@@ -66,6 +71,7 @@ export class KitChatController {
   }
 
   @Post('kit/conversations/:id/messages/stream')
+  @RequirePermission('kit:use')
   async sendMessageStream(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: KitMessageDTO,
@@ -84,6 +90,7 @@ export class KitChatController {
   }
 
   @Delete('kit/conversations/:id')
+  @RequirePermission('kit:use')
   @HttpCode(204)
   async deleteConversation(
     @Param('id', ParseUUIDPipe) id: string,

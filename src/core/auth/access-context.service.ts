@@ -1,0 +1,61 @@
+import { Injectable } from '@nestjs/common';
+import type { UserSession } from '@thallesp/nestjs-better-auth';
+import type { Request } from 'express';
+
+import { PrismaService } from '../database/prisma.service';
+import { Audience, audienceOf } from './organization-roles';
+import { Permission, permissionsOf } from './permissions';
+
+export type RequestWithSession = Request & { session?: UserSession | null };
+
+export interface AccessContext {
+  /** The session's active organization, or null when none is selected. */
+  organizationId: string | null;
+  /**
+   * The member role in the active organization. Without one, the role of any
+   * membership, which is what `/users/me` has always reported.
+   */
+  role: string | null;
+  audience: Audience;
+  /** Empty without an active organization: staff routes act on one. */
+  permissions: readonly Permission[];
+}
+
+/**
+ * Resolves who the caller is in their organization once per request, for the
+ * permission guard and for handlers that report access back to the client.
+ */
+@Injectable()
+export class AccessContextService {
+  private readonly resolved = new WeakMap<RequestWithSession, Promise<AccessContext>>();
+
+  constructor(private readonly prisma: PrismaService) {}
+
+  resolve(request: RequestWithSession): Promise<AccessContext> {
+    const cached = this.resolved.get(request);
+    if (cached) return cached;
+
+    const access = this.loadAccess(request.session);
+    this.resolved.set(request, access);
+    return access;
+  }
+
+  private async loadAccess(session: UserSession | null | undefined): Promise<AccessContext> {
+    const organizationId = session?.session?.activeOrganizationId ?? null;
+    const userId = session?.user?.id;
+    if (!userId) return { organizationId, role: null, audience: audienceOf(null), permissions: [] };
+
+    const membership = await this.prisma.member.findFirst({
+      where: organizationId ? { userId, organizationId } : { userId },
+      select: { role: true },
+    });
+    const role = membership?.role ?? null;
+
+    return {
+      organizationId,
+      role,
+      audience: audienceOf(role),
+      permissions: organizationId ? permissionsOf(role) : [],
+    };
+  }
+}

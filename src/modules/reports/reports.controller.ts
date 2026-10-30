@@ -1,7 +1,6 @@
 import { Controller, Get, Query } from '@nestjs/common';
 
-import { OrgRoles } from '@thallesp/nestjs-better-auth';
-
+import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { DelinquencyService } from './delinquency.service';
 import { DelinquencyReport } from './delinquency.util';
 import { ArAgingQueryDTO } from './dto/ar-aging-query.dto';
@@ -21,7 +20,6 @@ import { AgingBucket, CollectionsMonth, PropertyOccupancy, ReportsService } from
 import { RevenueByTenantReport } from './revenue-by-tenant.util';
 
 @Controller('reports')
-@OrgRoles(['owner', 'admin', 'member'])
 export class ReportsController {
   constructor(
     private readonly reportsService: ReportsService,
@@ -31,46 +29,55 @@ export class ReportsController {
   ) {}
 
   @Get('collections')
+  @RequirePermission('reports:view')
   async getCollections(@Query() query: CollectionsQueryDTO): Promise<CollectionsMonth[]> {
     return this.reportsService.getCollections(query);
   }
 
   @Get('aging')
+  @RequirePermission('reports:view')
   async getAging(): Promise<AgingBucket[]> {
     return this.reportsService.getAging();
   }
 
   @Get('occupancy')
+  @RequirePermission('reports:view')
   async getOccupancy(): Promise<PropertyOccupancy[]> {
     return this.reportsService.getOccupancy();
   }
 
   @Get('revenue-by-tenant')
+  @RequirePermission('reports:view')
   async getRevenueByTenant(@Query() query: RevenueByTenantQueryDTO): Promise<RevenueByTenantReport> {
     return this.reportsService.getRevenueByTenant(query);
   }
 
   @Get('ar-aging/summary')
+  @RequirePermission('reports:view')
   async getArAgingSummary(@Query() query: ArAgingQueryDTO): Promise<ArAgingSummary> {
     return this.receivables.getSummary(query);
   }
 
   @Get('ar-aging/detail')
+  @RequirePermission('reports:view')
   async getArAgingDetail(@Query() query: ArAgingQueryDTO): Promise<ArAgingDetail> {
     return this.receivables.getDetail(query);
   }
 
   @Get('delinquency')
+  @RequirePermission('reports:view')
   async getDelinquency(@Query() query: DelinquencyQueryDTO): Promise<DelinquencyReport> {
     return this.delinquency.getReport(query);
   }
 
   @Get('parking/revenue')
+  @RequirePermission('reports:view')
   async getParkingRevenue(@Query() query: ParkingReportQueryDTO): Promise<ParkingRevenueReport> {
     return this.parking.getRevenue(query);
   }
 
   @Get('parking/shift-cash')
+  @RequirePermission('reports:view')
   async getParkingShiftCash(
     @Query() query: ParkingReportQueryDTO,
   ): Promise<ShiftCashVarianceReport> {
@@ -78,6 +85,7 @@ export class ReportsController {
   }
 
   @Get('parking/voids')
+  @RequirePermission('reports:view')
   async getParkingVoids(@Query() query: ParkingReportQueryDTO): Promise<ParkingVoidReport> {
     return this.parking.getVoids(query);
   }

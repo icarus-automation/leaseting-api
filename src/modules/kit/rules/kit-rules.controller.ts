@@ -1,11 +1,10 @@
 import { Controller, Post } from '@nestjs/common';
-import { OrgRoles } from '@thallesp/nestjs-better-auth';
 
+import { RequirePermission } from '../../../core/auth/require-permission.decorator';
 import { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
 import { KitRulesService, KitRunResult } from './kit-rules.service';
 
 @Controller()
-@OrgRoles(['owner', 'admin', 'member'])
 export class KitRulesController {
   constructor(
     private readonly kitRules: KitRulesService,
@@ -13,6 +12,7 @@ export class KitRulesController {
   ) {}
 
   @Post('kit/sweep')
+  @RequirePermission('kit:use')
   async runSweep(): Promise<KitRunResult> {
     return this.kitRules.runForOrganization(this.tenantPrisma.organizationId);
   }

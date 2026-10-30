@@ -1,22 +1,23 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
-import { OrgRoles } from '@thallesp/nestjs-better-auth';
 
+import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { CreateParkingTerminalDTO } from './dto/create-parking-terminal.dto';
 import { FilterParkingTerminalsDTO } from './dto/filter-parking-terminals.dto';
 import { UpdateParkingTerminalDTO } from './dto/update-parking-terminal.dto';
 import { ParkingTerminalResponse, ParkingTerminalsService } from './parking-terminals.service';
 
 @Controller('parking-terminals')
-@OrgRoles(['owner', 'admin', 'member'])
 export class ParkingTerminalsController {
   constructor(private readonly parkingTerminalsService: ParkingTerminalsService) {}
 
   @Post()
+  @RequirePermission('parking_setup:manage')
   async createParkingTerminal(@Body() body: CreateParkingTerminalDTO): Promise<ParkingTerminalResponse> {
     return this.parkingTerminalsService.createParkingTerminal(body);
   }
 
   @Get()
+  @RequirePermission('parking:view')
   async getAllParkingTerminals(
     @Query() query: FilterParkingTerminalsDTO,
   ): Promise<ParkingTerminalResponse[]> {
@@ -24,6 +25,7 @@ export class ParkingTerminalsController {
   }
 
   @Patch(':id')
+  @RequirePermission('parking_setup:manage')
   async updateParkingTerminal(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateParkingTerminalDTO,
@@ -32,6 +34,7 @@ export class ParkingTerminalsController {
   }
 
   @Delete(':id')
+  @RequirePermission('parking_setup:manage')
   async deleteParkingTerminal(@Param('id', ParseUUIDPipe) id: string): Promise<ParkingTerminalResponse> {
     return this.parkingTerminalsService.deleteParkingTerminal(id);
   }

@@ -11,19 +11,19 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { OrgRoles, Session } from '@thallesp/nestjs-better-auth';
+import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Response } from 'express';
 
 import { buildOptionalProofImageUploadPipe } from '../../common/pipes/proof-image-upload.pipe';
 import { streamPrivateObject } from '../../common/utils/private-object.util';
+import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { CreatePaymentDTO } from './dto/create-payment.dto';
 import { VoidPaymentDTO } from './dto/void-payment.dto';
 import { PaymentResponse, PaymentsService } from './payments.service';
 
 @Controller()
-@OrgRoles(['owner', 'admin', 'member'])
 export class PaymentsController {
   constructor(
     private readonly paymentsService: PaymentsService,
@@ -31,7 +31,7 @@ export class PaymentsController {
   ) {}
 
   @Post('bills/:billId/payments')
-  @OrgRoles(['owner', 'admin'])
+  @RequirePermission('payments:record')
   @UseInterceptors(FileInterceptor('receipt'))
   async recordPayment(
     @Param('billId', ParseUUIDPipe) billId: string,
@@ -43,11 +43,13 @@ export class PaymentsController {
   }
 
   @Get('bills/:billId/payments')
+  @RequirePermission('payments:view')
   async getBillPayments(@Param('billId', ParseUUIDPipe) billId: string): Promise<PaymentResponse[]> {
     return this.paymentsService.getBillPayments(billId);
   }
 
   @Get('payments/:id/proof')
+  @RequirePermission('payments:view')
   async getPaymentProof(
     @Param('id', ParseUUIDPipe) id: string,
     @Res() res: Response,
@@ -58,7 +60,7 @@ export class PaymentsController {
   }
 
   @Post('payments/:id/void')
-  @OrgRoles(['owner', 'admin'])
+  @RequirePermission('payments:void')
   async voidPayment(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: VoidPaymentDTO,

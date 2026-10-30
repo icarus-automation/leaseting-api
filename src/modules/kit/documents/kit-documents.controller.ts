@@ -1,15 +1,15 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Res } from '@nestjs/common';
-import { OrgRoles, Session } from '@thallesp/nestjs-better-auth';
+import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Response } from 'express';
 
+import { RequirePermission } from '../../../core/auth/require-permission.decorator';
 import { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
 import { KitMessageDTO } from '../chat/kit-chat.dto';
 import { KitChatAuthor, KitChatMessageResponse, KitChatService } from '../chat/kit-chat.service';
 import { KitDocumentService, KitDocumentTurn } from './kit-document.service';
 
 @Controller()
-@OrgRoles(['owner', 'admin', 'member'])
 export class KitDocumentsController {
   constructor(
     private readonly kitDocuments: KitDocumentService,
@@ -18,6 +18,7 @@ export class KitDocumentsController {
   ) {}
 
   @Get('kit/documents/:id')
+  @RequirePermission('kit:use')
   async getDocumentTurn(
     @Param('id', ParseUUIDPipe) id: string,
     @Session() session: UserSession,
@@ -26,6 +27,7 @@ export class KitDocumentsController {
   }
 
   @Post('kit/documents/:id/refine')
+  @RequirePermission('kit:use')
   async refineDocument(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: KitMessageDTO,
@@ -35,6 +37,7 @@ export class KitDocumentsController {
   }
 
   @Get('kit/documents/:id/download')
+  @RequirePermission('kit:use')
   async downloadDocument(
     @Param('id', ParseUUIDPipe) id: string,
     @Session() session: UserSession,

@@ -6,19 +6,11 @@ import { admin, bearer, organization } from 'better-auth/plugins';
 import { env } from '../config/env.config';
 import { prisma } from '../database/prisma.client';
 import {
-  adminRole,
-  memberRole,
-  organizationAc,
-  ownerRole,
-  parkingAttendantRole,
-  tenantRole,
-} from './organization-access';
-import {
   PARKING_ATTENDANT_ROLE,
   PARKING_SESSION_LIFETIME_SECONDS,
-  TENANT_ROLE,
   isDedicatedAppRole,
 } from './organization-roles';
+import { ORGANIZATION_ROLES, organizationAc } from './permissions';
 
 const isProduction = env.NODE_ENV === 'production';
 
@@ -32,7 +24,7 @@ const trustedOrigins = [
 
 // admin plugin        -> system-level role on user.role ('admin' = platform super admin, gates
 //                         the @Roles(['admin']) internal onboarding endpoints).
-// organization plugin  -> membership/roles on `members` (see organization-roles.ts).
+// organization plugin  -> membership/roles on `members`; role permissions come from permissions.ts.
 export const auth = betterAuth({
   baseURL: env.APP_URL,
   basePath: '/api/v1/auth',
@@ -102,13 +94,7 @@ export const auth = betterAuth({
     admin(),
     organization({
       ac: organizationAc,
-      roles: {
-        owner: ownerRole,
-        admin: adminRole,
-        member: memberRole,
-        [TENANT_ROLE]: tenantRole,
-        [PARKING_ATTENDANT_ROLE]: parkingAttendantRole,
-      },
+      roles: ORGANIZATION_ROLES,
       allowUserToCreateOrganization: false,
     }),
   ],

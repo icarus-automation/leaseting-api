@@ -1,0 +1,266 @@
+import { CanActivate, Controller, ExecutionContext, ForbiddenException, Get } from '@nestjs/common';
+import { APP_GUARD, Reflector } from '@nestjs/core';
+import { AuthModule, OrgRoles } from '@thallesp/nestjs-better-auth';
+
+import { AppModule } from '../../app.module';
+import { AccessContextService } from './access-context.service';
+import { AccessModule } from './access.module';
+import { AudienceGuard } from './audience.guard';
+import { AudienceModule } from './audience.module';
+import { ORGANIZATION_MEMBER_ROLES, OrganizationMemberRole, isDedicatedAppRole } from './organization-roles';
+import { PermissionGuard, readRouteAccess } from './permission.guard';
+import { ALL_PERMISSIONS, Permission } from './permissions';
+import { REQUIRED_PERMISSIONS_KEY, RequirePermission } from './require-permission.decorator';
+import { ROUTE_ACCESS_BASELINE } from './route-access-baseline.fixture';
+import { Route, collectControllers, collectRoutes } from './route-inventory';
+
+// AppModule imports the Better Auth instance and services that hash
+// passwords; both pull ESM-only packages and neither runs here.
+jest.mock('./auth', () => ({ auth: {} }));
+jest.mock('better-auth/crypto', () => ({ hashPassword: jest.fn(), verifyPassword: jest.fn() }));
+
+/** Routes added after the baseline, with the roles that may call them. */
+const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRole[]> = {
+  'GET /access/catalog': ['owner', 'admin', 'member'],
+};
+
+const reflector = new Reflector();
+const controllers = collectControllers(AppModule);
+const routes = collectRoutes(controllers);
+
+const describeRoute = (route: Route) => `${route.key} (${route.controller.name}.${route.handlerName})`;
+
+const undeclaredRoutes = (candidates: Route[]) =>
+  candidates
+    .filter((route) => readRouteAccess(reflector, route.handler, route.controller).kind === 'undeclared')
+    .map(describeRoute);
+
+interface Caller {
+  role: OrganizationMemberRole | null;
+  /** user.role from the Better Auth admin plugin: `admin` is the platform super admin. */
+  userRole?: string;
+  activeOrganizationId?: string | null;
+}
+
+/**
+ * The Better Auth guard's role checks, which run before AudienceGuard. Its
+ * package is ESM-only and mocked in jest, so they are restated from its source:
+ * `@Roles` matches user.role, and `@OrgRoles` needs an active organization
+ * whose member role is listed.
+ */
+function betterAuthGuardAllows(route: Route, caller: Required<Caller>): boolean {
+  const targets = [route.handler, route.controller];
+  if (reflector.getAllAndOverride<boolean>('PUBLIC', targets)) return true;
+
+  const systemRoles = reflector.getAllAndOverride<string[]>('ROLES', targets);
+  if (systemRoles?.length && !systemRoles.includes(caller.userRole)) return false;
+
+  const orgRoles = reflector.getAllAndOverride<string[]>('ORG_ROLES', targets);
+  if (orgRoles?.length && !(caller.activeOrganizationId && caller.role && orgRoles.includes(caller.role))) {
+    return false;
+  }
+  return true;
+}
+
+/** Replays the global guard chain for one signed-in caller. */
+async function canCall(route: Route, caller: Caller): Promise<boolean> {
+  const resolved: Required<Caller> = { userRole: 'user', activeOrganizationId: 'org-1', ...caller };
+  if (!betterAuthGuardAllows(route, resolved)) return false;
+
+  const prisma = {
+    member: { findFirst: jest.fn().mockResolvedValue(resolved.role ? { role: resolved.role } : null) },
+  };
+  const request = {
+    session: {
+      user: { id: 'user-1', role: resolved.userRole },
+      session: { activeOrganizationId: resolved.activeOrganizationId },
+    },
+  };
+  const context = {
+    getHandler: () => route.handler,
+    getClass: () => route.controller,
+    switchToHttp: () => ({ getRequest: () => request }),
+  } as unknown as ExecutionContext;
+
+  const guards: CanActivate[] = [
+    new AudienceGuard(reflector, prisma as never),
+    new PermissionGuard(reflector, new AccessContextService(prisma as never)),
+  ];
+  for (const guard of guards) {
+    try {
+      if (!(await guard.canActivate(context))) return false;
+    } catch (error) {
+      if (error instanceof ForbiddenException) return false;
+      throw error;
+    }
+  }
+  return true;
+}
+
+async function rolesThatCanCall(route: Route): Promise<OrganizationMemberRole[]> {
+  const allowed: OrganizationMemberRole[] = [];
+  for (const role of ORGANIZATION_MEMBER_ROLES) {
+    if (await canCall(route, { role })) allowed.push(role);
+  }
+  return allowed;
+}
+
+@Controller('probe')
+class ProbeController {
+  @Get('undecorated')
+  getUndecorated(): string {
+    return 'undecorated';
+  }
+
+  @Get('staff-role-list')
+  @OrgRoles(['owner', 'admin'])
+  getStaffRoleList(): string {
+    return 'staff-role-list';
+  }
+
+  @Get('permission')
+  @RequirePermission('reports:view')
+  getPermission(): string {
+    return 'permission';
+  }
+}
+
+describe('route coverage', () => {
+  it('finds the mounted routes, each once', () => {
+    const keys = routes.map((route) => route.key);
+
+    expect(routes.length).toBeGreaterThan(100);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it('gives every mounted route an access rule', () => {
+    expect(undeclaredRoutes(routes)).toEqual([]);
+  });
+
+  it('flags a staff route with no permission decorator, or with only a staff role list', () => {
+    expect(undeclaredRoutes(collectRoutes([ProbeController]))).toEqual([
+      'GET /probe/undecorated (ProbeController.getUndecorated)',
+      'GET /probe/staff-role-list (ProbeController.getStaffRoleList)',
+    ]);
+  });
+
+  it('keeps @OrgRoles for dedicated app roles only', () => {
+    const staffRoleLists = routes.filter((route) =>
+      reflector
+        .getAllAndOverride<string[] | undefined>('ORG_ROLES', [route.handler, route.controller])
+        ?.some((role) => !isDedicatedAppRole(role)),
+    );
+
+    expect(staffRoleLists.map(describeRoute)).toEqual([]);
+  });
+
+  it('declares permissions on route handlers only, with catalog codes', () => {
+    const onControllers = controllers.filter((controller) =>
+      Reflect.hasMetadata(REQUIRED_PERMISSIONS_KEY, controller),
+    );
+    const unknownCodes = routes.flatMap((route) =>
+      (reflector.get<Permission[] | undefined>(REQUIRED_PERMISSIONS_KEY, route.handler) ?? [])
+        .filter((permission) => !ALL_PERMISSIONS.includes(permission))
+        .map((permission) => `${describeRoute(route)}: ${permission}`),
+    );
+
+    expect(onControllers.map((controller) => controller.name)).toEqual([]);
+    expect(unknownCodes).toEqual([]);
+  });
+});
+
+describe('role parity with the @OrgRoles baseline', () => {
+  const allowedByRoute = new Map<string, OrganizationMemberRole[]>();
+
+  beforeAll(async () => {
+    for (const route of routes) allowedByRoute.set(route.key, await rolesThatCanCall(route));
+  });
+
+  it('mounts every baseline route, and lists every newer one', () => {
+    const mounted = routes.map((route) => route.key);
+    const known = new Set([...Object.keys(ROUTE_ACCESS_BASELINE), ...Object.keys(ROUTES_ADDED_AFTER_BASELINE)]);
+
+    // A new route: add it to ROUTES_ADDED_AFTER_BASELINE with who may call it.
+    expect(mounted.filter((key) => !known.has(key))).toEqual([]);
+    // A removed route: delete its line, on purpose, from the baseline.
+    expect([...known].filter((key) => !mounted.includes(key))).toEqual([]);
+  });
+
+  it('lets each role call exactly the routes it could call before', () => {
+    const actual = Object.fromEntries(
+      Object.keys(ROUTE_ACCESS_BASELINE).map((key) => [key, allowedByRoute.get(key)]),
+    );
+
+    expect(actual).toEqual(ROUTE_ACCESS_BASELINE);
+  });
+
+  it('opens routes added since the baseline to the listed roles only', () => {
+    const actual = Object.fromEntries(
+      Object.keys(ROUTES_ADDED_AFTER_BASELINE).map((key) => [key, allowedByRoute.get(key)]),
+    );
+
+    expect(actual).toEqual(ROUTES_ADDED_AFTER_BASELINE);
+  });
+
+  it('denies every role on staff routes without an active organization', async () => {
+    const staffRoutes = routes.filter(
+      (route) => readRouteAccess(reflector, route.handler, route.controller).kind === 'permission',
+    );
+    const allowed: string[] = [];
+    for (const route of staffRoutes) {
+      for (const role of ORGANIZATION_MEMBER_ROLES) {
+        if (await canCall(route, { role, activeOrganizationId: null })) allowed.push(`${role} ${route.key}`);
+      }
+    }
+
+    expect(staffRoutes.length).toBeGreaterThan(100);
+    expect(allowed).toEqual([]);
+  });
+
+  it('keeps the internal provisioning routes for the platform super admin', async () => {
+    const internalRoutes = routes.filter((route) => route.key.includes(' /internal/'));
+
+    expect(internalRoutes.length).toBeGreaterThan(0);
+    for (const route of internalRoutes) {
+      await expect(canCall(route, { role: null, userRole: 'admin', activeOrganizationId: null })).resolves.toBe(
+        true,
+      );
+      await expect(canCall(route, { role: 'owner' })).resolves.toBe(false);
+    }
+  });
+});
+
+describe('global guard order', () => {
+  /** Modules in the order Nest registers them, which is the order global guards run in. */
+  function moduleRegistrationOrder(root: unknown): unknown[] {
+    const order: unknown[] = [];
+    const visit = (entry: unknown): void => {
+      const dynamic = entry as { module?: unknown; imports?: unknown[] };
+      const moduleRef = dynamic.module ?? entry;
+      if (order.includes(moduleRef)) return;
+      order.push(moduleRef);
+      const imports = (Reflect.getMetadata('imports', moduleRef as object) as unknown[] | undefined) ?? [];
+      [...imports, ...(dynamic.imports ?? [])].forEach(visit);
+    };
+    visit(root);
+    return order;
+  }
+
+  it('runs PermissionGuard after the Better Auth guard and AudienceGuard', () => {
+    const order = moduleRegistrationOrder(AppModule);
+    const [auth, audience, access] = [AuthModule, AudienceModule, AccessModule].map((module) =>
+      order.indexOf(module),
+    );
+
+    expect(auth).toBeGreaterThan(-1);
+    expect(audience).toBeGreaterThan(auth);
+    expect(access).toBeGreaterThan(audience);
+  });
+
+  it('registers PermissionGuard through AccessModule', () => {
+    expect(Reflect.getMetadata('providers', AccessModule)).toContainEqual({
+      provide: APP_GUARD,
+      useClass: PermissionGuard,
+    });
+  });
+});

@@ -10,12 +10,13 @@ import {
   Query,
   Res,
 } from '@nestjs/common';
-import { OrgRoles, Session } from '@thallesp/nestjs-better-auth';
+import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Response } from 'express';
 
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
 import { streamPrivateObject } from '../../common/utils/private-object.util';
+import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { FilterMaintenanceRequestsDTO } from './dto/filter-maintenance-requests.dto';
 import { ResolveMaintenanceRequestDTO } from './dto/resolve-maintenance-request.dto';
@@ -25,7 +26,6 @@ import {
 } from './maintenance-requests.service';
 
 @Controller('maintenance-requests')
-@OrgRoles(['owner', 'admin', 'member'])
 export class MaintenanceRequestsController {
   constructor(
     private readonly maintenanceRequestsService: MaintenanceRequestsService,
@@ -33,6 +33,7 @@ export class MaintenanceRequestsController {
   ) {}
 
   @Get()
+  @RequirePermission('maintenance_requests:view')
   async getAllMaintenanceRequests(
     @Query() query: FilterMaintenanceRequestsDTO,
   ): Promise<PaginatedResponse<StaffMaintenanceRequestResponse>> {
@@ -40,6 +41,7 @@ export class MaintenanceRequestsController {
   }
 
   @Get(':id/photos/:index')
+  @RequirePermission('maintenance_requests:view')
   async getMaintenanceRequestPhoto(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('index', ParseIntPipe) index: number,
@@ -50,6 +52,7 @@ export class MaintenanceRequestsController {
   }
 
   @Get(':id')
+  @RequirePermission('maintenance_requests:view')
   async getMaintenanceRequest(
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<StaffMaintenanceRequestResponse> {
@@ -57,6 +60,7 @@ export class MaintenanceRequestsController {
   }
 
   @Post(':id/start')
+  @RequirePermission('maintenance_requests:manage')
   @HttpCode(200)
   async startMaintenanceRequest(
     @Param('id', ParseUUIDPipe) id: string,
@@ -66,6 +70,7 @@ export class MaintenanceRequestsController {
   }
 
   @Post(':id/resolve')
+  @RequirePermission('maintenance_requests:manage')
   @HttpCode(200)
   async resolveMaintenanceRequest(
     @Param('id', ParseUUIDPipe) id: string,
