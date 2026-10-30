@@ -1,4 +1,4 @@
-import { Controller, Get, NotFoundException, Param, ParseUUIDPipe, Req } from '@nestjs/common';
+import { Controller, ForbiddenException, Get, NotFoundException, Param, ParseUUIDPipe, Req } from '@nestjs/common';
 import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import { User } from '@prisma/client';
@@ -59,15 +59,22 @@ export class UsersController {
 
   @Get()
   @RequirePermission('members:view')
-  getAllUsers(): Promise<User[]> {
-    return this.usersService.getAllUsers();
+  async getAllUsers(@Req() request: RequestWithSession): Promise<User[]> {
+    return this.usersService.getAllUsers(await this.activeOrganizationId(request));
   }
 
   @Get(':id')
   @RequirePermission('members:view')
-  async findUserById(@Param('id', ParseUUIDPipe) id: string): Promise<User> {
-    const user = await this.usersService.findUserById(id);
+  async findUserById(@Param('id', ParseUUIDPipe) id: string, @Req() request: RequestWithSession): Promise<User> {
+    const user = await this.usersService.findUserById(id, await this.activeOrganizationId(request));
     if (!user) throw new NotFoundException('User not found');
     return user;
+  }
+
+  // The permission guard only lets a request with an active organization this far.
+  private async activeOrganizationId(request: RequestWithSession): Promise<string> {
+    const { organizationId } = await this.accessContext.resolve(request);
+    if (!organizationId) throw new ForbiddenException('No active organization selected for this request');
+    return organizationId;
   }
 }

@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 
 import { AccessContextService } from '../../core/auth/access-context.service';
 import { ALL_PERMISSIONS, permissionsOf } from '../../core/auth/permissions';
@@ -27,19 +27,33 @@ describe('UsersController', () => {
     return controllerFor(membership).getCurrentUser(session as never, { session } as never);
   };
 
+  const staffRequest = (activeOrganizationId: string | null = 'org-1') =>
+    ({ session: { user: { id: 'u1' }, session: { activeOrganizationId } } }) as never;
+
   beforeEach(() => jest.clearAllMocks());
 
-  it('delegates listing to the service', async () => {
+  it('delegates listing to the service, scoped to the active organization', async () => {
     const users = [{ id: 'user-1' }];
     usersService.getAllUsers.mockResolvedValue(users);
 
-    await expect(controllerFor(null).getAllUsers()).resolves.toBe(users);
+    await expect(controllerFor({ role: 'admin' }).getAllUsers(staffRequest())).resolves.toBe(users);
+    expect(usersService.getAllUsers).toHaveBeenCalledWith('org-1');
   });
 
-  it('throws NotFound for an unknown user id', async () => {
+  it('throws NotFound for an unknown user id, or one outside the active organization', async () => {
     usersService.findUserById.mockResolvedValue(null);
 
-    await expect(controllerFor(null).findUserById('missing')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(controllerFor({ role: 'admin' }).findUserById('missing', staffRequest())).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(usersService.findUserById).toHaveBeenCalledWith('missing', 'org-1');
+  });
+
+  it('refuses to list users without an active organization', async () => {
+    await expect(controllerFor({ role: 'admin' }).getAllUsers(staffRequest(null))).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(usersService.getAllUsers).not.toHaveBeenCalled();
   });
 
   it('labels a tenant membership as the tenant audience', async () => {
