@@ -152,9 +152,19 @@ model Organization {
   @@map("organizations")
 }
 
+// Better Auth does not know `status` or `deactivatedAt`: rows it creates take
+// the ACTIVE default. Deactivation is per organization, so it lives here and
+// not on the user (the admin plugin's ban is platform-wide).
+enum MemberStatus {
+  ACTIVE
+  DEACTIVATED
+}
+
 model Member {
-  id   String @id @default(uuid())
-  role String @default("member")
+  id            String       @id @default(uuid())
+  role          String       @default("member")
+  status        MemberStatus @default(ACTIVE)
+  deactivatedAt DateTime?    @map("deactivated_at")
 
   createdAt DateTime @default(now()) @map("created_at")
 
@@ -163,6 +173,7 @@ model Member {
   userId         String       @map("user_id")
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@unique([organizationId, userId])
   @@index([organizationId])
   @@index([userId])
   @@map("members")
@@ -185,6 +196,48 @@ model Invitation {
   @@index([organizationId])
   @@index([email])
   @@map("invitations")
+}
+
+enum AuditAction {
+  INVITATION_CREATED
+  INVITATION_RESENT
+  INVITATION_REVOKED
+  INVITATION_ACCEPTED
+  MEMBER_ROLE_CHANGED
+  MEMBER_DEACTIVATED
+  MEMBER_REACTIVATED
+  OWNERSHIP_TRANSFERRED
+}
+
+enum AuditTargetType {
+  MEMBER
+  INVITATION
+}
+
+// Append-only: a trigger (prisma/rls/tenant-policies.sql) rejects UPDATE and
+// DELETE. No foreign keys on purpose, so deleting a user or an organization
+// can neither cascade into the log nor be blocked by it. Actor and target
+// labels are snapshots taken when the event is written.
+model AuditEvent {
+  id          String          @id @default(uuid())
+  action      AuditAction
+  actorUserId String?         @map("actor_user_id")
+  actorName   String?         @map("actor_name")
+  actorEmail  String?         @map("actor_email")
+  targetType  AuditTargetType @map("target_type")
+  targetId    String          @map("target_id")
+  targetLabel String?         @map("target_label")
+  before      Json?
+  after       Json?
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String @map("organization_id")
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, actorUserId])
+  @@index([organizationId, action])
+  @@map("audit_events")
 }
 
 enum PricingBasis {

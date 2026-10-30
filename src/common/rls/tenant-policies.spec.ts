@@ -20,6 +20,7 @@ describe('tenant RLS policies', () => {
     'parking_sessions',
     'late_fee_rules',
     'maintenance_requests',
+    'audit_events',
   ])(
     'covers %s with FORCE ROW LEVEL SECURITY',
     (table) => {
@@ -43,6 +44,13 @@ describe('tenant RLS policies', () => {
     expect(sql).toContain('late_fee_rules_enabled_is_complete');
     expect(sql).toContain('NOT "is_enabled" OR');
     expect(sql).toContain('"charge_item_id" IS NOT NULL');
+  });
+
+  it('keeps the audit log append-only at the database', () => {
+    expect(sql).toContain('CREATE TRIGGER "audit_events_append_only"');
+    expect(sql).toContain('BEFORE UPDATE OR DELETE ON "audit_events"');
+    expect(sql).toContain('BEFORE TRUNCATE ON "audit_events"');
+    expect(sql).toContain("RAISE EXCEPTION 'audit_events is append-only: % is not allowed', TG_OP");
   });
 
   it('refuses a maintenance request whose status skips a step or carries more than three photos', () => {
