@@ -18,7 +18,7 @@ Send either:
 - `Authorization: Bearer <token>` from the `set-auth-token` sign-in header, or
 - the Better Auth session cookie, with `credentials: 'include'`.
 
-Both may be sent together. Parking and Residence Care sessions are rejected (`403`). A staff session with no active organization returns `403` `No active organization selected for this request`. Missing/invalid session is `401` JSON (the Success envelope is not used on errors).
+Both may be sent together. Parking and Residence Care sessions are rejected (`403`). A staff session with no active organization returns `403` `Insufficient permissions`. Missing/invalid session is `401` JSON (the Success envelope is not used on errors).
 
 `:id` must be a UUID or the handler returns `400` JSON before the stream starts.
 

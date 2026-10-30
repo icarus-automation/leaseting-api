@@ -18,7 +18,7 @@ Send either
 - `Authorization: Bearer <token>` from the `set-auth-token` sign-in header, or
 - the Better Auth session cookie, with `credentials: 'include'`.
 
-Both may be sent together. Parking and Residence Care sessions are rejected (`403`). A staff session with no active organization returns `403` `No active organization selected for this request`. Missing or invalid session is `401` JSON. A `member` who PATCHes gets `403`. Errors are not wrapped in the Success envelope.
+Both may be sent together. Parking and Residence Care sessions are rejected (`403`). A staff session with no active organization returns `403` `Insufficient permissions`. Missing or invalid session is `401` JSON. A `member` who PATCHes gets `403` (PATCH needs `organization:update`, see `docs/fe-access-api.md`). Errors are not wrapped in the Success envelope.
 
 Do not call `POST /api/v1/auth/organization/update` or `GET /api/v1/auth/organization/get-full-organization` from this screen. Those routes are unwrapped, skip Nest validation, and do not carry address.
 
