@@ -29,6 +29,7 @@
     "@ai-sdk/deepseek": "^3.0.28",
     "@ai-sdk/openai-compatible": "^3.0.30",
     "@aws-sdk/client-s3": "^3.1079.0",
+    "@better-auth/core": "1.6.23",
     "@better-auth/expo": "1.6.23",
     "@nestjs/common": "^11.0.1",
     "@nestjs/core": "^11.0.1",
@@ -39,6 +40,7 @@
     "@nestjs/throttler": "^6.5.0",
     "@prisma/adapter-pg": "^7.8.0",
     "@prisma/client": "^7.8.0",
+    "@react-email/components": "^1.0.12",
     "@thallesp/nestjs-better-auth": "^2.6.1",
     "ai": "^7.0.66",
     "better-auth": "^1.6.23",
@@ -51,7 +53,10 @@
     "pdfmake": "^0.3.11",
     "pg": "^8.20.0",
     "prisma": "^7.8.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "reflect-metadata": "^0.2.2",
+    "resend": "^6.35.0",
     "rxjs": "^7.8.1",
     "sharp": "^0.35.4",
     "zod": "^4.4.3"
@@ -67,6 +72,8 @@
     "@types/multer": "^2.2.0",
     "@types/node": "^24.0.0",
     "@types/pdfmake": "^0.3.3",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
     "@types/supertest": "^7.0.0",
     "eslint": "^9.18.0",
     "globals": "^17.0.0",
@@ -85,6 +92,7 @@
       "js",
       "json",
       "ts",
+      "tsx",
       "mjs",
       "cjs"
     ],
@@ -94,7 +102,7 @@
       "<rootDir>/../test/setup-env.ts"
     ],
     "transform": {
-      "^.+\\.(t|j)s$": "ts-jest",
+      "^.+\\.(t|j)sx?$": "ts-jest",
       "^.+\\.mjs$": "<rootDir>/../test/transforms/esm-to-cjs.transform.js"
     },
     "transformIgnorePatterns": [

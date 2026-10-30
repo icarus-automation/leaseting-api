@@ -48,11 +48,33 @@ const schema = z.object({
   KIT_MODEL_DOCUMENT: z.string().min(1).default('deepseek:deepseek-chat'),
   KIT_MODEL_FLAVOR: z.string().min(1).default('deepseek:deepseek-chat'),
   KIT_MODEL_FILTER: z.string().min(1).default('deepseek:deepseek-chat'),
-});
+
+  // Without RESEND_API_KEY, emails are logged instead of sent (local dev).
+  RESEND_API_KEY: optionalSecret,
+  EMAIL_FROM: optionalSecret,
+
+  // The staff web app, which serves the invitation accept page.
+  STAFF_APP_URL: z.url().default('http://localhost:4200'),
+})
+  .refine((config) => !config.RESEND_API_KEY || config.EMAIL_FROM, {
+    message: 'EMAIL_FROM is required when RESEND_API_KEY is set, e.g. "Leaseting <no-reply@mail.leaseting.com>"',
+    path: ['EMAIL_FROM'],
+  })
+  // Real invitation emails must not link to a developer's machine.
+  .refine(
+    (config) =>
+      config.NODE_ENV !== 'production' ||
+      !config.RESEND_API_KEY ||
+      !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(config.STAFF_APP_URL),
+    {
+      message: 'STAFF_APP_URL must be the staff web app URL in production, e.g. "https://app.leaseting.com"',
+      path: ['STAFF_APP_URL'],
+    },
+  );
 
 const parsed = schema.safeParse(process.env);
 if (!parsed.success) {
-  console.error('Invalid environment variables:', z.treeifyError(parsed.error));
+  console.error(`Invalid environment variables:\n${z.prettifyError(parsed.error)}`);
   process.exit(1);
 }
 

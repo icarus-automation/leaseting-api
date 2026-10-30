@@ -22,3 +22,7 @@ process.env.KIT_MODEL_ROUTER = 'deepseek:deepseek-chat';
 process.env.KIT_MODEL_CHAT = 'deepseek:deepseek-chat';
 process.env.KIT_MODEL_DOCUMENT = 'deepseek:deepseek-chat';
 process.env.KIT_MODEL_FLAVOR = 'deepseek:deepseek-chat';
+
+process.env.RESEND_API_KEY = '';
+process.env.EMAIL_FROM = '';
+process.env.STAFF_APP_URL = 'http://localhost:4200';
