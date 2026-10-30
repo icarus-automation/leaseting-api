@@ -109,3 +109,62 @@ curl -i https://api.leaseting.com/api/v1/health
 
 `{"status":"ok",...}` means done. First request may take a few seconds while
 Caddy fetches the certificate.
+## 9. Email (Resend)
+
+Invitation emails go out through Resend. Without `RESEND_API_KEY` the API logs
+the invite link instead, so this section is only needed for real emails.
+
+### Sending domain
+
+1. Resend → **Domains** → **Add domain**: `mail.leaseting.com`. A subdomain
+   keeps invitation mail's reputation apart from the main domain. If Resend
+   offers to add the records to Cloudflare for you, accept and skip step 2.
+2. Cloudflare → `leaseting.com` zone → **DNS** → add the records Resend lists.
+   Enter names relative to the zone and copy every value exactly from Resend:
+   the DKIM key is unique, and the `send.mail` record depends on the domain's
+   setup. What `mail.leaseting.com` uses:
+
+   | Type | Name | Content |
+   | --- | --- | --- |
+   | TXT | `resend._domainkey.mail` | `p=…` (DKIM key from Resend) |
+   | CNAME | `send.mail` | `send.forge.rmta.net` (Resend's bounce and SPF host) |
+   | TXT | `_dmarc` | `v=DMARC1; p=none;` |
+
+   Older Resend setups list an MX and an SPF TXT on `send.mail` instead of the
+   CNAME; add whichever Resend shows. The DMARC record is ours, not Resend's.
+   Start at `p=none`; tighten to `quarantine` once mail has been flowing
+   cleanly.
+3. Resend → the domain → **Verify DNS records**, and wait for **Verified**.
+4. Same page → turn **click tracking** and **open tracking** off. Click
+   tracking rewrites the accept link through a redirect, so the invite token
+   would pass through a third-party URL.
+
+### API key
+
+Resend → **API Keys** → **Create**: permission **Sending access**, domain
+`mail.leaseting.com`. Use it only on the VPS; local development uses its own
+key, or none.
+
+### VPS `.env`
+
+```bash
+RESEND_API_KEY=re_…
+EMAIL_FROM="Leaseting <no-reply@mail.leaseting.com>"
+STAFF_APP_URL=https://app.leaseting.com
+```
+
+`EMAIL_FROM` must be on the verified domain. With `RESEND_API_KEY` set in
+production, the API refuses to boot without `EMAIL_FROM` or with a localhost
+`STAFF_APP_URL`, and says which. `docker compose restart` does not reread
+`.env`; recreate the container:
+
+```bash
+docker compose up -d
+docker compose logs api | grep -i "invalid environment"   # expect nothing
+```
+
+### Check it
+
+Invite `delivered@resend.dev` (Resend's test inbox), confirm it shows as
+delivered under Resend → **Emails**, then revoke the invitation. The API logs
+`Sent "Join … on Leaseting" through Resend (id …)` for every email it sends.

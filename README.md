@@ -101,15 +101,21 @@ Change the seed email/password in `prisma/seeds/index.ts` before using this in a
 | `POST` | `/api/v1/auth/sign-in/email` | Public | Login |
 | `GET` | `/api/v1/auth/get-session` | Session | Current session |
 | `GET` | `/api/v1/users/me` | Session | Current user |
-| `GET` | `/api/v1/users` | Session | List users |
-| `GET` | `/api/v1/users/:id` | Session | Get user |
+| `GET` | `/api/v1/users` | `members:view` | List users in the active organization |
+| `GET` | `/api/v1/users/:id` | `members:view` | Get a user in the active organization |
+| `GET` | `/api/v1/members` | `members:view` | List, search and filter members |
+| `PATCH`/`POST` | `/api/v1/members/:memberId/...` | `members:*` | Change role, deactivate, reactivate, transfer ownership |
+| `GET`/`POST` | `/api/v1/invitations...` | `members:*`, public accept | Invite, resend, revoke, list, preview, accept |
+| `GET` | `/api/v1/audit-events` | `members:update` | Read the organization's audit log |
 | `POST` | `/api/v1/internal/organizations` | Super admin | Create organization + owner account |
 | `GET` | `/api/v1/internal/organizations` | Super admin | List organizations |
 | `POST` | `/api/v1/internal/organizations/:organizationId/users` | Super admin | Add a user to an organization |
 | `GET` | `/api/v1/health` | Public | API/database health |
 
-`/api/v1/auth/sign-up/email` is disabled -- accounts are provisioned via seeding
-or the `/internal/organizations` endpoints above.
+`/api/v1/auth/sign-up/email` is disabled -- accounts are provisioned via seeding,
+the `/internal/organizations` endpoints above, or an accepted invitation. Request
+and response shapes for the team, invitation and audit routes:
+`docs/fe-access-api.md`.
 
 Full Better Auth route list (organization plugin, sign-out, etc.) is mounted
 under `/api/v1/auth/*` per `src/core/auth/auth.ts`.
