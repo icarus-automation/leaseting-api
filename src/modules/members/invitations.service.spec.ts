@@ -1,0 +1,506 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  GoneException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { AuditAction } from '@prisma/client';
+
+import type { InvitationEmailData } from '../../core/auth/invitation-email.hook';
+import { createInvitationToken } from '../../core/auth/invitation-token';
+import type { OrganizationAuthService } from '../../core/auth/organization-auth.service';
+import type { AuditEventsService } from '../audit-events/audit-events.service';
+import { INVITATION_MESSAGES, InvitationsService } from './invitations.service';
+import { STAFF_EMAIL_MESSAGES } from './member-records';
+import { MEMBER_POLICY_MESSAGES } from './member-policy';
+
+jest.mock('../../core/auth/organization-auth.service', () => ({ OrganizationAuthService: class {} }));
+jest.mock('better-auth/crypto', () => ({
+  hashPassword: jest.fn((password: string) => Promise.resolve(`hashed:${password}`)),
+  verifyPassword: jest.fn(({ hash, password }: { hash: string; password: string }) =>
+    Promise.resolve(hash === `hashed:${password}`),
+  ),
+}));
+
+const ORG = 'org-1';
+const ORGANIZATION_NAME = 'Brickstone Realty';
+const DAY_MS = 24 * 60 * 60 * 1000;
+const admin = { id: 'user-admin', name: 'Adam Admin', email: 'adam@example.com' };
+const headers = { cookie: 'better-auth.session_token=abc' };
+
+interface FakeInvitation {
+  id: string;
+  organizationId: string;
+  email: string;
+  role: string;
+  status: string;
+  expiresAt: Date;
+  createdAt: Date;
+  user: { id: string; name: string };
+}
+
+interface FakeUser {
+  id: string;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  members: { organizationId: string; role: string; status: string }[];
+}
+
+function setup({ actorRole = 'admin' } = {}) {
+  const invitations: FakeInvitation[] = [];
+  const users: FakeUser[] = [];
+  const accounts: { userId: string; providerId: string; password: string }[] = [];
+  const tenants: { organizationId: string; email: string }[] = [];
+
+  const invitationMatches = (invitation: FakeInvitation, where: Record<string, unknown>) =>
+    Object.entries(where).every(([field, value]) => invitation[field as keyof FakeInvitation] === value);
+  const withOrganization = (invitation: FakeInvitation) => ({ ...invitation, organization: { name: ORGANIZATION_NAME } });
+
+  const tx = {
+    organization: { findUniqueOrThrow: jest.fn(() => Promise.resolve({ name: ORGANIZATION_NAME })) },
+    member: {
+      findFirst: jest.fn(({ where }: { where: { userId?: string } }) =>
+        Promise.resolve(
+          where.userId === admin.id
+            ? { id: 'm-admin', role: actorRole, status: 'ACTIVE', user: { ...admin, image: null, banned: false, tenantAccount: null } }
+            : null,
+        ),
+      ),
+    },
+    invitation: {
+      findFirst: jest.fn(({ where }: { where: Record<string, unknown> }) =>
+        Promise.resolve(invitations.find((invitation) => invitationMatches(invitation, where)) ?? null),
+      ),
+      update: jest.fn(({ where, data }: { where: { id: string }; data: Partial<FakeInvitation> }) => {
+        const invitation = invitations.find((candidate) => candidate.id === where.id)!;
+        Object.assign(invitation, data);
+        return Promise.resolve(invitation);
+      }),
+    },
+    user: {
+      findUnique: jest.fn(({ where }: { where: { email: string } }) =>
+        Promise.resolve(users.find((user) => user.email === where.email) ?? null),
+      ),
+      create: jest.fn(({ data }: { data: Omit<FakeUser, 'id' | 'members'> }) => {
+        const user = { ...data, id: `user-${users.length + 1}`, members: [] };
+        users.push(user);
+        return Promise.resolve(user);
+      }),
+      update: jest.fn(({ where, data }: { where: { id: string }; data: Partial<FakeUser> }) =>
+        Promise.resolve(Object.assign(users.find((user) => user.id === where.id)!, data)),
+      ),
+    },
+    account: {
+      findFirst: jest.fn(({ where }: { where: { userId: string } }) =>
+        Promise.resolve(accounts.find((account) => account.userId === where.userId) ?? null),
+      ),
+      create: jest.fn(({ data }: { data: { userId: string; providerId: string; password: string } }) => {
+        accounts.push(data);
+        return Promise.resolve(data);
+      }),
+    },
+    tenant: {
+      findFirst: jest.fn(({ where }: { where: { organizationId: string; email: { equals: string } } }) =>
+        Promise.resolve(
+          tenants.find(
+            (tenant) =>
+              tenant.organizationId === where.organizationId &&
+              tenant.email.toLowerCase() === where.email.equals.toLowerCase(),
+          ) ?? null,
+        ),
+      ),
+    },
+  };
+
+  const prisma = {
+    invitation: {
+      findUnique: jest.fn(({ where }: { where: { id: string } }) => {
+        const invitation = invitations.find((candidate) => candidate.id === where.id);
+        return Promise.resolve(invitation ? withOrganization(invitation) : null);
+      }),
+      findMany: jest.fn(({ where }: { where: Record<string, unknown> }) =>
+        Promise.resolve(invitations.filter((invitation) => invitationMatches(invitation, where))),
+      ),
+    },
+    user: { findUnique: tx.user.findUnique },
+  };
+
+  const organizationAuth = {
+    runInTransaction: jest.fn((_organizationId: string, fn: (client: unknown) => Promise<unknown>) => fn(tx)),
+    createInvitation: jest.fn((_headers: unknown, input: { organizationId: string; email: string; role: string }) => {
+      const invitation: FakeInvitation = {
+        ...input,
+        id: `inv-${invitations.length + 1}`,
+        status: 'pending',
+        expiresAt: new Date(Date.now() + 7 * DAY_MS),
+        createdAt: new Date(),
+        user: { id: admin.id, name: admin.name },
+      };
+      invitations.push(invitation);
+      return Promise.resolve(invitation);
+    }),
+    cancelInvitation: jest.fn((_headers: unknown, invitationId: string) => {
+      invitations.find((invitation) => invitation.id === invitationId)!.status = 'canceled';
+      return Promise.resolve();
+    }),
+    acceptInvitation: jest.fn((userId: string, invitationId: string) => {
+      const invitation = invitations.find((candidate) => candidate.id === invitationId)!;
+      invitation.status = 'accepted';
+      return Promise.resolve({ id: 'm-new', organizationId: ORG, userId, role: invitation.role });
+    }),
+  };
+
+  const auditEvents = { record: jest.fn().mockResolvedValue(undefined) };
+  const sendInvitationEmail = jest.fn<Promise<void>, [InvitationEmailData]>(() => Promise.resolve());
+  const service = new InvitationsService(
+    prisma as never,
+    { organizationId: ORG } as never,
+    organizationAuth as unknown as OrganizationAuthService,
+    auditEvents as unknown as AuditEventsService,
+    sendInvitationEmail,
+  );
+
+  const addInvitation = (overrides: Partial<FakeInvitation> = {}) => {
+    const invitation: FakeInvitation = {
+      id: `inv-${invitations.length + 1}`,
+      organizationId: ORG,
+      email: 'new.hire@example.com',
+      role: 'member',
+      status: 'pending',
+      expiresAt: new Date(Date.now() + 3 * DAY_MS),
+      createdAt: new Date(Date.now() - 4 * DAY_MS),
+      user: { id: admin.id, name: admin.name },
+      ...overrides,
+    };
+    invitations.push(invitation);
+    return { invitation, token: createInvitationToken(invitation) };
+  };
+
+  const addUser = (email: string, members: FakeUser['members'] = [], password = 'existing-password') => {
+    const user: FakeUser = { id: `user-${users.length + 1}`, name: 'Existing Person', email, emailVerified: true, members };
+    users.push(user);
+    accounts.push({ userId: user.id, providerId: 'credential', password: `hashed:${password}` });
+    return user;
+  };
+
+  return { tx, organizationAuth, auditEvents, sendInvitationEmail, service, invitations, users, accounts, tenants, addInvitation, addUser };
+}
+
+describe('InvitationsService', () => {
+  describe('createInvitation', () => {
+    it('invites through Better Auth and records it in the same transaction', async () => {
+      const { tx, organizationAuth, auditEvents, service } = setup();
+
+      const result = await service.createInvitation(admin, { email: '  New.Hire@Example.com ', role: 'member' }, headers);
+
+      expect(result).toMatchObject({ email: 'new.hire@example.com', role: 'member', status: 'PENDING' });
+      expect(organizationAuth.createInvitation).toHaveBeenCalledWith(headers, {
+        organizationId: ORG,
+        email: 'new.hire@example.com',
+        role: 'member',
+      });
+      expect(auditEvents.record).toHaveBeenCalledWith(tx, {
+        organizationId: ORG,
+        action: AuditAction.INVITATION_CREATED,
+        actor: admin,
+        target: { type: 'INVITATION', id: result.id, label: 'new.hire@example.com' },
+        after: { email: 'new.hire@example.com', role: 'member', expiresAt: result.expiresAt.toISOString() },
+      });
+    });
+
+    it.each(['tenant', 'parking_attendant'])(
+      'refuses an email that belongs to a %s account, in any organization',
+      async (role) => {
+        const { organizationAuth, auditEvents, service, addUser } = setup();
+        addUser('ana@example.com', [{ organizationId: 'org-elsewhere', role, status: 'ACTIVE' }]);
+
+        const attempt = service.createInvitation(admin, { email: 'ana@example.com', role: 'member' }, headers);
+
+        await expect(attempt).rejects.toThrow(new ConflictException(STAFF_EMAIL_MESSAGES.dedicatedAppAccount));
+        expect(organizationAuth.createInvitation).not.toHaveBeenCalled();
+        expect(auditEvents.record).not.toHaveBeenCalled();
+      },
+    );
+
+    it('refuses the email of a tenant recorded in this organization', async () => {
+      const { organizationAuth, service, tenants } = setup();
+      tenants.push({ organizationId: ORG, email: 'Ana@Example.com' });
+
+      await expect(
+        service.createInvitation(admin, { email: 'ana@example.com', role: 'member' }, headers),
+      ).rejects.toThrow(new ConflictException(STAFF_EMAIL_MESSAGES.tenantRecord));
+      expect(organizationAuth.createInvitation).not.toHaveBeenCalled();
+    });
+
+    it('refuses someone already on the team, sending a deactivated member to reactivation', async () => {
+      const { service, addUser } = setup();
+      addUser('on.team@example.com', [{ organizationId: ORG, role: 'member', status: 'ACTIVE' }]);
+      addUser('turned.off@example.com', [{ organizationId: ORG, role: 'member', status: 'DEACTIVATED' }]);
+
+      await expect(
+        service.createInvitation(admin, { email: 'on.team@example.com', role: 'member' }, headers),
+      ).rejects.toThrow(STAFF_EMAIL_MESSAGES.alreadyMember);
+      await expect(
+        service.createInvitation(admin, { email: 'turned.off@example.com', role: 'member' }, headers),
+      ).rejects.toThrow(STAFF_EMAIL_MESSAGES.deactivatedMember);
+    });
+
+    it('lets staff of another organization be invited on the same email', async () => {
+      const { organizationAuth, service, addUser } = setup();
+      addUser('consultant@example.com', [{ organizationId: 'org-elsewhere', role: 'admin', status: 'ACTIVE' }]);
+
+      await service.createInvitation(admin, { email: 'consultant@example.com', role: 'admin' }, headers);
+
+      expect(organizationAuth.createInvitation).toHaveBeenCalled();
+    });
+
+    it('keeps one open invitation per email, expired or not', async () => {
+      const { service, addInvitation } = setup();
+      addInvitation({ email: 'pending@example.com' });
+      addInvitation({ email: 'lapsed@example.com', expiresAt: new Date(Date.now() - DAY_MS) });
+
+      await expect(
+        service.createInvitation(admin, { email: 'pending@example.com', role: 'member' }, headers),
+      ).rejects.toThrow(INVITATION_MESSAGES.alreadyInvited);
+      await expect(
+        service.createInvitation(admin, { email: 'lapsed@example.com', role: 'member' }, headers),
+      ).rejects.toThrow(INVITATION_MESSAGES.expiredInvitationExists);
+    });
+
+    it('refuses a role above the inviter’s own', async () => {
+      const { organizationAuth, service } = setup({ actorRole: 'member' });
+
+      await expect(service.createInvitation(admin, { email: 'x@example.com', role: 'admin' }, headers)).rejects.toThrow(
+        new ForbiddenException(MEMBER_POLICY_MESSAGES.roleAboveYourOwn),
+      );
+      expect(organizationAuth.createInvitation).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('resendInvitation', () => {
+    it('moves the expiry 7 days out in the transaction, re-sends the email, and records both expiries', async () => {
+      const { tx, organizationAuth, auditEvents, sendInvitationEmail, service, addInvitation } = setup();
+      const { invitation } = addInvitation();
+      const previousExpiry = invitation.expiresAt.toISOString();
+
+      const result = await service.resendInvitation(admin, invitation.id);
+
+      expect(result).toMatchObject({ id: invitation.id, status: 'PENDING' });
+      expect(result.expiresAt.getTime()).toBeGreaterThan(Date.now() + 7 * DAY_MS - 60_000);
+      expect(tx.invitation.update).toHaveBeenCalledWith({
+        where: { id: invitation.id },
+        data: { expiresAt: result.expiresAt },
+      });
+      expect(sendInvitationEmail).toHaveBeenCalledWith({
+        email: invitation.email,
+        organization: { name: ORGANIZATION_NAME },
+        invitation: { id: invitation.id, role: 'member', expiresAt: result.expiresAt },
+        inviter: { user: { name: admin.name } },
+      });
+      expect(organizationAuth.runInTransaction).toHaveBeenCalledWith(ORG, expect.any(Function));
+      expect(auditEvents.record).toHaveBeenCalledWith(tx, {
+        organizationId: ORG,
+        action: AuditAction.INVITATION_RESENT,
+        actor: admin,
+        target: { type: 'INVITATION', id: invitation.id, label: invitation.email },
+        before: { expiresAt: previousExpiry },
+        after: { expiresAt: result.expiresAt.toISOString() },
+      });
+    });
+
+    it('revives an expired invitation instead of opening a second one', async () => {
+      const { service, invitations, addInvitation } = setup();
+      const { invitation } = addInvitation({ expiresAt: new Date(Date.now() - DAY_MS) });
+
+      const result = await service.resendInvitation(admin, invitation.id);
+
+      expect(result).toMatchObject({ id: invitation.id, status: 'PENDING' });
+      expect(invitations).toHaveLength(1);
+      expect(invitations[0].expiresAt).toEqual(result.expiresAt);
+    });
+
+    it('writes nothing when the email cannot be sent', async () => {
+      const { auditEvents, sendInvitationEmail, service, addInvitation } = setup();
+      const { invitation } = addInvitation();
+      sendInvitationEmail.mockRejectedValueOnce(new Error('Resend is down'));
+
+      await expect(service.resendInvitation(admin, invitation.id)).rejects.toThrow('Resend is down');
+      // The update ran on the transaction client, which rolls back with the throw.
+      expect(auditEvents.record).not.toHaveBeenCalled();
+    });
+
+    it('refuses an invitation that was revoked or accepted', async () => {
+      const { sendInvitationEmail, service, addInvitation } = setup();
+      const revoked = addInvitation({ status: 'canceled' }).invitation;
+      const accepted = addInvitation({ status: 'accepted', email: 'joined@example.com' }).invitation;
+
+      await expect(service.resendInvitation(admin, revoked.id)).rejects.toBeInstanceOf(GoneException);
+      await expect(service.resendInvitation(admin, accepted.id)).rejects.toBeInstanceOf(ConflictException);
+      expect(sendInvitationEmail).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('revokeInvitation', () => {
+    it('revokes through Better Auth, records it, and the emailed link stops working', async () => {
+      const { tx, organizationAuth, auditEvents, service, addInvitation } = setup();
+      const { invitation, token } = addInvitation();
+
+      await expect(service.revokeInvitation(admin, invitation.id, headers)).resolves.toMatchObject({
+        status: 'REVOKED',
+      });
+      expect(organizationAuth.cancelInvitation).toHaveBeenCalledWith(headers, invitation.id);
+      expect(auditEvents.record).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({
+          action: AuditAction.INVITATION_REVOKED,
+          before: { status: 'pending', expiresAt: invitation.expiresAt.toISOString() },
+          after: { status: 'canceled' },
+        }),
+      );
+
+      await expect(service.previewInvitation(token)).rejects.toThrow(new GoneException(INVITATION_MESSAGES.revoked));
+      await expect(service.acceptInvitation({ token, name: 'New Hire', password: 'a-strong-password' })).rejects.toThrow(
+        new GoneException(INVITATION_MESSAGES.revoked),
+      );
+      expect(organizationAuth.acceptInvitation).not.toHaveBeenCalled();
+    });
+
+    it('cannot reach an invitation of another organization', async () => {
+      const { organizationAuth, service, addInvitation } = setup();
+      const { invitation } = addInvitation({ organizationId: 'org-elsewhere' });
+
+      await expect(service.revokeInvitation(admin, invitation.id, headers)).rejects.toBeInstanceOf(NotFoundException);
+      expect(organizationAuth.cancelInvitation).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('acceptInvitation', () => {
+    it('creates the account with the chosen password and joins with the invited role', async () => {
+      const { tx, organizationAuth, auditEvents, service, users, accounts, addInvitation } = setup();
+      const { invitation, token } = addInvitation({ role: 'admin' });
+
+      await expect(
+        service.acceptInvitation({ token, name: 'New Hire', password: 'a-strong-password' }),
+      ).resolves.toEqual({
+        organizationId: ORG,
+        organizationName: ORGANIZATION_NAME,
+        email: 'new.hire@example.com',
+        role: 'admin',
+        isNewAccount: true,
+      });
+
+      const [created] = users;
+      expect(created).toMatchObject({ email: 'new.hire@example.com', name: 'New Hire', emailVerified: true });
+      expect(accounts.find((account) => account.userId === created.id)?.password).toBe('hashed:a-strong-password');
+      expect(organizationAuth.runInTransaction).toHaveBeenCalledWith(ORG, expect.any(Function));
+      expect(organizationAuth.acceptInvitation).toHaveBeenCalledWith(created.id, invitation.id);
+      expect(auditEvents.record).toHaveBeenCalledWith(tx, {
+        organizationId: ORG,
+        action: AuditAction.INVITATION_ACCEPTED,
+        actor: { id: created.id, name: 'New Hire', email: 'new.hire@example.com' },
+        target: { type: 'MEMBER', id: 'm-new', label: 'New Hire <new.hire@example.com>' },
+        before: { invitationId: invitation.id, status: 'pending' },
+        after: { status: 'accepted', role: 'admin', isNewAccount: true },
+      });
+    });
+
+    it('asks a new account for a name', async () => {
+      const { service, addInvitation } = setup();
+      const { token } = addInvitation();
+
+      await expect(service.acceptInvitation({ token, password: 'a-strong-password' })).rejects.toThrow(
+        new BadRequestException(INVITATION_MESSAGES.nameRequired),
+      );
+    });
+
+    it('confirms an existing account by its current password instead of replacing it', async () => {
+      const { tx, organizationAuth, service, addInvitation, addUser } = setup();
+      const existing = addUser('new.hire@example.com', [
+        { organizationId: 'org-elsewhere', role: 'member', status: 'ACTIVE' },
+      ]);
+      const { token } = addInvitation();
+
+      await expect(service.acceptInvitation({ token, password: 'wrong-password' })).rejects.toThrow(
+        new UnauthorizedException(INVITATION_MESSAGES.wrongPassword),
+      );
+      await expect(service.acceptInvitation({ token, password: 'existing-password' })).resolves.toMatchObject({
+        isNewAccount: false,
+      });
+      expect(tx.user.create).not.toHaveBeenCalled();
+      expect(organizationAuth.acceptInvitation).toHaveBeenCalledWith(existing.id, expect.any(String));
+    });
+
+    it('refuses an expired invitation, and the preview says why', async () => {
+      const { organizationAuth, service, addInvitation } = setup();
+      const { token } = addInvitation({ expiresAt: new Date(Date.now() - 1000) });
+
+      await expect(service.acceptInvitation({ token, name: 'Late', password: 'a-strong-password' })).rejects.toThrow(
+        new GoneException(INVITATION_MESSAGES.expired),
+      );
+      await expect(service.previewInvitation(token)).rejects.toThrow(INVITATION_MESSAGES.expired);
+      expect(organizationAuth.acceptInvitation).not.toHaveBeenCalled();
+    });
+
+    it('refuses a tampered link and one sent before a resend', async () => {
+      const { service, addInvitation } = setup();
+      const { invitation, token } = addInvitation();
+      const forged = `${invitation.id}.${'A'.repeat(43)}`;
+      const beforeResend = createInvitationToken({ id: invitation.id, expiresAt: new Date(0) });
+
+      for (const attempt of [forged, beforeResend, invitation.id, `${token}x`]) {
+        await expect(
+          service.acceptInvitation({ token: attempt, name: 'Eve', password: 'a-strong-password' }),
+        ).rejects.toThrow(new NotFoundException(INVITATION_MESSAGES.invalidLink));
+      }
+    });
+
+    it('refuses an email that became a tenant or parking attendant account after the invite', async () => {
+      const { organizationAuth, service, addInvitation, addUser } = setup();
+      addUser('new.hire@example.com', [{ organizationId: ORG, role: 'tenant', status: 'ACTIVE' }]);
+      const { token } = addInvitation();
+
+      await expect(service.acceptInvitation({ token, password: 'existing-password' })).rejects.toThrow(
+        STAFF_EMAIL_MESSAGES.dedicatedAppAccount,
+      );
+      expect(organizationAuth.acceptInvitation).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('previewInvitation', () => {
+    it('shows the organization and whether the email already has an account', async () => {
+      const { service, addInvitation, addUser } = setup();
+      const fresh = addInvitation({ email: 'fresh@example.com', role: 'admin' });
+      addUser('known@example.com');
+      const known = addInvitation({ email: 'known@example.com' });
+
+      await expect(service.previewInvitation(fresh.token)).resolves.toEqual({
+        email: 'fresh@example.com',
+        role: 'admin',
+        organizationName: ORGANIZATION_NAME,
+        expiresAt: fresh.invitation.expiresAt,
+        hasAccount: false,
+      });
+      await expect(service.previewInvitation(known.token)).resolves.toMatchObject({ hasAccount: true });
+    });
+  });
+
+  describe('getPendingInvitations', () => {
+    it('lists open invitations of this organization, marking the expired ones', async () => {
+      const { service, addInvitation } = setup();
+      addInvitation({ email: 'live@example.com' });
+      addInvitation({ email: 'lapsed@example.com', expiresAt: new Date(Date.now() - DAY_MS) });
+      addInvitation({ email: 'done@example.com', status: 'accepted' });
+      addInvitation({ email: 'other-org@example.com', organizationId: 'org-elsewhere' });
+
+      const pending = await service.getPendingInvitations();
+
+      expect(pending.map(({ email, status }) => ({ email, status }))).toEqual([
+        { email: 'live@example.com', status: 'PENDING' },
+        { email: 'lapsed@example.com', status: 'EXPIRED' },
+      ]);
+    });
+  });
+});

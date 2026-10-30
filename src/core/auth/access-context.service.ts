@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { MemberStatus } from '@prisma/client';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Request } from 'express';
 
@@ -45,8 +46,12 @@ export class AccessContextService {
     const userId = session?.user?.id;
     if (!userId) return { organizationId, role: null, audience: audienceOf(null), permissions: [] };
 
+    // A deactivated membership counts as none: no role, no permissions, in
+    // that organization only.
     const membership = await this.prisma.member.findFirst({
-      where: organizationId ? { userId, organizationId } : { userId },
+      where: organizationId
+        ? { userId, organizationId, status: MemberStatus.ACTIVE }
+        : { userId, status: MemberStatus.ACTIVE },
       select: { role: true },
     });
     const role = membership?.role ?? null;

@@ -21,7 +21,7 @@ describe('AccessContextService', () => {
       permissions: ALL_PERMISSIONS,
     });
     expect(prisma.member.findFirst).toHaveBeenCalledWith({
-      where: { userId: 'user-1', organizationId: 'org-1' },
+      where: { userId: 'user-1', organizationId: 'org-1', status: 'ACTIVE' },
       select: { role: true },
     });
   });
@@ -50,7 +50,7 @@ describe('AccessContextService', () => {
       permissions: [],
     });
     expect(prisma.member.findFirst).toHaveBeenCalledWith({
-      where: { userId: 'user-1' },
+      where: { userId: 'user-1', status: 'ACTIVE' },
       select: { role: true },
     });
   });
@@ -72,6 +72,39 @@ describe('AccessContextService', () => {
       role: 'parking_attendant',
       audience: 'parking',
       permissions: [],
+    });
+  });
+
+  describe('a member deactivated in one organization', () => {
+    // Org A turned them off; org B did not. The fake honors the query's filters.
+    const memberships = [
+      { userId: 'user-1', organizationId: 'org-a', role: 'admin', status: 'DEACTIVATED' },
+      { userId: 'user-1', organizationId: 'org-b', role: 'admin', status: 'ACTIVE' },
+    ];
+    const findFirst = ({ where }: { where: Record<string, string> }) =>
+      Promise.resolve(
+        memberships.find((membership) =>
+          Object.entries(where).every(([field, value]) => membership[field as keyof typeof membership] === value),
+        ) ?? null,
+      );
+
+    beforeEach(() => prisma.member.findFirst.mockImplementation(findFirst));
+
+    it('holds no role and no permissions there', async () => {
+      await expect(service.resolve(requestFor('org-a') as never)).resolves.toEqual({
+        organizationId: 'org-a',
+        role: null,
+        audience: 'staff',
+        permissions: [],
+      });
+    });
+
+    it('keeps every permission in the organization that did not', async () => {
+      await expect(service.resolve(requestFor('org-b') as never)).resolves.toMatchObject({
+        organizationId: 'org-b',
+        role: 'admin',
+        permissions: ALL_PERMISSIONS,
+      });
     });
   });
 

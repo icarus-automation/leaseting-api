@@ -15,6 +15,7 @@ import { auth } from './core/auth/auth';
 import { PrismaModule } from './core/database/prisma.module';
 import { MediaModule } from './core/media/media.module';
 import { StorageModule } from './core/storage/storage.module';
+import { AuditEventsModule } from './modules/audit-events/audit-events.module';
 import { BillsModule } from './modules/bills/bills.module';
 import { CalendarModule } from './modules/calendar/calendar.module';
 import { ChargeItemsModule } from './modules/charge-items/charge-items.module';
@@ -24,6 +25,7 @@ import { LateFeesModule } from './modules/late-fees/late-fees.module';
 import { OrganizationModule } from './modules/organization/organization.module';
 import { LeasesModule } from './modules/leases/leases.module';
 import { MaintenanceRequestsModule } from './modules/maintenance-requests/maintenance-requests.module';
+import { MembersModule } from './modules/members/members.module';
 import { OnboardingsModule } from './modules/onboardings/onboardings.module';
 import { ParkingAttendantsModule } from './modules/parking-attendants/parking-attendants.module';
 import { ParkingCatalogModule } from './modules/parking-catalog/parking-catalog.module';
@@ -57,6 +59,8 @@ import { VehicleTypesModule } from './modules/vehicle-types/vehicle-types.module
     // Must come after AudienceModule: PermissionGuard runs once audiences are settled.
     AccessModule,
     UsersModule,
+    MembersModule,
+    AuditEventsModule,
     InternalModule,
     PropertiesModule,
     PropertyTypesModule,

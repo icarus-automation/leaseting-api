@@ -43,6 +43,11 @@ export function isDedicatedAppRole(role: string | null | undefined): boolean {
 
 export const PARKING_SESSION_LIFETIME_SECONDS = 60 * 60 * 24 * 30;
 
+export const INVITATION_LIFETIME_SECONDS = 60 * 60 * 24 * 7;
+
+export const DEACTIVATED_MEMBER_MESSAGE =
+  'Your access to this organization has been turned off. Ask its owner or an admin to turn it back on.';
+
 export const AUDIENCE_REJECTION: Record<DedicatedAppAudience, string> = {
   tenant: 'Use the Residence Care mobile app.',
   parking: 'Use the Leaseting Parking Terminal.',

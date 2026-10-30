@@ -1,0 +1,148 @@
+import { RequestMethod } from '@nestjs/common';
+import { AuditAction, AuditTargetType, Prisma } from '@prisma/client';
+
+import { collectRoutes } from '../../core/auth/route-inventory';
+import { AuditEventsController } from './audit-events.controller';
+import { AuditEventsService } from './audit-events.service';
+
+describe('AuditEventsService', () => {
+  const client = { auditEvent: { findMany: jest.fn(), count: jest.fn() } };
+  const service = new AuditEventsService({ organizationId: 'org-1', client } as never);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    client.auditEvent.findMany.mockResolvedValue([]);
+    client.auditEvent.count.mockResolvedValue(0);
+  });
+
+  it("writes the event with the change's own transaction client", async () => {
+    const tx = { auditEvent: { create: jest.fn() } };
+
+    await service.record(tx as never, {
+      organizationId: 'org-1',
+      action: AuditAction.MEMBER_ROLE_CHANGED,
+      actor: { id: 'user-1', name: 'Olive Owner', email: 'olive@example.com' },
+      target: { type: AuditTargetType.MEMBER, id: 'member-1', label: 'Mia <mia@example.com>' },
+      before: { role: 'member' },
+      after: { role: 'admin' },
+    });
+
+    expect(tx.auditEvent.create).toHaveBeenCalledWith({
+      data: {
+        organizationId: 'org-1',
+        action: 'MEMBER_ROLE_CHANGED',
+        actorUserId: 'user-1',
+        actorName: 'Olive Owner',
+        actorEmail: 'olive@example.com',
+        targetType: 'MEMBER',
+        targetId: 'member-1',
+        targetLabel: 'Mia <mia@example.com>',
+        before: { role: 'member' },
+        after: { role: 'admin' },
+      },
+    });
+  });
+
+  it('stores a missing before or after as SQL NULL', async () => {
+    const tx = { auditEvent: { create: jest.fn<Promise<void>, [{ data: Record<string, unknown> }]>(() => Promise.resolve()) } };
+
+    await service.record(tx as never, {
+      organizationId: 'org-1',
+      action: AuditAction.INVITATION_CREATED,
+      actor: null,
+      target: { type: AuditTargetType.INVITATION, id: 'inv-1' },
+    });
+
+    expect(tx.auditEvent.create.mock.calls[0][0].data).toMatchObject({
+      actorUserId: null,
+      before: Prisma.DbNull,
+      after: Prisma.DbNull,
+    });
+  });
+
+  it('pages the organization’s events, newest first', async () => {
+    client.auditEvent.count.mockResolvedValue(45);
+
+    await expect(service.getAuditEvents({ page: 3, limit: 20 })).resolves.toMatchObject({
+      meta: { total: 45, page: 3, limit: 20, lastPage: 3 },
+    });
+    expect(client.auditEvent.findMany).toHaveBeenCalledWith({
+      where: { organizationId: 'org-1' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: 40,
+      take: 20,
+    });
+  });
+
+  it('filters by actor, action and Manila days', async () => {
+    await service.getAuditEvents({
+      page: 1,
+      limit: 10,
+      actorId: 'user-1',
+      action: AuditAction.MEMBER_DEACTIVATED,
+      from: '2026-10-01',
+      to: '2026-10-31',
+    });
+
+    expect(client.auditEvent.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          organizationId: 'org-1',
+          actorUserId: 'user-1',
+          action: 'MEMBER_DEACTIVATED',
+          // Manila midnight is 16:00 UTC the day before.
+          createdAt: { gte: new Date('2026-09-30T16:00:00.000Z'), lt: new Date('2026-10-31T16:00:00.000Z') },
+        },
+      }),
+    );
+  });
+
+  it('refuses a date range that ends before it starts', async () => {
+    await expect(service.getAuditEvents({ page: 1, limit: 10, from: '2026-10-31', to: '2026-10-01' })).rejects.toThrow(
+      '`from` must be on or before `to`.',
+    );
+  });
+
+  it('maps rows to actor and target objects', async () => {
+    const createdAt = new Date('2026-10-30T01:00:00.000Z');
+    client.auditEvent.findMany.mockResolvedValue([
+      {
+        id: 'event-1',
+        organizationId: 'org-1',
+        action: 'INVITATION_REVOKED',
+        actorUserId: 'user-1',
+        actorName: 'Olive Owner',
+        actorEmail: 'olive@example.com',
+        targetType: 'INVITATION',
+        targetId: 'inv-1',
+        targetLabel: 'x@example.com',
+        before: { status: 'pending' },
+        after: { status: 'canceled' },
+        createdAt,
+      },
+    ]);
+    client.auditEvent.count.mockResolvedValue(1);
+
+    const { data } = await service.getAuditEvents({ page: 1, limit: 10 });
+
+    expect(data).toEqual([
+      {
+        id: 'event-1',
+        action: 'INVITATION_REVOKED',
+        actor: { id: 'user-1', name: 'Olive Owner', email: 'olive@example.com' },
+        target: { type: 'INVITATION', id: 'inv-1', label: 'x@example.com' },
+        before: { status: 'pending' },
+        after: { status: 'canceled' },
+        createdAt,
+      },
+    ]);
+  });
+});
+
+describe('AuditEventsController', () => {
+  it('only reads: no route edits or deletes an event', () => {
+    const routes = collectRoutes([AuditEventsController]);
+
+    expect(routes.map((route) => route.key)).toEqual([`${RequestMethod[RequestMethod.GET]} /audit-events`]);
+  });
+});

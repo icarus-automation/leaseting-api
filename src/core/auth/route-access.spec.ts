@@ -14,14 +14,31 @@ import { REQUIRED_PERMISSIONS_KEY, RequirePermission } from './require-permissio
 import { ROUTE_ACCESS_BASELINE } from './route-access-baseline.fixture';
 import { Route, collectControllers, collectRoutes } from './route-inventory';
 
-// AppModule imports the Better Auth instance and services that hash
-// passwords; both pull ESM-only packages and neither runs here.
+// AppModule imports the Better Auth instance, its server API wrapper, and
+// services that hash passwords; all pull ESM-only packages and none runs here.
 jest.mock('./auth', () => ({ auth: {} }));
+jest.mock('./organization-auth.service', () => ({ OrganizationAuthService: class {} }));
 jest.mock('better-auth/crypto', () => ({ hashPassword: jest.fn(), verifyPassword: jest.fn() }));
 
 /** Routes added after the baseline, with the roles that may call them. */
+const EVERY_SIGNED_IN_ROLE: readonly OrganizationMemberRole[] = ORGANIZATION_MEMBER_ROLES;
+
 const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRole[]> = {
   'GET /access/catalog': ['owner', 'admin', 'member'],
+  'GET /members': ['owner', 'admin', 'member'],
+  'PATCH /members/:memberId/role': ['owner', 'admin'],
+  'POST /members/:memberId/deactivate': ['owner', 'admin'],
+  'POST /members/:memberId/reactivate': ['owner', 'admin'],
+  // MembersService lets only the owner through; the permission gate is members:update.
+  'POST /members/:memberId/transfer-ownership': ['owner', 'admin'],
+  'GET /invitations': ['owner', 'admin', 'member'],
+  'POST /invitations': ['owner', 'admin'],
+  'POST /invitations/:invitationId/resend': ['owner', 'admin'],
+  'POST /invitations/:invitationId/revoke': ['owner', 'admin'],
+  // Public: the emailed token is the credential, and the invitee has no session yet.
+  'POST /invitations/preview': EVERY_SIGNED_IN_ROLE,
+  'POST /invitations/accept': EVERY_SIGNED_IN_ROLE,
+  'GET /audit-events': ['owner', 'admin'],
 };
 
 const reflector = new Reflector();
