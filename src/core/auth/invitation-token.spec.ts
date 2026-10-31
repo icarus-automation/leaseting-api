@@ -1,3 +1,4 @@
+import { env } from '../config/env.config';
 import {
   createInvitationToken,
   invitationAcceptUrl,
@@ -39,5 +40,9 @@ describe('invitation token', () => {
     expect(invitationAcceptUrl('id.sig', 'https://app.leaseting.com/')).toBe(
       'https://app.leaseting.com/accept-invite?token=id.sig',
     );
+  });
+
+  it('uses STAFF_APP_URL when the caller does not pass a base', () => {
+    expect(invitationAcceptUrl('id.sig')).toBe(`${env.STAFF_APP_URL}/accept-invite?token=id.sig`);
   });
 });

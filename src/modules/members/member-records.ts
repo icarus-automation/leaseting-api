@@ -40,7 +40,10 @@ export interface MemberResponse {
   name: string;
   email: string;
   image: string | null;
+  /** A system role's name, or a custom role's id. */
   role: string;
+  /** The role's label or custom name. Null only if the role no longer exists. */
+  roleName: string | null;
   audience: Audience;
   status: MemberAccessStatus;
   deactivatedAt: Date | null;
@@ -59,7 +62,7 @@ export function accessStatusOf(member: MemberRecord): MemberAccessStatus {
   return isOff ? 'DEACTIVATED' : 'ACTIVE';
 }
 
-export function toMemberResponse(member: MemberRecord): MemberResponse {
+export function toMemberResponse(member: MemberRecord, roleName: string | null): MemberResponse {
   return {
     id: member.id,
     userId: member.user.id,
@@ -67,6 +70,7 @@ export function toMemberResponse(member: MemberRecord): MemberResponse {
     email: member.user.email,
     image: member.user.image,
     role: member.role,
+    roleName,
     audience: audienceOf(member.role),
     status: accessStatusOf(member),
     deactivatedAt: member.deactivatedAt,

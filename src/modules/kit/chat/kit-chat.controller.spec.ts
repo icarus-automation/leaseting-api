@@ -3,30 +3,42 @@ import { KitChatRole } from '@prisma/client';
 import { KitChatController } from './kit-chat.controller';
 import type { KitStreamEvent } from './kit-chat-stream';
 
+/** The parts of an Express response the SSE transport touches. */
+interface FakeSseResponse {
+  headersSent: boolean;
+  writableEnded: boolean;
+  status(code: number): FakeSseResponse;
+  setHeader(): FakeSseResponse;
+  flushHeaders(): void;
+  write(chunk: string): boolean;
+  end(): void;
+  getHeader(): string | undefined;
+}
+
 function mockResponse() {
   const chunks: string[] = [];
-  const response = {
+  const response: FakeSseResponse = {
     headersSent: false,
     writableEnded: false,
-    status(this: { headersSent: boolean }, _code: number) {
-      return this;
+    status() {
+      return response;
     },
     setHeader() {
-      return this;
+      return response;
     },
     flushHeaders() {
-      this.headersSent = true;
+      response.headersSent = true;
     },
-    write(chunk: string) {
-      this.headersSent = true;
+    write(chunk) {
+      response.headersSent = true;
       chunks.push(chunk);
       return true;
     },
     end() {
-      this.writableEnded = true;
+      response.writableEnded = true;
     },
     getHeader() {
-      return this.headersSent ? 'text/event-stream; charset=utf-8' : undefined;
+      return response.headersSent ? 'text/event-stream; charset=utf-8' : undefined;
     },
   };
   return { response, chunks };
@@ -39,7 +51,7 @@ describe('KitChatController streaming transport', () => {
   it('writes incremental SSE events and skips the JSON envelope', async () => {
     const kitChat = {
       startConversationStream: jest.fn(
-        async (_author, _content, emit: (event: KitStreamEvent) => void) => {
+        (_author: unknown, _content: unknown, emit: (event: KitStreamEvent) => void): Promise<void> => {
           emit({ event: 'started', data: { status: 'started', mode: 'chat' } });
           emit({ event: 'delta', data: { text: 'Partial payments ' } });
           emit({ event: 'delta', data: { text: 'go on the bill itself.' } });
@@ -68,6 +80,7 @@ describe('KitChatController streaming transport', () => {
               },
             },
           });
+          return Promise.resolve();
         },
       ),
     };

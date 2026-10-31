@@ -40,6 +40,7 @@ import { PropertiesModule } from './modules/properties/properties.module';
 import { PropertyTypesModule } from './modules/property-types/property-types.module';
 import { RatePlansModule } from './modules/rate-plans/rate-plans.module';
 import { ReportsModule } from './modules/reports/reports.module';
+import { RolesModule } from './modules/roles/roles.module';
 import { SoaModule } from './modules/soa/soa.module';
 import { TenantsModule } from './modules/tenants/tenants.module';
 import { UsersModule } from './modules/users/users.module';
@@ -60,6 +61,7 @@ import { VehicleTypesModule } from './modules/vehicle-types/vehicle-types.module
     AccessModule,
     UsersModule,
     MembersModule,
+    RolesModule,
     AuditEventsModule,
     InternalModule,
     PropertiesModule,

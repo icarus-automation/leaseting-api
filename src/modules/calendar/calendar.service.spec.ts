@@ -62,9 +62,9 @@ describe('CalendarService', () => {
   it('bounds every source by organization, property and the requested exclusive range', async () => {
     await service.getEvents({ ...range, propertyId: 'property-1' });
     expect(client.lease.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ organizationId: 'org-1', unit: { propertyId: 'property-1' } }),
+      where: expect.objectContaining({ organizationId: 'org-1', unit: { propertyId: 'property-1' } }) as unknown,
     }));
-    const leaseQuery = client.lease.findMany.mock.calls[0][0];
+    const [[leaseQuery]] = client.lease.findMany.mock.calls as [[{ where: { OR: unknown[] } }]];
     expect(leaseQuery.where.OR).toContainEqual({ endDate: { gte: new Date(range.start), lt: new Date(range.end) } });
     expect(leaseQuery.where.OR).toContainEqual({ terminatedAt: {
       gte: new Date('2026-08-31T16:00:00Z'), lt: new Date('2026-09-30T16:00:00Z'),
@@ -74,9 +74,9 @@ describe('CalendarService', () => {
         organizationId: 'org-1', dueDate: { gte: new Date(range.start), lt: new Date(range.end) },
         lease: { unit: { propertyId: 'property-1' } },
       },
-      select: expect.objectContaining({ payments: { where: { voidedAt: null }, select: { amount: true } } }),
+      select: expect.objectContaining({ payments: { where: { voidedAt: null }, select: { amount: true } } }) as unknown,
     }));
-    const walkQuery = client.tenantOnboarding.findMany.mock.calls[0][0];
+    const [[walkQuery]] = client.tenantOnboarding.findMany.mock.calls as [[{ where: { OR: unknown[] } }]];
     expect(walkQuery.where).toMatchObject({
       organizationId: 'org-1', status: 'IN_PROGRESS', leaseId: null,
       unit: { propertyId: 'property-1', isArchived: false, property: { isArchived: false } },

@@ -16,20 +16,20 @@ class MemoryR2 {
     this.objects.set(key, { buffer, contentType });
   }
 
-  async getObject(key: string) {
+  getObject(key: string) {
     this.getObjectKeys.push(key);
     const obj = this.objects.get(key);
-    if (!obj) return null;
-    return {
+    if (!obj) return Promise.resolve(null);
+    return Promise.resolve({
       stream: Readable.from(obj.buffer),
       contentType: obj.contentType,
       contentLength: obj.buffer.length,
-    };
+    });
   }
 
-  async putObjectIfMissing(key: string, body: Buffer, contentType: string): Promise<void> {
-    if (this.objects.has(key)) return;
-    this.objects.set(key, { buffer: body, contentType });
+  putObjectIfMissing(key: string, body: Buffer, contentType: string): Promise<void> {
+    if (!this.objects.has(key)) this.objects.set(key, { buffer: body, contentType });
+    return Promise.resolve();
   }
 }
 
@@ -71,7 +71,7 @@ function pngWithSize(width: number, height: number): Buffer {
 async function bodyOf(media: LoadedMedia): Promise<Buffer> {
   if (Buffer.isBuffer(media.body)) return media.body;
   const chunks: Buffer[] = [];
-  for await (const chunk of media.body) {
+  for await (const chunk of media.body as AsyncIterable<Buffer | string>) {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
   return Buffer.concat(chunks);

@@ -7,6 +7,11 @@ import type { AiUsageService } from './ai-usage.service';
 
 const streamTextMock = jest.mocked(streamText);
 
+/** A text stream like the AI SDK's: deltas arriving one at a time. */
+async function* deltasOf(...deltas: string[]): AsyncGenerator<string> {
+  for (const delta of deltas) yield await Promise.resolve(delta);
+}
+
 function build() {
   const registry = {
     isConfigured: jest.fn().mockReturnValue(true),
@@ -38,10 +43,7 @@ beforeEach(() => jest.clearAllMocks());
 describe('AiService.streamText', () => {
   it('forwards incremental assistant text and records usage', async () => {
     streamTextMock.mockReturnValue({
-      textStream: (async function* () {
-        yield 'Partial ';
-        yield 'payments go on the bill.';
-      })(),
+      textStream: deltasOf('Partial ', 'payments go on the bill.'),
       text: Promise.resolve('Partial payments go on the bill.'),
       usage: Promise.resolve({ inputTokens: 12, outputTokens: 8 }),
     } as never);

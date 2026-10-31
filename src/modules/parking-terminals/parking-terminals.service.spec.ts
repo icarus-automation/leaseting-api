@@ -45,8 +45,8 @@ describe('ParkingTerminalsService', () => {
         name: 'Basement',
         propertyId: 'prop-1',
         isActive: true,
-      }),
-      include: expect.any(Object),
+      }) as unknown,
+      include: expect.any(Object) as unknown,
     });
     expect(result.propertyName).toBe('Brickstone');
   });
@@ -67,7 +67,7 @@ describe('ParkingTerminalsService', () => {
 
     expect(client.parkingTerminal.findMany).toHaveBeenCalledWith({
       where: { propertyId: 'prop-1' },
-      include: expect.any(Object),
+      include: expect.any(Object) as unknown,
     });
   });
 });

@@ -93,7 +93,7 @@ describe('ParkingSessionsService', () => {
         ATTENDANT,
       );
 
-      const data = client.parkingSession.create.mock.calls[0][0].data;
+      const [[{ data }]] = client.parkingSession.create.mock.calls as [[{ data: { ticketCode: string } }]];
       expect(data).toMatchObject({
         organizationId: 'org-1',
         terminalId: 'term-1',
@@ -159,7 +159,7 @@ describe('ParkingSessionsService', () => {
 
       expect(client.parkingSession.findMany).toHaveBeenCalledWith({
         where: { status: ParkingSessionStatus.OPEN },
-        include: expect.any(Object),
+        include: expect.any(Object) as unknown,
         orderBy: { entryAt: 'asc' },
       });
     });
@@ -312,7 +312,9 @@ describe('ParkingSessionsService', () => {
         ATTENDANT,
       );
 
-      const call = client.parkingSession.updateMany.mock.calls[0][0];
+      const [[call]] = client.parkingSession.updateMany.mock.calls as [
+        [{ where: unknown; data: { feeAmount: Prisma.Decimal; changeGiven: Prisma.Decimal } }],
+      ];
       expect(call.where).toEqual({ id: 'sess-1', status: ParkingSessionStatus.OPEN });
       expect(call.data).toMatchObject({
         status: ParkingSessionStatus.PAID,

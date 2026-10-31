@@ -67,7 +67,7 @@ class ProbeController {
 type ProbeHandler = Exclude<keyof ProbeController, 'constructor'>;
 
 describe('PermissionGuard', () => {
-  const prisma = { member: { findFirst: jest.fn() } };
+  const prisma = { member: { findFirst: jest.fn() }, organizationRole: { findMany: jest.fn() } };
   const guard = new PermissionGuard(new Reflector(), new AccessContextService(prisma as never));
 
   const contextFor = (handler: ProbeHandler, activeOrganizationId: string | null = 'org-1') => {
@@ -141,5 +141,49 @@ describe('PermissionGuard', () => {
     actAs('member');
 
     await expect(guard.canActivate(contextFor('getPublicRoles'))).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  describe('with a custom role', () => {
+    const CUSTOM_ROLE_ID = '0b9d6c3e-2f4a-4e8b-9c1d-7a5e3f2b1c60';
+
+    /** Custom role rows in memory, honoring the organization and role filters. */
+    const actAsCustomRole = (statement: Record<string, string[]>, roleOrganizationId = 'org-1') => {
+      prisma.member.findFirst.mockResolvedValue({ role: CUSTOM_ROLE_ID, organizationId: 'org-1' });
+      prisma.organizationRole.findMany.mockImplementation(
+        ({ where }: { where: { organizationId: string; role: { in: string[] } } }) =>
+          Promise.resolve(
+            where.organizationId === roleOrganizationId && where.role.in.includes(CUSTOM_ROLE_ID)
+              ? [{ role: CUSTOM_ROLE_ID, name: 'Collections clerk', permission: JSON.stringify(statement) }]
+              : [],
+          ),
+      );
+    };
+
+    it("allows exactly the routes the role's codes cover", async () => {
+      actAsCustomRole({ reports: ['view'], payments: ['view'] });
+
+      await expect(guard.canActivate(contextFor('getReports'))).resolves.toBe(true);
+      // payments:void is missing, so the route that needs both stays shut.
+      await expect(guard.canActivate(contextFor('voidPayment'))).rejects.toThrow('Insufficient permissions');
+    });
+
+    it('requires every listed permission, like a system role', async () => {
+      actAsCustomRole({ payments: ['view', 'void'] });
+
+      await expect(guard.canActivate(contextFor('voidPayment'))).resolves.toBe(true);
+      await expect(guard.canActivate(contextFor('getReports'))).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it("grants nothing from another organization's role with the same id", async () => {
+      actAsCustomRole({ reports: ['view'] }, 'org-2');
+
+      await expect(guard.canActivate(contextFor('getReports'))).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('denies a custom role without an active organization', async () => {
+      actAsCustomRole({ reports: ['view'] });
+
+      await expect(guard.canActivate(contextFor('getReports', null))).rejects.toBeInstanceOf(ForbiddenException);
+    });
   });
 });

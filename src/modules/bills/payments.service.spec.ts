@@ -70,7 +70,7 @@ describe('PaymentsService', () => {
 
     it('requires a collection memo', async () => {
       await expect(
-        service.recordPayment('bill-1', { ...body, notes: '   ' } as never, 'user-1'),
+        service.recordPayment('bill-1', { ...(body as object), notes: '   ' } as never, 'user-1'),
       ).rejects.toBeInstanceOf(UnprocessableEntityException);
       expect(client.bill.findFirst).not.toHaveBeenCalled();
     });

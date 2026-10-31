@@ -24,6 +24,18 @@ describe('LeasesService', () => {
     prisma as unknown as PrismaService,
   );
 
+  /** The rent columns of the first lease write a mock received. */
+  interface WrittenLease {
+    monthlyRent: Prisma.Decimal;
+    rentPricingBasis: PricingBasis;
+    rentFloorAreaSqm: Prisma.Decimal | null;
+    rentRatePerSqm: Prisma.Decimal | null;
+    notes?: string;
+    dueDay?: number;
+  }
+  const writtenLease = (mock: jest.Mock): WrittenLease =>
+    (mock.mock.calls as [[{ data: WrittenLease }]])[0][0].data;
+
   const createBody: CreateLeaseDTO = {
     unitId: 'unit-1',
     tenantId: 'tenant-1',
@@ -71,7 +83,7 @@ describe('LeasesService', () => {
       });
       client.tenant.findFirst.mockResolvedValue({ id: 'tenant-1' });
       client.lease.findFirst.mockResolvedValue(null);
-      client.lease.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      client.lease.create.mockImplementation(({ data }: { data: Record<string, unknown> }) => Promise.resolve({
         id: 'lease-1',
         rentCharges: null,
         terminatedAt: null,
@@ -91,7 +103,7 @@ describe('LeasesService', () => {
 
       const lease = await service.createLease({ ...createBody, monthlyRent: 3900.25 });
 
-      const data = client.lease.create.mock.calls[0][0].data;
+      const data = writtenLease(client.lease.create);
       expect(data.monthlyRent.equals(dec('3900.25'))).toBe(true);
       expect(data.rentPricingBasis).toBe(PricingBasis.FIXED);
       expect(data.rentFloorAreaSqm).toBeNull();
@@ -111,10 +123,10 @@ describe('LeasesService', () => {
 
       const lease = await service.createLease({ ...createBody, monthlyRent: 1 });
 
-      const data = client.lease.create.mock.calls[0][0].data;
+      const data = writtenLease(client.lease.create);
       expect(data.monthlyRent.equals(dec(29575))).toBe(true);
-      expect(data.rentFloorAreaSqm.equals(dec('45.5'))).toBe(true);
-      expect(data.rentRatePerSqm.equals(dec(650))).toBe(true);
+      expect(data.rentFloorAreaSqm?.equals(dec('45.5'))).toBe(true);
+      expect(data.rentRatePerSqm?.equals(dec(650))).toBe(true);
       expect(lease.monthlyRent.equals(dec(29575))).toBe(true);
       expect(lease.rentFloorAreaSqm).toBe(45.5);
       expect(lease.rentRatePerSqm).toBe(650);
@@ -130,9 +142,9 @@ describe('LeasesService', () => {
 
       await service.createLease({ ...createBody, monthlyRent: 1 });
 
-      const data = client.lease.create.mock.calls[0][0].data;
+      const data = writtenLease(client.lease.create);
       expect(data.monthlyRent.equals(dec(4500))).toBe(true);
-      expect(data.rentRatePerSqm.equals(dec(150))).toBe(true);
+      expect(data.rentRatePerSqm?.equals(dec(150))).toBe(true);
     });
 
     it('rounds 10.25 sqm at 10 half-up to 103', async () => {
@@ -145,7 +157,7 @@ describe('LeasesService', () => {
 
       await service.createLease({ ...createBody, monthlyRent: 1 });
 
-      expect(client.lease.create.mock.calls[0][0].data.monthlyRent.equals(dec(103))).toBe(true);
+      expect(writtenLease(client.lease.create).monthlyRent.equals(dec(103))).toBe(true);
     });
 
     it.each([
@@ -244,7 +256,7 @@ describe('LeasesService', () => {
 
     it('still patches notes and the due day on a per-sqm lease', async () => {
       client.lease.findFirst.mockResolvedValue(signed);
-      client.lease.update.mockImplementation(async ({ data }: { data: { notes?: string; dueDay?: number } }) => ({
+      client.lease.update.mockImplementation(({ data }: { data: { notes?: string; dueDay?: number } }) => Promise.resolve({
         ...signed,
         notes: data.notes,
         dueDay: data.dueDay,
@@ -254,7 +266,7 @@ describe('LeasesService', () => {
 
       const lease = await service.updateLease('lease-1', { notes: 'keep rent', dueDay: 7 });
 
-      const data = client.lease.update.mock.calls[0][0].data;
+      const data = writtenLease(client.lease.update);
       expect(data.notes).toBe('keep rent');
       expect(data.dueDay).toBe(7);
       expect(data.monthlyRent).toBeUndefined();
@@ -273,7 +285,7 @@ describe('LeasesService', () => {
         rentFloorAreaSqm: null,
         rentRatePerSqm: null,
       });
-      client.lease.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      client.lease.update.mockImplementation(({ data }: { data: Record<string, unknown> }) => Promise.resolve({
         ...signed,
         rentPricingBasis: PricingBasis.FIXED,
         rentFloorAreaSqm: null,
@@ -285,7 +297,7 @@ describe('LeasesService', () => {
 
       const lease = await service.updateLease('lease-1', { monthlyRent: 5000 });
 
-      expect(client.lease.update.mock.calls[0][0].data.monthlyRent).toBe(5000);
+      expect(writtenLease(client.lease.update).monthlyRent).toBe(5000);
       expect(lease.monthlyRent).toBe(5000);
       expect(lease.rentFloorAreaSqm).toBeNull();
     });

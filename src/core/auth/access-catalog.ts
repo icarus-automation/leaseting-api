@@ -15,6 +15,8 @@ export interface CatalogPermission {
   label: string;
   description: string;
   scopable: boolean;
+  /** A custom role may hold it. Codes marked `false` stay with owners and admins. */
+  grantable: boolean;
 }
 
 export interface CatalogGroup {
@@ -38,8 +40,8 @@ export interface AccessCatalog {
 }
 
 function toCatalogPermission(code: Permission): CatalogPermission {
-  const { label, description, scopable } = PERMISSION_METADATA[code];
-  return { code, label, description, scopable };
+  const { label, description, scopable, grantable } = PERMISSION_METADATA[code];
+  return { code, label, description, scopable, grantable };
 }
 
 export function buildAccessCatalog(): AccessCatalog {

@@ -106,6 +106,7 @@ Change the seed email/password in `prisma/seeds/index.ts` before using this in a
 | `GET` | `/api/v1/members` | `members:view` | List, search and filter members |
 | `PATCH`/`POST` | `/api/v1/members/:memberId/...` | `members:*` | Change role, deactivate, reactivate, transfer ownership |
 | `GET`/`POST` | `/api/v1/invitations...` | `members:*`, public accept | Invite, resend, revoke, list, preview, accept |
+| `GET`/`POST`/`PATCH`/`DELETE` | `/api/v1/roles...` | `roles:view`, `roles:manage` | List, get, create, edit, duplicate, switch and delete custom roles |
 | `GET` | `/api/v1/audit-events` | `members:update` | Read the organization's audit log |
 | `POST` | `/api/v1/internal/organizations` | Super admin | Create organization + owner account |
 | `GET` | `/api/v1/internal/organizations` | Super admin | List organizations |
@@ -114,7 +115,7 @@ Change the seed email/password in `prisma/seeds/index.ts` before using this in a
 
 `/api/v1/auth/sign-up/email` is disabled -- accounts are provisioned via seeding,
 the `/internal/organizations` endpoints above, or an accepted invitation. Request
-and response shapes for the team, invitation and audit routes:
+and response shapes for the team, invitation, role and audit routes:
 `docs/fe-access-api.md`.
 
 Full Better Auth route list (organization plugin, sign-out, etc.) is mounted

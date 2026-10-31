@@ -10,7 +10,7 @@ describe('ensureDefaultChargeItems', () => {
     expect(createMany).toHaveBeenCalledWith({
       data: expect.arrayContaining([
         expect.objectContaining({ organizationId: 'org-1', name: 'Late fee', billType: BillType.OTHER }),
-      ]),
+      ]) as unknown,
       skipDuplicates: true,
     });
   });

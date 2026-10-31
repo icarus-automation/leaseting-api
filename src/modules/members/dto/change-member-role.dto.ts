@@ -1,9 +1,7 @@
-import { IsIn } from 'class-validator';
-
-import { ASSIGNABLE_ROLES } from '../member-policy';
-import type { AssignableRole } from '../member-policy';
+import { IsAssignableRoleId } from '../../roles/role-id';
 
 export class ChangeMemberRoleDTO {
-  @IsIn(ASSIGNABLE_ROLES)
-  role!: AssignableRole;
+  /** `admin`, `member`, or the id of an active custom role. */
+  @IsAssignableRoleId()
+  role!: string;
 }

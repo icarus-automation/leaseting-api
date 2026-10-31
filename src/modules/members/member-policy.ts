@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException } from '@nes
 import { MemberStatus } from '@prisma/client';
 
 import { isDedicatedAppRole } from '../../core/auth/organization-roles';
+import type { Permission } from '../../core/auth/permissions';
 
 /**
  * Who may change whom in an organization. Every member and invitation change
@@ -9,7 +10,10 @@ import { isDedicatedAppRole } from '../../core/auth/organization-roles';
  * the rows they need.
  */
 
-/** Roles an invitation or a role change may give. Ownership moves only by transfer. */
+/**
+ * System roles an invitation or a role change may give. Ownership moves only
+ * by transfer. A role change may also give an active custom role.
+ */
 export const ASSIGNABLE_ROLES = ['admin', 'member'] as const;
 
 export type AssignableRole = (typeof ASSIGNABLE_ROLES)[number];
@@ -25,6 +29,13 @@ export interface PolicyMember {
   status: MemberStatus;
 }
 
+/** The role a change would give: a system role, or a custom role by its id. */
+export interface RoleGrant {
+  id: string;
+  isActive: boolean;
+  permissions: readonly Permission[];
+}
+
 export const MEMBER_POLICY_MESSAGES = {
   roleAboveYourOwn: "You can't give someone a role above your own.",
   ownRole: "You can't change your own role. Ask the owner or another admin.",
@@ -34,6 +45,7 @@ export const MEMBER_POLICY_MESSAGES = {
   dedicatedAppTarget:
     'Tenants and parking attendants are managed from their tenant and parking attendant pages, not the team.',
   sameRole: 'This person already has that role.',
+  inactiveRole: 'This role is inactive. Turn it back on before giving it to anyone.',
   lastOwner: 'The organization needs an owner. Transfer ownership to someone else first.',
   alreadyDeactivated: 'This person is already deactivated.',
   notDeactivated: 'This person is not deactivated.',
@@ -72,17 +84,32 @@ function assertAnotherOwnerRemains(target: PolicyMember, activeOwnerCount: numbe
   if (isActiveOwner && activeOwnerCount <= 1) throw new ConflictException(MEMBER_POLICY_MESSAGES.lastOwner);
 }
 
+/**
+ * A role above your own outranks yours or grants a permission you lack, so a
+ * custom role is weighed by its permissions. `actorPermissions` are the
+ * actor's own in this organization.
+ */
+function assertCanGive(actor: PolicyMember, role: RoleGrant, actorPermissions: readonly Permission[]): void {
+  assertCanAssignRole(actor, role.id);
+  if (role.permissions.some((permission) => !actorPermissions.includes(permission))) {
+    throw new ForbiddenException(MEMBER_POLICY_MESSAGES.roleAboveYourOwn);
+  }
+}
+
 export function assertCanChangeRole(
   actor: PolicyMember,
   target: PolicyMember,
-  role: AssignableRole,
+  role: RoleGrant,
   activeOwnerCount: number,
+  actorPermissions: readonly Permission[],
 ): void {
   if (actor.id === target.id) throw new ForbiddenException(MEMBER_POLICY_MESSAGES.ownRole);
   assertStaffTarget(target);
   assertOutranksTarget(actor, target);
-  assertCanAssignRole(actor, role);
-  if (target.role === role) throw new ConflictException(MEMBER_POLICY_MESSAGES.sameRole);
+  assertCanGive(actor, role, actorPermissions);
+  if (target.role === role.id) throw new ConflictException(MEMBER_POLICY_MESSAGES.sameRole);
+  // Members who already hold an inactive role keep it; nobody new gets it.
+  if (!role.isActive) throw new ConflictException(MEMBER_POLICY_MESSAGES.inactiveRole);
   assertAnotherOwnerRemains(target, activeOwnerCount);
 }
 

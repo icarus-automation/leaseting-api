@@ -1,9 +1,11 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { MemberStatus } from '@prisma/client';
 
+import { Permission, permissionsOf } from '../../core/auth/permissions';
 import {
   MEMBER_POLICY_MESSAGES,
   PolicyMember,
+  RoleGrant,
   assertCanAssignRole,
   assertCanChangeRole,
   assertCanDeactivate,
@@ -26,6 +28,33 @@ const staff = member('member');
 const tenant = member('tenant');
 const attendant = member('parking_attendant');
 
+const LEASING_AGENT_ID = '6f1c2a9e-4b7d-4c1e-9a3f-2d8b5e7c1a40';
+const leasingAgent: RoleGrant = {
+  id: LEASING_AGENT_ID,
+  isActive: true,
+  permissions: ['tenants:view', 'leases:view', 'leases:manage'],
+};
+const agent = member(LEASING_AGENT_ID);
+
+/** A system role grant, with the permissions the role really holds. */
+const systemGrant = (role: string): RoleGrant => ({ id: role, isActive: true, permissions: permissionsOf(role) });
+
+/** Replays a change by `actor`, who holds exactly their own role's permissions unless told otherwise. */
+const changeRole = (
+  actor: PolicyMember,
+  target: PolicyMember,
+  role: string | RoleGrant,
+  activeOwnerCount: number,
+  actorPermissions: readonly Permission[] = permissionsOf(actor.role),
+) =>
+  assertCanChangeRole(
+    actor,
+    target,
+    typeof role === 'string' ? systemGrant(role) : role,
+    activeOwnerCount,
+    actorPermissions,
+  );
+
 describe('member policy', () => {
   describe('assigning a role', () => {
     it('refuses a role above your own', () => {
@@ -44,55 +73,88 @@ describe('member policy', () => {
 
   describe('changing a role', () => {
     it('refuses your own role', () => {
-      expect(() => assertCanChangeRole(owner, owner, 'admin', 2)).toThrow(
+      expect(() => changeRole(owner, owner, 'admin', 2)).toThrow(
         new ForbiddenException(MEMBER_POLICY_MESSAGES.ownRole),
       );
-      expect(() => assertCanChangeRole(admin, admin, 'member', 1)).toThrow(ForbiddenException);
+      expect(() => changeRole(admin, admin, 'member', 1)).toThrow(ForbiddenException);
     });
 
     it('stops an admin from changing another admin or an owner', () => {
-      expect(() => assertCanChangeRole(admin, otherAdmin, 'member', 1)).toThrow(
+      expect(() => changeRole(admin, otherAdmin, 'member', 1)).toThrow(
         new ForbiddenException(MEMBER_POLICY_MESSAGES.ownerOrAdminTarget),
       );
-      expect(() => assertCanChangeRole(admin, owner, 'admin', 1)).toThrow(ForbiddenException);
+      expect(() => changeRole(admin, owner, 'admin', 1)).toThrow(ForbiddenException);
     });
 
     it('lets the owner demote an admin, and an admin promote a member to admin', () => {
-      expect(() => assertCanChangeRole(owner, admin, 'member', 1)).not.toThrow();
-      expect(() => assertCanChangeRole(admin, staff, 'admin', 1)).not.toThrow();
+      expect(() => changeRole(owner, admin, 'member', 1)).not.toThrow();
+      expect(() => changeRole(admin, staff, 'admin', 1)).not.toThrow();
     });
 
     it('refuses to demote an owner when no other active owner would remain', () => {
       // The count comes from the locked owner rows: here the target is the only active owner left.
-      expect(() => assertCanChangeRole(owner, secondOwner, 'admin', 1)).toThrow(
+      expect(() => changeRole(owner, secondOwner, 'admin', 1)).toThrow(
         new ConflictException(MEMBER_POLICY_MESSAGES.lastOwner),
       );
     });
 
     it('lets the owner change a deactivated owner without counting them', () => {
-      expect(() => assertCanChangeRole(owner, member('owner', MemberStatus.DEACTIVATED), 'admin', 1)).not.toThrow();
+      expect(() => changeRole(owner, member('owner', MemberStatus.DEACTIVATED), 'admin', 1)).not.toThrow();
     });
 
     it('lets one owner demote another while an owner remains', () => {
-      expect(() => assertCanChangeRole(owner, secondOwner, 'admin', 2)).not.toThrow();
+      expect(() => changeRole(owner, secondOwner, 'admin', 2)).not.toThrow();
     });
 
     it('refuses a role above your own even on someone you outrank', () => {
-      expect(() => assertCanChangeRole(admin, staff, 'owner' as never, 1)).toThrow(
+      expect(() => changeRole(admin, staff, 'owner', 1)).toThrow(
         new ForbiddenException(MEMBER_POLICY_MESSAGES.roleAboveYourOwn),
       );
     });
 
     it('refuses a no-op change', () => {
-      expect(() => assertCanChangeRole(owner, staff, 'member', 1)).toThrow(
+      expect(() => changeRole(owner, staff, 'member', 1)).toThrow(
         new ConflictException(MEMBER_POLICY_MESSAGES.sameRole),
       );
     });
 
     it.each([tenant, attendant])('leaves $role accounts to their own pages', (target) => {
-      expect(() => assertCanChangeRole(owner, target, 'member', 1)).toThrow(
+      expect(() => changeRole(owner, target, 'member', 1)).toThrow(
         new BadRequestException(MEMBER_POLICY_MESSAGES.dedicatedAppTarget),
       );
+    });
+
+    describe('with a custom role', () => {
+      it('lets an admin give an active custom role, and move its holder to another role', () => {
+        expect(() => changeRole(admin, staff, leasingAgent, 1)).not.toThrow();
+        expect(() => changeRole(admin, agent, 'member', 1)).not.toThrow();
+        expect(() => changeRole(owner, agent, 'admin', 1)).not.toThrow();
+      });
+
+      it('refuses an inactive custom role, but not before the who-may-change-whom checks', () => {
+        const inactive = { ...leasingAgent, isActive: false };
+
+        expect(() => changeRole(admin, staff, inactive, 1)).toThrow(
+          new ConflictException(MEMBER_POLICY_MESSAGES.inactiveRole),
+        );
+        expect(() => changeRole(admin, otherAdmin, inactive, 1)).toThrow(
+          new ForbiddenException(MEMBER_POLICY_MESSAGES.ownerOrAdminTarget),
+        );
+      });
+
+      it('refuses a custom role that grants a permission the actor lacks', () => {
+        const withoutLeases = permissionsOf('admin').filter((permission) => permission !== 'leases:manage');
+
+        expect(() => changeRole(admin, staff, leasingAgent, 1, withoutLeases)).toThrow(
+          new ForbiddenException(MEMBER_POLICY_MESSAGES.roleAboveYourOwn),
+        );
+      });
+
+      it('refuses giving someone the custom role they already hold', () => {
+        expect(() => changeRole(admin, agent, leasingAgent, 1)).toThrow(
+          new ConflictException(MEMBER_POLICY_MESSAGES.sameRole),
+        );
+      });
     });
   });
 

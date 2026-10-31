@@ -48,7 +48,7 @@ describe('ParkingShiftsService', () => {
 
     expect(client.parkingShift.create).toHaveBeenCalledWith({
       data: { organizationId: 'org-1', terminalId: 'term-1', attendantId: ATTENDANT },
-      include: expect.any(Object),
+      include: expect.any(Object) as unknown,
     });
     expect(result.propertyName).toBe('Brickstone');
     expect(result.status).toBe(ParkingShiftStatus.OPEN);
@@ -136,7 +136,7 @@ describe('ParkingShiftsService', () => {
       data: expect.objectContaining({
         status: ParkingShiftStatus.DECLARED,
         note: 'short by 20',
-      }),
+      }) as unknown,
     });
     expect(result.expectedCash).toBe('320.50');
     expect(result.declaredCash).toBe('300.00');

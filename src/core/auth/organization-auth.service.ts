@@ -7,7 +7,9 @@ import { fromNodeHeaders } from 'better-auth/node';
 import type { IncomingHttpHeaders } from 'node:http';
 
 import { PrismaService } from '../database/prisma.service';
+import { runAcceptInvitationSession } from './accept-invitation-session';
 import { auth } from './auth';
+import { registerGoogleOrgAuth } from './google-auth';
 import { surfaceInvitationEmailFailure } from './invitation-email.hook';
 import type { OrganizationMemberRole } from './organization-roles';
 
@@ -90,9 +92,13 @@ export class OrganizationAuthService {
     await this.call(() => auth.api.cancelInvitation({ headers: fromNodeHeaders(headers), body: { invitationId } }));
   }
 
+  /**
+   * `role` is a system role or a custom role's id; with dynamic access control
+   * on, Better Auth refuses a name that is neither.
+   */
   updateMemberRole(
     headers: IncomingHttpHeaders,
-    input: { organizationId: string; memberId: string; role: OrganizationMemberRole },
+    input: { organizationId: string; memberId: string; role: string },
   ): Promise<AuthMember> {
     return this.call(() => auth.api.updateMemberRole({ headers: fromNodeHeaders(headers), body: input }));
   }
@@ -104,7 +110,7 @@ export class OrganizationAuthService {
    */
   async acceptInvitation(userId: string, invitationId: string): Promise<AuthMember> {
     const context = await auth.$context;
-    const session = await context.internalAdapter.createSession(userId);
+    const session = await runAcceptInvitationSession(() => context.internalAdapter.createSession(userId));
 
     const { member } = await this.call(() =>
       auth.api.acceptInvitation({
@@ -128,3 +134,5 @@ export class OrganizationAuthService {
     }
   }
 }
+
+registerGoogleOrgAuth((client) => new OrganizationAuthService(client as unknown as PrismaService));

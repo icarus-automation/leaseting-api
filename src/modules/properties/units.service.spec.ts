@@ -14,6 +14,15 @@ describe('UnitsService', () => {
 
   const service = new UnitsService({ client, organizationId: 'org-1' } as unknown as TenantPrismaService);
 
+  /** The pricing columns of the first unit write a mock received. */
+  interface WrittenUnit {
+    monthlyRent: number | null;
+    pricingBasis: PricingBasis;
+    floorAreaSqm: Prisma.Decimal | null;
+    ratePerSqmOverride: Prisma.Decimal | null;
+  }
+  const writtenUnit = (mock: jest.Mock): WrittenUnit => (mock.mock.calls as [[{ data: WrittenUnit }]])[0][0].data;
+
   const baseUnit = {
     id: 'unit-1',
     unitNo: '103',
@@ -76,10 +85,9 @@ describe('UnitsService', () => {
         propertyId: 'prop-1',
         property: { defaultRatePerSqm: new Prisma.Decimal(200) },
       });
-      client.unit.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
-        ...baseUnit,
-        ...data,
-      }));
+      client.unit.create.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
+        Promise.resolve({ ...baseUnit, ...data }),
+      );
 
       const unit = await service.createUnit('floor-1', { unitNo: '101', monthlyRent: 4800 });
 
@@ -89,7 +97,7 @@ describe('UnitsService', () => {
       expect(unit.ratePerSqmOverride).toBeNull();
       expect(unit.computedMonthlyRent).toBeNull();
       expect(unit.effectiveRatePerSqm).toBe(200);
-      const data = client.unit.create.mock.calls[0][0].data;
+      const data = writtenUnit(client.unit.create);
       expect(data.monthlyRent).toBe(4800);
       expect(data.pricingBasis).toBe(PricingBasis.FIXED);
       expect(data.floorAreaSqm).toBeNull();
@@ -102,10 +110,9 @@ describe('UnitsService', () => {
         propertyId: 'prop-1',
         property: { defaultRatePerSqm: new Prisma.Decimal(650) },
       });
-      client.unit.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
-        ...baseUnit,
-        ...data,
-      }));
+      client.unit.create.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
+        Promise.resolve({ ...baseUnit, ...data }),
+      );
 
       const unit = await service.createUnit('floor-1', {
         unitNo: '108',
@@ -119,8 +126,8 @@ describe('UnitsService', () => {
       expect(unit.effectiveRatePerSqm).toBe(650);
       expect(unit.floorAreaSqm).toBe(45.5);
       expect(unit.ratePerSqmOverride).toBeNull();
-      const data = client.unit.create.mock.calls[0][0].data;
-      expect(data.floorAreaSqm.toNumber()).toBe(45.5);
+      const data = writtenUnit(client.unit.create);
+      expect(data.floorAreaSqm?.toNumber()).toBe(45.5);
       expect(data.ratePerSqmOverride).toBeNull();
       expect(data.pricingBasis).toBe(PricingBasis.PER_SQM);
     });
@@ -131,10 +138,9 @@ describe('UnitsService', () => {
         propertyId: 'prop-1',
         property: { defaultRatePerSqm: new Prisma.Decimal(200) },
       });
-      client.unit.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
-        ...baseUnit,
-        ...data,
-      }));
+      client.unit.create.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
+        Promise.resolve({ ...baseUnit, ...data }),
+      );
 
       const unit = await service.createUnit('floor-1', {
         unitNo: '106',
@@ -145,7 +151,7 @@ describe('UnitsService', () => {
 
       expect(unit.computedMonthlyRent).toBe(4500);
       expect(unit.effectiveRatePerSqm).toBe(150);
-      expect(client.unit.create.mock.calls[0][0].data.ratePerSqmOverride.toNumber()).toBe(150);
+      expect(writtenUnit(client.unit.create).ratePerSqmOverride?.toNumber()).toBe(150);
     });
 
     it.each([
@@ -179,18 +185,16 @@ describe('UnitsService', () => {
         ratePerSqmOverride: new Prisma.Decimal(650),
         property: { defaultRatePerSqm: new Prisma.Decimal(200) },
       });
-      client.unit.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
-        ...baseUnit,
-        pricingBasis: PricingBasis.PER_SQM,
-        ...data,
-      }));
+      client.unit.update.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
+        Promise.resolve({ ...baseUnit, pricingBasis: PricingBasis.PER_SQM, ...data }),
+      );
 
       const unit = await service.updateUnit('unit-1', { floorAreaSqm: 50 });
 
       expect(unit.computedMonthlyRent).toBe(32500);
       expect(unit.floorAreaSqm).toBe(50);
-      expect(client.unit.update.mock.calls[0][0].data.floorAreaSqm.toNumber()).toBe(50);
-      expect(client.unit.update.mock.calls[0][0].data.ratePerSqmOverride.toNumber()).toBe(650);
+      expect(writtenUnit(client.unit.update).floorAreaSqm?.toNumber()).toBe(50);
+      expect(writtenUnit(client.unit.update).ratePerSqmOverride?.toNumber()).toBe(650);
       expect(client.lease.update).not.toHaveBeenCalled();
       expect(client.bill.update).not.toHaveBeenCalled();
     });

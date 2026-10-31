@@ -78,9 +78,9 @@ describe('LateFeeRuleService', () => {
       fee: { kind: 'PERCENT', percent: 5 },
     });
 
-    const upserted = client.lateFeeRule.upsert.mock.calls[0][0] as {
-      create: { percentRate: Prisma.Decimal; fixedAmount: null; isEnabled: boolean };
-    };
+    const [[upserted]] = client.lateFeeRule.upsert.mock.calls as [
+      [{ create: { percentRate: Prisma.Decimal; fixedAmount: null; isEnabled: boolean } }],
+    ];
     expect(upserted.create.isEnabled).toBe(true);
     expect(upserted.create.fixedAmount).toBeNull();
     expect(upserted.create.percentRate.toString()).toBe('0.05');

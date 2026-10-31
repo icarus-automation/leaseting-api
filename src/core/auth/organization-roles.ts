@@ -11,8 +11,14 @@ export type OrganizationMemberRole = (typeof ORGANIZATION_MEMBER_ROLES)[number];
 export const TENANT_ROLE = 'tenant' satisfies OrganizationMemberRole;
 export const PARKING_ATTENDANT_ROLE = 'parking_attendant' satisfies OrganizationMemberRole;
 
-export const STAFF_ROLES: OrganizationMemberRole[] = ['owner', 'admin', 'member'];
+/** Every other role, custom roles included, is staff. */
+export const DEDICATED_APP_ROLES: OrganizationMemberRole[] = [TENANT_ROLE, PARKING_ATTENDANT_ROLE];
 export const FINANCIAL_MUTATION_ROLES: OrganizationMemberRole[] = ['owner', 'admin'];
+
+/** One of the five built-in roles. Any other role name is a custom role's id. */
+export function isSystemRole(role: string): role is OrganizationMemberRole {
+  return (ORGANIZATION_MEMBER_ROLES as readonly string[]).includes(role);
+}
 
 export type Audience = 'staff' | 'tenant' | 'parking';
 

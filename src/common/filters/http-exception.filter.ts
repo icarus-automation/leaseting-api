@@ -15,9 +15,18 @@ type ErrorBody = {
   statusCode: number;
   message: string | string[];
   error: string;
+  /** Machine-readable reason, when the exception names one, e.g. `ROLE_IN_USE`. */
+  code?: string;
+  /** Facts about the refusal the client can act on, e.g. `{ memberCount: 3 }`. */
+  details?: Record<string, unknown>;
   path: string;
   timestamp: string;
 };
+
+type NormalizedError = Pick<ErrorBody, 'message' | 'error' | 'code' | 'details'> & { status: number };
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 @Catch()
 export class HttpExceptionFilter implements ExceptionFilter {
@@ -28,7 +37,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
 
-    const { status, message, error } = this.normalize(exception);
+    const { status, message, error, code, details } = this.normalize(exception);
 
     if (status >= 500) this.logger.error(exception);
 
@@ -47,6 +56,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
       statusCode: status,
       message,
       error,
+      ...(code !== undefined && { code }),
+      ...(details !== undefined && { details }),
       path: request.url,
       timestamp: new Date().toISOString(),
     };
@@ -54,11 +65,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
     response.status(status).json(body);
   }
 
-  private normalize(exception: unknown): {
-    status: number;
-    message: string | string[];
-    error: string;
-  } {
+  private normalize(exception: unknown): NormalizedError {
     if (exception instanceof HttpException) {
       const res = exception.getResponse();
       const status = exception.getStatus();
@@ -67,11 +74,13 @@ export class HttpExceptionFilter implements ExceptionFilter {
         return { status, message: res, error: exception.name };
       }
 
-      const body = res as { message?: string | string[]; error?: string };
+      const body = res as { message?: string | string[]; error?: string; code?: unknown; details?: unknown };
       return {
         status,
         message: body.message ?? exception.message,
         error: body.error ?? exception.name,
+        ...(typeof body.code === 'string' && { code: body.code }),
+        ...(isPlainObject(body.details) && { details: body.details }),
       };
     }
 

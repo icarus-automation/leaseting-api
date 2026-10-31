@@ -173,7 +173,8 @@ export class AiService {
       for await (const delta of result.textStream) {
         if (delta) onDelta(delta);
       }
-      if (streamError) throw streamError;
+      // Rethrown as reported, so the catch below classifies the provider's own error.
+      if (streamError) throw streamError as Error;
 
       const reply = (await result.text).trim();
       await this.record(request, resolved, {

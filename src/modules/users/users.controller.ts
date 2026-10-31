@@ -19,7 +19,10 @@ export interface CurrentUserResponse {
   email: string;
   image?: string | null;
   role?: string | null;
+  /** A system role's name, or a custom role's id. */
   organizationRole: string | null;
+  /** The role's label or custom name. */
+  organizationRoleName: string | null;
   audience: Audience;
   /** Permission codes in the active organization. Empty for app-only accounts. */
   permissions: readonly Permission[];
@@ -49,6 +52,7 @@ export class UsersController {
       image: session.user.image,
       role: Array.isArray(systemRole) ? systemRole[0] : systemRole,
       organizationRole: access.role,
+      organizationRoleName: access.roleName,
       audience: access.audience,
       permissions: access.permissions,
       features: {

@@ -8,7 +8,8 @@ import { OrganizationMemberRole, PARKING_ATTENDANT_ROLE, TENANT_ROLE } from './o
  * Every staff permission, as `area: actions`. A permission code is
  * `area:action`, e.g. `payments:void`. This file is the single source of
  * truth: add the action here, describe it in PERMISSION_METADATA (the
- * compiler insists), and decide which system roles hold it.
+ * compiler insists), decide whether custom roles may hold it, and decide which
+ * system roles hold it.
  */
 export const PERMISSION_STATEMENT = {
   properties: ['view', 'manage'],
@@ -44,6 +45,10 @@ export const ALL_PERMISSIONS: readonly Permission[] = Object.entries(PERMISSION_
   ([area, actions]) => actions.map((action) => `${area}:${action}` as Permission),
 );
 
+export function isPermission(code: string): code is Permission {
+  return (ALL_PERMISSIONS as readonly string[]).includes(code);
+}
+
 /** UI sections, in display order. */
 export const PERMISSION_GROUPS = [
   { id: 'properties', label: 'Properties' },
@@ -66,6 +71,12 @@ export interface PermissionMetadata {
   description: string;
   /** Property-bound: will narrow to a person's assigned properties once property limits ship. */
   scopable: boolean;
+  /**
+   * A custom role may hold it. Team administration is not grantable: it maps
+   * onto Better Auth's own member, invitation and role checks, which only the
+   * owner and admin roles pass, and the audit log is gated on it.
+   */
+  grantable: boolean;
 }
 
 export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
@@ -74,48 +85,56 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
     label: 'View properties',
     description: 'See properties, floors, floor plans, and property types.',
     scopable: true,
+    grantable: true,
   },
   'properties:manage': {
     group: 'properties',
     label: 'Manage properties',
     description: 'Add, edit, and archive properties and their floors.',
     scopable: true,
+    grantable: true,
   },
   'units:view': {
     group: 'properties',
     label: 'View units',
     description: 'See units, their status, and their rent rates.',
     scopable: true,
+    grantable: true,
   },
   'units:manage': {
     group: 'properties',
     label: 'Manage units',
     description: 'Add, edit, and archive units.',
     scopable: true,
+    grantable: true,
   },
   'tenants:view': {
     group: 'tenants',
     label: 'View tenants',
     description: 'See tenant profiles, payment risk, and Residence Care access.',
     scopable: true,
+    grantable: true,
   },
   'tenants:manage': {
     group: 'tenants',
     label: 'Manage tenants',
     description: 'Add, edit, and archive tenants, and upload or delete their documents.',
     scopable: true,
+    grantable: true,
   },
   'tenants:manage_access': {
     group: 'tenants',
     label: 'Manage Residence Care access',
     description: "Turn on, reset, disable, or restore a tenant's Residence Care login.",
     scopable: true,
+    grantable: true,
   },
   'leases:view': {
     group: 'tenants',
     label: 'View leases',
     description: 'See leases and move-in onboardings.',
     scopable: true,
+    grantable: true,
   },
   'leases:manage': {
     group: 'tenants',
@@ -123,12 +142,14 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
     description:
       'Create, edit, and terminate leases, and run move-in onboardings. Finishing an onboarding posts the opening bills and move-in payments.',
     scopable: true,
+    grantable: true,
   },
   'bills:view': {
     group: 'billing',
     label: 'View bills',
     description: 'See bills, billing totals, charge items, and the late fee rule.',
     scopable: true,
+    grantable: true,
   },
   'bills:manage': {
     group: 'billing',
@@ -136,162 +157,189 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
     description:
       'Create, edit, and delete bills, scan bill photos, text payment reminders, and run rent, late fee, and utility billing.',
     scopable: true,
+    grantable: true,
   },
   'soa:view': {
     group: 'billing',
     label: 'View statements of account',
     description: 'See and download statements of account.',
     scopable: true,
+    grantable: true,
   },
   'soa:manage': {
     group: 'billing',
     label: 'Send statements of account',
     description: 'Generate statements of account and text them to tenants.',
     scopable: true,
+    grantable: true,
   },
   'payments:view': {
     group: 'payments',
     label: 'View payments',
     description: 'See payments, proof of payment, and the accounts tenants pay into.',
     scopable: true,
+    grantable: true,
   },
   'payments:record': {
     group: 'payments',
     label: 'Record payments',
     description: 'Record money received against a bill.',
     scopable: true,
+    grantable: true,
   },
   'payments:void': {
     group: 'payments',
     label: 'Void payments',
     description: 'Reverse a confirmed payment. The payment and the reason stay in its history.',
     scopable: true,
+    grantable: true,
   },
   'payment_submissions:view': {
     group: 'payments',
     label: 'View payment submissions',
     description: 'See payments tenants report through Residence Care, with their proof.',
     scopable: true,
+    grantable: true,
   },
   'payment_submissions:review': {
     group: 'payments',
     label: 'Review payment submissions',
     description: 'Approve or reject payments tenants report through Residence Care.',
     scopable: true,
+    grantable: true,
   },
   'payment_destinations:manage': {
     group: 'payments',
     label: 'Manage payment destinations',
     description: 'Add, edit, and reorder the accounts and wallets tenants pay into.',
     scopable: true,
+    grantable: true,
   },
   'maintenance_requests:view': {
     group: 'maintenance',
     label: 'View maintenance requests',
     description: 'See maintenance requests from tenants, with their photos.',
     scopable: true,
+    grantable: true,
   },
   'maintenance_requests:manage': {
     group: 'maintenance',
     label: 'Handle maintenance requests',
     description: 'Start and resolve maintenance requests.',
     scopable: true,
+    grantable: true,
   },
   'parking:view': {
     group: 'parking',
     label: 'View parking',
     description: 'See parking sessions, shifts, terminals, rate plans, vehicle types, and parking rules.',
     scopable: true,
+    grantable: true,
   },
   'parking:void': {
     group: 'parking',
     label: 'Void parking sessions',
     description: 'Cancel a parking session. The reason stays on record.',
     scopable: true,
+    grantable: true,
   },
   'parking:confirm_shift': {
     group: 'parking',
     label: 'Confirm parking shifts',
     description: 'Confirm the cash an attendant declared at the end of a shift.',
     scopable: true,
+    grantable: true,
   },
   'parking_setup:manage': {
     group: 'parking',
     label: 'Manage parking setup',
     description: 'Edit rate plans, vehicle types, parking rules, and terminals.',
     scopable: false,
+    grantable: true,
   },
   'parking_attendants:manage': {
     group: 'parking',
     label: 'Manage parking attendants',
     description: 'Create attendant logins, set their passwords, and turn them on or off.',
     scopable: false,
+    grantable: true,
   },
   'reports:view': {
     group: 'insights',
     label: 'View reports',
     description: 'See collections, aging, occupancy, delinquency, revenue, and parking reports.',
     scopable: true,
+    grantable: true,
   },
   'kit:use': {
     group: 'insights',
     label: 'Use Kit',
     description: 'Ask Kit about your records, run its checks, and download the documents it makes.',
     scopable: true,
+    grantable: true,
   },
   'organization:view': {
     group: 'organization',
     label: 'View organization profile',
     description: 'See the company name, address, and logo.',
     scopable: false,
+    grantable: true,
   },
   'organization:update': {
     group: 'organization',
     label: 'Edit organization profile',
     description: 'Change the company name, address, and logo.',
     scopable: false,
+    grantable: true,
   },
   'settings:manage': {
     group: 'organization',
     label: 'Manage settings',
     description: 'Edit charge items, property types, and the late fee rule.',
     scopable: false,
+    grantable: true,
   },
   'members:view': {
     group: 'team',
     label: 'View team',
     description: 'See the people in this organization.',
     scopable: false,
+    grantable: true,
   },
   'members:invite': {
     group: 'team',
     label: 'Invite people',
     description: 'Add people to this organization.',
     scopable: false,
+    grantable: false,
   },
   'members:update': {
     group: 'team',
     label: 'Change roles',
     description: "Change a team member's role.",
     scopable: false,
+    grantable: false,
   },
   'members:deactivate': {
     group: 'team',
     label: 'Remove people',
     description: "Turn off a team member's access.",
     scopable: false,
+    grantable: false,
   },
   'roles:view': {
     group: 'team',
     label: 'View roles',
     description: 'See each role and the permissions it grants.',
     scopable: false,
+    grantable: true,
   },
   'roles:manage': {
     group: 'team',
     label: 'Manage roles',
-    description: 'Create and edit custom roles.',
+    description: 'Create, edit, and delete custom roles.',
     scopable: false,
+    grantable: false,
   },
 };
 
@@ -339,7 +387,8 @@ function mergeStatements(...statements: Readonly<Record<string, readonly string[
   return merged;
 }
 
-function toStatement(permissions: readonly Permission[]): MutableStatement {
+/** The Better Auth statement that grants exactly these permissions. */
+export function toStatement(permissions: readonly Permission[]): MutableStatement {
   const statement: MutableStatement = {};
   for (const permission of permissions) {
     const [area, action] = permission.split(':');
@@ -401,14 +450,56 @@ export const ROLE_METADATA: Record<OrganizationMemberRole, { label: string; desc
 
 const ROLE_BY_NAME = new Map<string, Role>(Object.entries(ORGANIZATION_ROLES));
 
+const NO_CUSTOM_ROLES: ReadonlyMap<string, Role> = new Map();
+
+/** The role names in a member's role value. Better Auth stores several as a comma-separated list. */
+export function roleNamesOf(role: string | null | undefined): string[] {
+  return (role ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
+}
+
+function isStatement(value: unknown): value is MutableStatement {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  return Object.values(value).every(
+    (actions) => Array.isArray(actions) && actions.every((action) => typeof action === 'string'),
+  );
+}
+
+/**
+ * The role a custom role's stored statement describes, built on the same
+ * access control as the system roles, the way Better Auth's own
+ * `hasPermission` builds it. An unreadable statement grants nothing.
+ */
+export function customRoleOf(permission: string): Role {
+  let statement: unknown = null;
+  try {
+    statement = JSON.parse(permission);
+  } catch {
+    // Falls through to an empty role.
+  }
+  return organizationAc.newRole(isStatement(statement) ? statement : {});
+}
+
+/** The catalog permissions any of `roles` grants, in catalog order. */
+export function permissionsGrantedBy(roles: readonly Role[]): Permission[] {
+  return ALL_PERMISSIONS.filter((permission) =>
+    roles.some((granted) => granted.authorize(toStatement([permission])).success),
+  );
+}
+
 /**
  * Permissions a member role grants. Better Auth stores several roles as a
  * comma-separated list; any one of them granting a permission is enough, as in
- * its own `hasPermission`. Unknown role names grant nothing.
+ * its own `hasPermission`. A custom role is found in `customRoles` under the
+ * name members hold; any other unknown name grants nothing.
  */
-export function permissionsOf(role: string | null | undefined): Permission[] {
-  const roles = (role ?? '').split(',').flatMap((name) => ROLE_BY_NAME.get(name.trim()) ?? []);
-  return ALL_PERMISSIONS.filter((permission) =>
-    roles.some((granted) => granted.authorize(toStatement([permission])).success),
+export function permissionsOf(
+  role: string | null | undefined,
+  customRoles: ReadonlyMap<string, Role> = NO_CUSTOM_ROLES,
+): Permission[] {
+  return permissionsGrantedBy(
+    roleNamesOf(role).flatMap((name) => ROLE_BY_NAME.get(name) ?? customRoles.get(name) ?? []),
   );
 }

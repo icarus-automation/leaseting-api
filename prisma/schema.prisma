@@ -115,6 +115,7 @@ model Organization {
 
   members          Member[]
   invitations      Invitation[]
+  roles            OrganizationRole[]
   propertyTypes    PropertyType[]
   chargeItems      ChargeItem[]
   vehicleTypes                VehicleType[]
@@ -198,6 +199,35 @@ model Invitation {
   @@map("invitations")
 }
 
+// Custom roles: the organization plugin's dynamic access control table.
+// Better Auth resolves `members.role` against `role`, so for a custom role
+// `role` holds a UUID the API uses as the role's id, and it never changes on
+// a rename. `id` is only Better Auth's row key. `permission` is Better Auth's
+// JSON statement, e.g. {"bills":["view"]}, built from permissions.ts codes.
+// Not under RLS, like members: Better Auth reads it outside any org context.
+model OrganizationRole {
+  id          String  @id @default(uuid())
+  role        String
+  permission  String
+  name        String
+  // `name` trimmed, single-spaced and lowercased: names are unique per
+  // organization regardless of case.
+  nameKey     String  @map("name_key")
+  description String?
+  // Inactive roles cannot be newly assigned; members who hold one keep it.
+  isActive    Boolean @default(true) @map("is_active")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, role])
+  @@unique([organizationId, nameKey])
+  @@map("organization_roles")
+}
+
 enum AuditAction {
   INVITATION_CREATED
   INVITATION_RESENT
@@ -207,11 +237,19 @@ enum AuditAction {
   MEMBER_DEACTIVATED
   MEMBER_REACTIVATED
   OWNERSHIP_TRANSFERRED
+  GOOGLE_ACCOUNT_LINKED
+  ROLE_CREATED
+  ROLE_UPDATED
+  ROLE_DUPLICATED
+  ROLE_ACTIVATED
+  ROLE_DEACTIVATED
+  ROLE_DELETED
 }
 
 enum AuditTargetType {
   MEMBER
   INVITATION
+  ROLE
 }
 
 // Append-only: a trigger (prisma/rls/tenant-policies.sql) rejects UPDATE and

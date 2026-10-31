@@ -42,6 +42,21 @@ const people = {
   staff: { id: 'user-staff', name: 'Mia Member', email: 'mia@example.com' },
 };
 
+const LEASING_AGENT_ID = '6f1c2a9e-4b7d-4c1e-9a3f-2d8b5e7c1a40';
+const RETIRED_ROLE_ID = '9d2e4c1a-7b3f-4e5d-8a6c-1f0b2d3e4a57';
+
+interface FakeRole {
+  id: string;
+  organizationId: string;
+  role: string;
+  name: string;
+  description: string | null;
+  isActive: boolean;
+  permission: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 /** Members and sessions in memory, queried the way the services and guards query them. */
 function createFakeDatabase() {
   const members: FakeMember[] = [
@@ -55,6 +70,20 @@ function createFakeDatabase() {
     { userId: people.staff.id, token: 'staff-laptop' },
     { userId: people.staff.id, token: 'staff-phone' },
     { userId: people.owner.id, token: 'owner-laptop' },
+  ];
+  const customRole = (fields: Partial<FakeRole> & Pick<FakeRole, 'role' | 'name'>): FakeRole => ({
+    id: `row-${fields.role}`,
+    organizationId: ORG_A,
+    description: null,
+    isActive: true,
+    permission: JSON.stringify({ tenants: ['view'], leases: ['view', 'manage'] }),
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+    ...fields,
+  });
+  const roles: FakeRole[] = [
+    customRole({ role: LEASING_AGENT_ID, name: 'Leasing agent' }),
+    customRole({ role: RETIRED_ROLE_ID, name: 'Retired role', isActive: false }),
   ];
 
   const withUser = (member: FakeMember) => ({
@@ -77,15 +106,23 @@ function createFakeDatabase() {
   };
 
   const tx = {
-    // lockActiveOwners: `SELECT ... WHERE organization_id = ${organizationId} ... FOR UPDATE`
-    $queryRaw: jest.fn((_sql: TemplateStringsArray, organizationId: string) =>
-      Promise.resolve(
-        members
-          .filter((m) => m.organizationId === organizationId && m.role === 'owner' && m.status === 'ACTIVE')
-          .map(({ id }) => ({ id })),
-      ),
-    ),
+    // lockActiveOwners: `SELECT ... FROM "members" WHERE organization_id = ${organizationId} ... FOR UPDATE`
+    // lockCustomRole: `SELECT ... FROM "organization_roles" WHERE ... = ${organizationId} AND ... = ${roleId} FOR UPDATE`
+    $queryRaw: jest.fn((sql: TemplateStringsArray, organizationId: string, roleId?: string) => {
+      const locked: { id: string }[] = sql.join('?').includes('"organization_roles"')
+        ? roles.filter((r) => r.organizationId === organizationId && r.role === roleId)
+        : members.filter((m) => m.organizationId === organizationId && m.role === 'owner' && m.status === 'ACTIVE');
+      return Promise.resolve(locked.map(({ id }) => ({ id })));
+    }),
     member,
+    organizationRole: {
+      findUniqueOrThrow: jest.fn(({ where }: { where: { id: string } }) =>
+        Promise.resolve(roles.find((r) => r.id === where.id)!),
+      ),
+      findMany: jest.fn(({ where }: { where: { organizationId: string; role: { in: string[] } } }) =>
+        Promise.resolve(roles.filter((r) => r.organizationId === where.organizationId && where.role.in.includes(r.role))),
+      ),
+    },
     session: {
       deleteMany: jest.fn(({ where }: { where: { userId: string } }) => {
         const before = sessions.length;
@@ -95,7 +132,7 @@ function createFakeDatabase() {
     },
   };
 
-  return { members, tx, sessionsOf: (userId: string) => sessions.filter((s) => s.userId === userId) };
+  return { members, roles, tx, sessionsOf: (userId: string) => sessions.filter((s) => s.userId === userId) };
 }
 
 function setup(organizationId = ORG_A) {
@@ -127,6 +164,7 @@ describe('MembersService', () => {
       await expect(service.changeMemberRole(people.admin, 'm-staff', { role: 'admin' }, headers)).resolves.toMatchObject({
         id: 'm-staff',
         role: 'admin',
+        roleName: 'Admin',
         status: 'ACTIVE',
       });
 
@@ -140,8 +178,68 @@ describe('MembersService', () => {
         action: AuditAction.MEMBER_ROLE_CHANGED,
         actor: people.admin,
         target: { type: 'MEMBER', id: 'm-staff', label: 'Mia Member <mia@example.com>' },
-        before: { role: 'member' },
-        after: { role: 'admin' },
+        before: { role: 'member', roleName: 'Member' },
+        after: { role: 'admin', roleName: 'Admin' },
+      });
+    });
+
+    describe('to a custom role', () => {
+      it('gives it by id through Better Auth, with the role locked, and records its name', async () => {
+        const { db, organizationAuth, auditEvents, service } = setup();
+
+        await expect(
+          service.changeMemberRole(people.admin, 'm-staff', { role: LEASING_AGENT_ID }, headers),
+        ).resolves.toMatchObject({ id: 'm-staff', role: LEASING_AGENT_ID, roleName: 'Leasing agent', audience: 'staff' });
+
+        expect(db.tx.$queryRaw.mock.calls.some(([sql]) => sql.join('?').includes('"organization_roles"'))).toBe(true);
+        expect(organizationAuth.updateMemberRole).toHaveBeenCalledWith(headers, {
+          organizationId: ORG_A,
+          memberId: 'm-staff',
+          role: LEASING_AGENT_ID,
+        });
+        expect(auditEvents.record).toHaveBeenCalledWith(
+          db.tx,
+          expect.objectContaining({
+            action: AuditAction.MEMBER_ROLE_CHANGED,
+            before: { role: 'member', roleName: 'Member' },
+            after: { role: LEASING_AGENT_ID, roleName: 'Leasing agent' },
+          }),
+        );
+      });
+
+      it('moves a custom role holder back to a system role, naming the old role in the event', async () => {
+        const { db, auditEvents, service } = setup();
+        db.members.find((m) => m.id === 'm-staff')!.role = LEASING_AGENT_ID;
+
+        await service.changeMemberRole(people.admin, 'm-staff', { role: 'member' }, headers);
+
+        expect(auditEvents.record).toHaveBeenCalledWith(
+          db.tx,
+          expect.objectContaining({
+            before: { role: LEASING_AGENT_ID, roleName: 'Leasing agent' },
+            after: { role: 'member', roleName: 'Member' },
+          }),
+        );
+      });
+
+      it('refuses an inactive role and writes nothing', async () => {
+        const { organizationAuth, auditEvents, service } = setup();
+
+        await expect(
+          service.changeMemberRole(people.admin, 'm-staff', { role: RETIRED_ROLE_ID }, headers),
+        ).rejects.toThrow(MEMBER_POLICY_MESSAGES.inactiveRole);
+        expect(organizationAuth.updateMemberRole).not.toHaveBeenCalled();
+        expect(auditEvents.record).not.toHaveBeenCalled();
+      });
+
+      it("answers 404 for another organization's role", async () => {
+        const { db, organizationAuth, service } = setup();
+        db.roles[0].organizationId = ORG_B;
+
+        await expect(
+          service.changeMemberRole(people.admin, 'm-staff', { role: LEASING_AGENT_ID }, headers),
+        ).rejects.toThrow('Role not found');
+        expect(organizationAuth.updateMemberRole).not.toHaveBeenCalled();
       });
     });
 

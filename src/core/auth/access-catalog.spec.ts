@@ -23,12 +23,22 @@ describe('access catalog', () => {
 
   it('labels and describes every permission under its area:action code', () => {
     for (const permission of ACCESS_CATALOG.groups.flatMap((group) => group.permissions)) {
-      expect(Object.keys(permission).sort()).toEqual(['code', 'description', 'label', 'scopable']);
+      expect(Object.keys(permission).sort()).toEqual(['code', 'description', 'grantable', 'label', 'scopable']);
       expect(permission.code).toMatch(/^[a-z_]+:[a-z_]+$/);
       expect(permission.label.trim()).not.toBe('');
       expect(permission.description.trim()).not.toBe('');
       expect(typeof permission.scopable).toBe('boolean');
+      expect(typeof permission.grantable).toBe('boolean');
     }
+  });
+
+  it('keeps team and role management out of custom roles', () => {
+    const notGrantable = ACCESS_CATALOG.groups
+      .flatMap((group) => group.permissions)
+      .filter((permission) => !permission.grantable)
+      .map((permission) => permission.code);
+
+    expect(notGrantable).toEqual(['members:invite', 'members:update', 'members:deactivate', 'roles:manage']);
   });
 
   it('marks property-bound permissions as scopable and organization-wide ones as not', () => {

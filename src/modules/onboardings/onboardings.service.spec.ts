@@ -222,7 +222,10 @@ describe('OnboardingsService', () => {
         ],
       });
 
-      const saved = client.tenantOnboarding.update.mock.calls[0][0].data.stepsState['lease-terms'].data.charges;
+      const [[update]] = client.tenantOnboarding.update.mock.calls as [
+        [{ data: { stepsState: Record<string, { data: { charges: unknown[] } }> } }],
+      ];
+      const saved = update.data.stepsState['lease-terms'].data.charges;
       expect(saved).toEqual([
         expect.objectContaining({ billType: 'RENT', amount: 5000 }),
         expect.objectContaining({ name: 'Parking', billType: 'OTHER', amount: 1500 }),

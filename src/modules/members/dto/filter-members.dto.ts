@@ -3,8 +3,7 @@ import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
 
 import { PaginationQueryDTO } from '../../../common/dto/pagination-query.dto';
 import { toTrimmed } from '../../../common/dto/query-transforms';
-import { ORGANIZATION_MEMBER_ROLES } from '../../../core/auth/organization-roles';
-import type { OrganizationMemberRole } from '../../../core/auth/organization-roles';
+import { IsRoleId } from '../../roles/role-id';
 import type { MemberAccessStatus } from '../member-records';
 
 export const MEMBER_AUDIENCES = ['staff', 'tenants', 'attendants'] as const;
@@ -21,9 +20,10 @@ export class FilterMembersDTO extends PaginationQueryDTO {
   @MaxLength(120)
   q?: string;
 
+  /** A system role's name or a custom role's id. */
   @IsOptional()
-  @IsIn(ORGANIZATION_MEMBER_ROLES)
-  role?: OrganizationMemberRole;
+  @IsRoleId()
+  role?: string;
 
   @IsOptional()
   @IsIn(MEMBER_ACCESS_STATUSES)

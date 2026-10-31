@@ -7,17 +7,15 @@ import { admin, bearer, organization } from 'better-auth/plugins';
 
 import { env } from '../config/env.config';
 import { prisma } from '../database/prisma.client';
+import { isAcceptInvitationSession } from './accept-invitation-session';
+import { fillGoogleRedirects, googleGuards, googleSocialProviders } from './google-auth';
 import { sendInvitationEmail } from './invitation-email.hook';
-import {
-  DEACTIVATED_MEMBER_MESSAGE,
-  INVITATION_LIFETIME_SECONDS,
-  PARKING_ATTENDANT_ROLE,
-  PARKING_SESSION_LIFETIME_SECONDS,
-  isDedicatedAppRole,
-} from './organization-roles';
+import { DEACTIVATED_MEMBER_MESSAGE, INVITATION_LIFETIME_SECONDS } from './organization-roles';
+import { pinSessionData } from './session-pin';
 import { ORGANIZATION_ROLES, organizationAc } from './permissions';
 
 const isProduction = env.NODE_ENV === 'production';
+const google = googleSocialProviders(env);
 
 const trustedOrigins = [
   ...env.CORS_ALLOWED_ORIGINS,
@@ -32,6 +30,12 @@ const trustedOrigins = [
 // audit log. They call these endpoints server-side through `auth.api`;
 // disabledPaths only closes them to HTTP clients, which could otherwise skip
 // both.
+//
+// Custom roles go through RolesService, which validates codes against the
+// catalog and writes the role and its audit event in one transaction. It
+// writes the dynamic access control rows itself: Better Auth's role endpoints
+// write through its base adapter, outside the transaction OrganizationAuthService
+// binds, so they stay closed to everyone.
 const SERVICE_ONLY_ORGANIZATION_PATHS = [
   '/organization/invite-member',
   '/organization/cancel-invitation',
@@ -40,6 +44,11 @@ const SERVICE_ONLY_ORGANIZATION_PATHS = [
   '/organization/update-member-role',
   '/organization/remove-member',
   '/organization/leave',
+  '/organization/create-role',
+  '/organization/update-role',
+  '/organization/delete-role',
+  '/organization/list-roles',
+  '/organization/get-role',
 ];
 
 // Tenants and parking attendants are members too, so Better Auth's default
@@ -49,7 +58,9 @@ const MEMBERSHIP_LIMIT = Number.MAX_SAFE_INTEGER;
 // A deactivated member keeps their row but must not be able to switch back
 // into that organization. The permission guard would refuse every call there
 // anyway; this turns the switch itself away with a reason.
-const rejectSwitchIntoDeactivatedMembership = createAuthMiddleware(async (ctx) => {
+const prepareAuthRequest = createAuthMiddleware(async (ctx) => {
+  fillGoogleRedirects(ctx.body as { provider?: string; callbackURL?: string; errorCallbackURL?: string } | undefined);
+
   if (ctx.path !== '/organization/set-active') return;
 
   const body = (ctx.body ?? {}) as { organizationId?: string | null; organizationSlug?: string };
@@ -75,6 +86,9 @@ const rejectSwitchIntoDeactivatedMembership = createAuthMiddleware(async (ctx) =
 // admin plugin       -> system-level role on user.role ('admin' = platform super admin, gates
 //                         the @Roles(['admin']) internal onboarding endpoints).
 // organization plugin  -> membership/roles on `members`; role permissions come from permissions.ts.
+//                         Dynamic access control adds each organization's custom roles
+//                         (`organization_roles`), so Better Auth's own checks, including the
+//                         role a member update may set, see them too.
 export const auth = betterAuth({
   baseURL: env.APP_URL,
   basePath: '/api/v1/auth',
@@ -101,42 +115,44 @@ export const auth = betterAuth({
 
   disabledPaths: SERVICE_ONLY_ORGANIZATION_PATHS,
 
+  ...(google ? { socialProviders: google } : {}),
+
+  account: {
+    accountLinking: {
+      trustedProviders: ['google'],
+    },
+  },
+
+  onAPIError: {
+    errorURL: env.STAFF_APP_URL,
+  },
+
   hooks: {
-    before: rejectSwitchIntoDeactivatedMembership,
+    before: prepareAuthRequest,
   },
 
   databaseHooks: {
+    user: {
+      create: {
+        before: (user) => googleGuards.guardGoogleUserCreate(user),
+      },
+    },
+    account: {
+      create: {
+        before: (account) => googleGuards.guardGoogleAccountCreate(account),
+      },
+    },
     session: {
       create: {
         before: async (session) => {
-          // Deactivated memberships are skipped, so someone turned off in one
-          // organization signs straight into the one they still belong to.
+          const preferredOrganizationId = isAcceptInvitationSession()
+            ? undefined
+            : await googleGuards.finishGoogleSignIn(session);
           const memberships = await prisma.member.findMany({
             where: { userId: session.userId, status: MemberStatus.ACTIVE },
             select: { organizationId: true, role: true },
           });
-          // Residence Care and the parking terminal never call
-          // organization/set-active, so their one membership pins the session.
-          const dedicatedAppMembership = memberships.find((membership) =>
-            isDedicatedAppRole(membership.role),
-          );
-          const activeOrganizationId =
-            dedicatedAppMembership?.organizationId ??
-            (memberships.length === 1 ? memberships[0].organizationId : session.activeOrganizationId);
-
-          // Only the terminal overrides the expiry; see the constant for why.
-          // The bearer token carries the session, so the cookie's own maxAge
-          // (still the global default) does not apply to it.
-          const isParkingSession = dedicatedAppMembership?.role === PARKING_ATTENDANT_ROLE;
-          return {
-            data: {
-              ...session,
-              activeOrganizationId,
-              ...(isParkingSession && {
-                expiresAt: new Date(Date.now() + PARKING_SESSION_LIFETIME_SECONDS * 1000),
-              }),
-            },
-          };
+          return pinSessionData(session, memberships, preferredOrganizationId);
         },
       },
     },
@@ -153,6 +169,7 @@ export const auth = betterAuth({
     organization({
       ac: organizationAc,
       roles: ORGANIZATION_ROLES,
+      dynamicAccessControl: { enabled: true },
       allowUserToCreateOrganization: false,
       invitationExpiresIn: INVITATION_LIFETIME_SECONDS,
       membershipLimit: MEMBERSHIP_LIMIT,

@@ -65,7 +65,7 @@ describe('buildSoaWorkbook', () => {
 async function renderedSheet(input: SoaWorkbookInput): Promise<Worksheet> {
   const buffer = await buildSoaWorkbook(input);
   const workbook = new Workbook();
-  await workbook.xlsx.load(buffer);
+  await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
   const sheet = workbook.getWorksheet('SOA');
   if (!sheet) throw new Error('SOA worksheet was not created');
   return sheet;

@@ -2,27 +2,90 @@ import { AccessContextService } from './access-context.service';
 import { ALL_PERMISSIONS } from './permissions';
 
 describe('AccessContextService', () => {
-  const prisma = { member: { findFirst: jest.fn() } };
+  const prisma = { member: { findFirst: jest.fn() }, organizationRole: { findMany: jest.fn() } };
   const service = new AccessContextService(prisma as never);
 
   const requestFor = (activeOrganizationId?: string) => ({
     session: { user: { id: 'user-1' }, session: { activeOrganizationId } },
   });
 
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    prisma.organizationRole.findMany.mockResolvedValue([]);
+  });
 
   it('reads the role in the active organization and the permissions it grants', async () => {
-    prisma.member.findFirst.mockResolvedValue({ role: 'admin' });
+    prisma.member.findFirst.mockResolvedValue({ role: 'admin', organizationId: 'org-1' });
 
     await expect(service.resolve(requestFor('org-1') as never)).resolves.toEqual({
       organizationId: 'org-1',
       role: 'admin',
+      roleName: 'Admin',
       audience: 'staff',
       permissions: ALL_PERMISSIONS,
     });
     expect(prisma.member.findFirst).toHaveBeenCalledWith({
       where: { userId: 'user-1', organizationId: 'org-1', status: 'ACTIVE' },
-      select: { role: true },
+      select: { role: true, organizationId: true },
+    });
+    // A system role needs no custom role lookup.
+    expect(prisma.organizationRole.findMany).not.toHaveBeenCalled();
+  });
+
+  describe('a custom role', () => {
+    const LEASING_AGENT_ID = '6f1c2a9e-4b7d-4c1e-9a3f-2d8b5e7c1a40';
+    const leasingAgent = {
+      role: LEASING_AGENT_ID,
+      name: 'Leasing agent',
+      description: null,
+      isActive: true,
+      permission: JSON.stringify({ tenants: ['view'], leases: ['view', 'manage'] }),
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+    };
+
+    beforeEach(() => {
+      prisma.member.findFirst.mockResolvedValue({ role: LEASING_AGENT_ID, organizationId: 'org-1' });
+    });
+
+    it('grants exactly the codes the role stores, read from the membership organization', async () => {
+      prisma.organizationRole.findMany.mockResolvedValue([leasingAgent]);
+
+      await expect(service.resolve(requestFor('org-1') as never)).resolves.toEqual({
+        organizationId: 'org-1',
+        role: LEASING_AGENT_ID,
+        roleName: 'Leasing agent',
+        audience: 'staff',
+        permissions: ['tenants:view', 'leases:view', 'leases:manage'],
+      });
+      expect(prisma.organizationRole.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { organizationId: 'org-1', role: { in: [LEASING_AGENT_ID] } } }),
+      );
+    });
+
+    it('keeps working for holders after the role is turned off', async () => {
+      prisma.organizationRole.findMany.mockResolvedValue([{ ...leasingAgent, isActive: false }]);
+
+      await expect(service.resolve(requestFor('org-1') as never)).resolves.toMatchObject({
+        permissions: ['tenants:view', 'leases:view', 'leases:manage'],
+      });
+    });
+
+    it('grants nothing when the role is not found in that organization', async () => {
+      await expect(service.resolve(requestFor('org-1') as never)).resolves.toMatchObject({
+        role: LEASING_AGENT_ID,
+        roleName: null,
+        audience: 'staff',
+        permissions: [],
+      });
+    });
+
+    it('grants nothing for an unreadable or out-of-catalog statement', async () => {
+      for (const permission of ['not json', '["bills"]', JSON.stringify({ bills: ['fly'], ac: ['create'] })]) {
+        prisma.organizationRole.findMany.mockResolvedValue([{ ...leasingAgent, permission }]);
+
+        await expect(service.resolve(requestFor('org-1') as never)).resolves.toMatchObject({ permissions: [] });
+      }
     });
   });
 
@@ -41,17 +104,18 @@ describe('AccessContextService', () => {
   });
 
   it('reports the role of any membership without an active organization, but grants nothing', async () => {
-    prisma.member.findFirst.mockResolvedValue({ role: 'admin' });
+    prisma.member.findFirst.mockResolvedValue({ role: 'admin', organizationId: 'org-1' });
 
     await expect(service.resolve(requestFor() as never)).resolves.toEqual({
       organizationId: null,
       role: 'admin',
+      roleName: 'Admin',
       audience: 'staff',
       permissions: [],
     });
     expect(prisma.member.findFirst).toHaveBeenCalledWith({
       where: { userId: 'user-1', status: 'ACTIVE' },
-      select: { role: true },
+      select: { role: true, organizationId: true },
     });
   });
 
@@ -94,6 +158,7 @@ describe('AccessContextService', () => {
       await expect(service.resolve(requestFor('org-a') as never)).resolves.toEqual({
         organizationId: 'org-a',
         role: null,
+        roleName: null,
         audience: 'staff',
         permissions: [],
       });

@@ -71,7 +71,7 @@ describe('ParkingRulesService', () => {
         organizationId: 'org-1',
         defaultTransientRatePlanId: 'hourly',
         roundingMode: ParkingRoundingMode.CEIL,
-      }),
+      }) as unknown,
     });
     expect(result.defaultTransientRatePlanId).toBe('hourly');
   });

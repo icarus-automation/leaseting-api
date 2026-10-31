@@ -3,10 +3,12 @@ import { AuditAction, AuditTargetType, MemberStatus, Prisma, TenantAccountStatus
 import type { IncomingHttpHeaders } from 'node:http';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
+import { findCustomRoles, permissionsInOrganization, roleNameOf } from '../../core/auth/custom-roles';
 import { OrganizationAuthService } from '../../core/auth/organization-auth.service';
-import { PARKING_ATTENDANT_ROLE, STAFF_ROLES, TENANT_ROLE } from '../../core/auth/organization-roles';
+import { DEDICATED_APP_ROLES, PARKING_ATTENDANT_ROLE, TENANT_ROLE } from '../../core/auth/organization-roles';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
+import { findRoleGrant } from '../roles/role-records';
 import { FilterMembersDTO, MemberAudience } from './dto/filter-members.dto';
 import { ChangeMemberRoleDTO } from './dto/change-member-role.dto';
 import {
@@ -30,10 +32,11 @@ export interface OwnershipTransferResponse {
   newOwner: MemberResponse;
 }
 
-const AUDIENCE_ROLES: Record<MemberAudience, string[]> = {
-  staff: STAFF_ROLES,
-  tenants: [TENANT_ROLE],
-  attendants: [PARKING_ATTENDANT_ROLE],
+// Custom roles are staff roles, so staff is every role but the app-only ones.
+const AUDIENCE_ROLES: Record<MemberAudience, Prisma.StringFilter> = {
+  staff: { notIn: DEDICATED_APP_ROLES },
+  tenants: { equals: TENANT_ROLE },
+  attendants: { equals: PARKING_ATTENDANT_ROLE },
 };
 
 const OWNER_ROLE = 'owner';
@@ -64,9 +67,10 @@ export class MembersService {
   ) {}
 
   async getAllMembers(query: FilterMembersDTO): Promise<PaginatedResponse<MemberResponse>> {
-    const filters: Prisma.MemberWhereInput[] = [{ organizationId: this.tenantPrisma.organizationId }];
+    const organizationId = this.tenantPrisma.organizationId;
+    const filters: Prisma.MemberWhereInput[] = [{ organizationId }];
     if (query.role) filters.push({ role: query.role });
-    if (query.audience) filters.push({ role: { in: AUDIENCE_ROLES[query.audience] } });
+    if (query.audience) filters.push({ role: AUDIENCE_ROLES[query.audience] });
     if (query.status) filters.push(query.status === 'DEACTIVATED' ? DEACTIVATED_MEMBER : { NOT: DEACTIVATED_MEMBER });
     if (query.q) {
       filters.push({
@@ -93,7 +97,16 @@ export class MembersService {
       client.member.count({ where }),
     ]);
 
-    return toPaginated(members.map(toMemberResponse), total, query);
+    const customRoles = await findCustomRoles(
+      client,
+      organizationId,
+      members.map((member) => member.role),
+    );
+    return toPaginated(
+      members.map((member) => toMemberResponse(member, roleNameOf(member.role, customRoles))),
+      total,
+      query,
+    );
   }
 
   async changeMemberRole(
@@ -108,19 +121,23 @@ export class MembersService {
       const activeOwnerCount = await lockActiveOwners(tx, organizationId);
       const actorMember = await findActorMember(tx, organizationId, actor.id);
       const target = await findMember(tx, organizationId, memberId);
-      assertCanChangeRole(actorMember, target, body.role, activeOwnerCount);
+      // A custom role stays locked until commit, so it can't be deleted or
+      // turned off while it is being handed out.
+      const role = await findRoleGrant(tx, organizationId, body.role);
+      const actorPermissions = await permissionsInOrganization(tx, organizationId, actorMember.role);
+      assertCanChangeRole(actorMember, target, role, activeOwnerCount, actorPermissions);
 
-      await this.organizationAuth.updateMemberRole(headers, { organizationId, memberId, role: body.role });
+      await this.organizationAuth.updateMemberRole(headers, { organizationId, memberId, role: role.id });
       await this.auditEvents.record(tx, {
         organizationId,
         action: AuditAction.MEMBER_ROLE_CHANGED,
         actor,
         target: memberTarget(target),
-        before: { role: target.role },
-        after: { role: body.role },
+        before: { role: target.role, roleName: await this.roleNameIn(tx, organizationId, target.role) },
+        after: { role: role.id, roleName: role.name },
       });
 
-      return toMemberResponse({ ...target, role: body.role });
+      return toMemberResponse({ ...target, role: role.id }, role.name);
     });
   }
 
@@ -150,7 +167,10 @@ export class MembersService {
         after: { status: MemberStatus.DEACTIVATED, revokedSessions: revoked.count },
       });
 
-      return toMemberResponse({ ...target, status: MemberStatus.DEACTIVATED, deactivatedAt });
+      return toMemberResponse(
+        { ...target, status: MemberStatus.DEACTIVATED, deactivatedAt },
+        await this.roleNameIn(tx, organizationId, target.role),
+      );
     });
   }
 
@@ -175,7 +195,10 @@ export class MembersService {
         after: { status: MemberStatus.ACTIVE },
       });
 
-      return toMemberResponse({ ...target, status: MemberStatus.ACTIVE, deactivatedAt: null });
+      return toMemberResponse(
+        { ...target, status: MemberStatus.ACTIVE, deactivatedAt: null },
+        await this.roleNameIn(tx, organizationId, target.role),
+      );
     });
   }
 
@@ -209,9 +232,14 @@ export class MembersService {
       });
 
       return {
-        previousOwner: toMemberResponse({ ...actorMember, role: PREVIOUS_OWNER_ROLE }),
-        newOwner: toMemberResponse({ ...target, role: OWNER_ROLE }),
+        previousOwner: toMemberResponse({ ...actorMember, role: PREVIOUS_OWNER_ROLE }, roleNameOf(PREVIOUS_OWNER_ROLE, [])),
+        newOwner: toMemberResponse({ ...target, role: OWNER_ROLE }, roleNameOf(OWNER_ROLE, [])),
       };
     });
+  }
+
+  /** The display name of a member's role, read inside the change's transaction. */
+  private async roleNameIn(tx: Prisma.TransactionClient, organizationId: string, role: string): Promise<string | null> {
+    return roleNameOf(role, await findCustomRoles(tx, organizationId, [role]));
   }
 }

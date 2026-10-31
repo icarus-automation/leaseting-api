@@ -4,6 +4,7 @@ import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Request } from 'express';
 
 import { PrismaService } from '../database/prisma.service';
+import { findCustomRoles, roleNameOf, toCustomRoleMap } from './custom-roles';
 import { Audience, audienceOf } from './organization-roles';
 import { Permission, permissionsOf } from './permissions';
 
@@ -14,9 +15,12 @@ export interface AccessContext {
   organizationId: string | null;
   /**
    * The member role in the active organization. Without one, the role of any
-   * membership, which is what `/users/me` has always reported.
+   * membership, which is what `/users/me` has always reported. A custom role
+   * appears as its id.
    */
   role: string | null;
+  /** The role's label or custom name, or null without a role. */
+  roleName: string | null;
   audience: Audience;
   /** Empty without an active organization: staff routes act on one. */
   permissions: readonly Permission[];
@@ -44,7 +48,9 @@ export class AccessContextService {
   private async loadAccess(session: UserSession | null | undefined): Promise<AccessContext> {
     const organizationId = session?.session?.activeOrganizationId ?? null;
     const userId = session?.user?.id;
-    if (!userId) return { organizationId, role: null, audience: audienceOf(null), permissions: [] };
+    if (!userId) {
+      return { organizationId, role: null, roleName: null, audience: audienceOf(null), permissions: [] };
+    }
 
     // A deactivated membership counts as none: no role, no permissions, in
     // that organization only.
@@ -52,15 +58,19 @@ export class AccessContextService {
       where: organizationId
         ? { userId, organizationId, status: MemberStatus.ACTIVE }
         : { userId, status: MemberStatus.ACTIVE },
-      select: { role: true },
+      select: { role: true, organizationId: true },
     });
     const role = membership?.role ?? null;
+    // A custom role is read from the membership's own organization, so a
+    // role id can never resolve against another organization's roles.
+    const customRoles = membership ? await findCustomRoles(this.prisma, membership.organizationId, [role]) : [];
 
     return {
       organizationId,
       role,
+      roleName: roleNameOf(role, customRoles),
       audience: audienceOf(role),
-      permissions: organizationId ? permissionsOf(role) : [],
+      permissions: organizationId ? permissionsOf(role, toCustomRoleMap(customRoles)) : [],
     };
   }
 }

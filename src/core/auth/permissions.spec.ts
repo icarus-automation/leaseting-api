@@ -7,7 +7,9 @@ import {
   PERMISSION_METADATA,
   PERMISSION_STATEMENT,
   Permission,
+  customRoleOf,
   permissionsOf,
+  toStatement,
 } from './permissions';
 
 /**
@@ -45,7 +47,7 @@ describe('permission catalog', () => {
     expect(Object.keys(PERMISSION_METADATA).sort()).toEqual([...ALL_PERMISSIONS].sort());
   });
 
-  it('gives every permission a label, a description, a known group and a scope flag', () => {
+  it('gives every permission a label, a description, a known group, a scope flag and a grant flag', () => {
     const groupIds: string[] = PERMISSION_GROUPS.map((group) => group.id);
 
     for (const permission of ALL_PERMISSIONS) {
@@ -54,7 +56,14 @@ describe('permission catalog', () => {
       expect(metadata.description.trim()).not.toBe('');
       expect(groupIds).toContain(metadata.group);
       expect(typeof metadata.scopable).toBe('boolean');
+      expect(typeof metadata.grantable).toBe('boolean');
     }
+  });
+
+  it('keeps every non-grantable code with owners and admins only', () => {
+    const notGrantable = ALL_PERMISSIONS.filter((permission) => !PERMISSION_METADATA[permission].grantable);
+
+    expect(notGrantable.every((permission) => OWNER_AND_ADMIN_ONLY.includes(permission))).toBe(true);
   });
 
   it('leaves no group empty', () => {
@@ -117,5 +126,39 @@ describe('permissionsOf', () => {
     for (const role of [null, undefined, '', 'superuser', '__proto__', 'constructor']) {
       expect(permissionsOf(role)).toEqual([]);
     }
+  });
+
+  describe('with custom roles', () => {
+    const CUSTOM_ROLE_ID = '6f1c2a9e-4b7d-4c1e-9a3f-2d8b5e7c1a40';
+    const leasing: Permission[] = ['tenants:view', 'leases:view', 'leases:manage'];
+    const customRoles = new Map([[CUSTOM_ROLE_ID, customRoleOf(JSON.stringify(toStatement(leasing)))]]);
+
+    it('grants exactly the codes the stored statement lists, in catalog order', () => {
+      expect(permissionsOf(CUSTOM_ROLE_ID, customRoles)).toEqual(leasing);
+      expect(permissionsOf(CUSTOM_ROLE_ID)).toEqual([]);
+    });
+
+    it('combines with a system role in a comma-separated list', () => {
+      expect(permissionsOf(`${CUSTOM_ROLE_ID}, tenant`, customRoles)).toEqual(leasing);
+      expect(permissionsOf(`${CUSTOM_ROLE_ID},admin`, customRoles)).toEqual(ALL_PERMISSIONS);
+    });
+
+    it("never lets a stored statement shadow a system role's name", () => {
+      const shadow = new Map([['member', customRoleOf(JSON.stringify({ payments: ['void'] }))]]);
+
+      expect(permissionsOf('member', shadow)).toEqual(permissionsOf('member'));
+    });
+
+    it('grants no code for Better Auth defaults, unknown actions, or an unreadable statement', () => {
+      for (const permission of [
+        JSON.stringify({ ac: ['create'], member: ['update'], invitation: ['create'] }),
+        JSON.stringify({ bills: ['fly'] }),
+        JSON.stringify({ bills: 'view' }),
+        JSON.stringify(['bills:view']),
+        '{not json',
+      ]) {
+        expect(permissionsOf(CUSTOM_ROLE_ID, new Map([[CUSTOM_ROLE_ID, customRoleOf(permission)]]))).toEqual([]);
+      }
+    });
   });
 });

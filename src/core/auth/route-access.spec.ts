@@ -9,7 +9,7 @@ import { AudienceGuard } from './audience.guard';
 import { AudienceModule } from './audience.module';
 import { ORGANIZATION_MEMBER_ROLES, OrganizationMemberRole, isDedicatedAppRole } from './organization-roles';
 import { PermissionGuard, readRouteAccess } from './permission.guard';
-import { ALL_PERMISSIONS, Permission } from './permissions';
+import { ALL_PERMISSIONS, PERMISSION_METADATA, Permission, permissionsOf, toStatement } from './permissions';
 import { REQUIRED_PERMISSIONS_KEY, RequirePermission } from './require-permission.decorator';
 import { ROUTE_ACCESS_BASELINE } from './route-access-baseline.fixture';
 import { Route, collectControllers, collectRoutes } from './route-inventory';
@@ -39,6 +39,13 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'POST /invitations/preview': EVERY_SIGNED_IN_ROLE,
   'POST /invitations/accept': EVERY_SIGNED_IN_ROLE,
   'GET /audit-events': ['owner', 'admin'],
+  'GET /roles': ['owner', 'admin', 'member'],
+  'GET /roles/:roleId': ['owner', 'admin', 'member'],
+  'POST /roles': ['owner', 'admin'],
+  'PATCH /roles/:roleId': ['owner', 'admin'],
+  'POST /roles/:roleId/duplicate': ['owner', 'admin'],
+  'PATCH /roles/:roleId/active': ['owner', 'admin'],
+  'DELETE /roles/:roleId': ['owner', 'admin'],
 };
 
 const reflector = new Reflector();
@@ -53,10 +60,13 @@ const undeclaredRoutes = (candidates: Route[]) =>
     .map(describeRoute);
 
 interface Caller {
-  role: OrganizationMemberRole | null;
+  /** A system role, or a custom role's id. */
+  role: string | null;
   /** user.role from the Better Auth admin plugin: `admin` is the platform super admin. */
   userRole?: string;
   activeOrganizationId?: string | null;
+  /** The organization's custom roles: stored Better Auth statements by role id. */
+  customRoles?: Record<string, Record<string, string[]>>;
 }
 
 /**
@@ -81,11 +91,22 @@ function betterAuthGuardAllows(route: Route, caller: Required<Caller>): boolean 
 
 /** Replays the global guard chain for one signed-in caller. */
 async function canCall(route: Route, caller: Caller): Promise<boolean> {
-  const resolved: Required<Caller> = { userRole: 'user', activeOrganizationId: 'org-1', ...caller };
+  const resolved: Required<Caller> = { userRole: 'user', activeOrganizationId: 'org-1', customRoles: {}, ...caller };
   if (!betterAuthGuardAllows(route, resolved)) return false;
 
   const prisma = {
-    member: { findFirst: jest.fn().mockResolvedValue(resolved.role ? { role: resolved.role } : null) },
+    member: {
+      findFirst: jest.fn().mockResolvedValue(resolved.role ? { role: resolved.role, organizationId: 'org-1' } : null),
+    },
+    organizationRole: {
+      findMany: jest.fn().mockResolvedValue(
+        Object.entries(resolved.customRoles).map(([role, statement]) => ({
+          role,
+          name: role,
+          permission: JSON.stringify(statement),
+        })),
+      ),
+    },
   };
   const request = {
     session: {
@@ -232,6 +253,53 @@ describe('role parity with the @OrgRoles baseline', () => {
 
     expect(staffRoutes.length).toBeGreaterThan(100);
     expect(allowed).toEqual([]);
+  });
+
+  describe('a custom role', () => {
+    const CUSTOM_ROLE_ID = '3c7e1f2a-9b4d-4a6e-8f1c-5d2b7a9e0c13';
+    const holding = (permissions: readonly Permission[]): Caller => ({
+      role: CUSTOM_ROLE_ID,
+      customRoles: { [CUSTOM_ROLE_ID]: toStatement(permissions) },
+    });
+
+    const routesCallableBy = async (caller: Caller): Promise<string[]> => {
+      const callable: string[] = [];
+      for (const route of routes) if (await canCall(route, caller)) callable.push(route.key);
+      return callable;
+    };
+
+    it("reaches exactly a member's routes when it holds a member's codes", async () => {
+      const memberRoutes = routes.filter((route) => allowedByRoute.get(route.key)?.includes('member'));
+
+      expect(permissionsOf('member').every((code) => PERMISSION_METADATA[code].grantable)).toBe(true);
+      await expect(routesCallableBy(holding(permissionsOf('member')))).resolves.toEqual(
+        memberRoutes.map((route) => route.key),
+      );
+    });
+
+    it('reaches a staff route only when it holds every code the route requires', async () => {
+      const codes: Permission[] = ['reports:view', 'payments:view', 'payments:void', 'tenants:view'];
+      const expected = routes.filter((route) => {
+        const access = readRouteAccess(reflector, route.handler, route.controller);
+        if (access.kind === 'permission') return access.permissions.every((code) => codes.includes(code));
+        // Public, audience and platform routes: whatever any staff member without a special role gets.
+        return allowedByRoute.get(route.key)?.includes('member');
+      });
+
+      expect(expected.some((route) => route.key === 'POST /payments/:id/void')).toBe(true);
+      await expect(routesCallableBy(holding(codes))).resolves.toEqual(expected.map((route) => route.key));
+    });
+
+    it('reaches no staff route when its role row is missing', async () => {
+      const staffRouteKeys = new Set(
+        routes
+          .filter((route) => readRouteAccess(reflector, route.handler, route.controller).kind === 'permission')
+          .map((route) => route.key),
+      );
+
+      const callable = await routesCallableBy({ role: CUSTOM_ROLE_ID });
+      expect(callable.filter((key) => staffRouteKeys.has(key))).toEqual([]);
+    });
   });
 
   it('keeps the internal provisioning routes for the platform super admin', async () => {

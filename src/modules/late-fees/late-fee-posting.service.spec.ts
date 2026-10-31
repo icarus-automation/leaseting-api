@@ -62,8 +62,8 @@ describe('LateFeePostingService.runForOrganization', () => {
           type: 'RENT',
           status: 'UNPAID',
           lateFeeBill: { is: null },
-          dueDate: { lte: expect.any(Date) },
-        }),
+          dueDate: { lte: expect.any(Date) as unknown },
+        }) as unknown,
       }),
     );
     expect(result).toEqual({ posted: 1, skipped: 0 });
@@ -74,7 +74,7 @@ describe('LateFeePostingService.runForOrganization', () => {
     expect(rows[0].chargeName).toBe('Late fee');
     expect(rows[0].billingPeriod).toBeNull();
     expect((rows[0].dueDate as Date).toISOString().slice(0, 10)).toBe('2026-07-15');
-    expect(rows[0].amount?.toString()).toBe('500');
+    expect((rows[0].amount as Prisma.Decimal | undefined)?.toString()).toBe('500');
     expect(createMany).toHaveBeenCalledWith(expect.objectContaining({ skipDuplicates: true }));
   });
 
@@ -107,7 +107,7 @@ describe('LateFeePostingService.runForOrganization', () => {
     });
     await service.runForOrganization('org-1');
 
-    const where = (findMany.mock.calls[0][0] as { where: { dueDate: { lte: Date } } }).where;
+    const where = (findMany.mock.calls as [[{ where: { dueDate: { lte: Date } } }]])[0][0].where;
     expect(where.dueDate.lte.toISOString().slice(0, 10)).toBe('2026-07-14');
   });
 
@@ -121,7 +121,7 @@ describe('LateFeePostingService.runForOrganization', () => {
 
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ type: 'RENT' }),
+        where: expect.objectContaining({ type: 'RENT' }) as unknown,
       }),
     );
   });
