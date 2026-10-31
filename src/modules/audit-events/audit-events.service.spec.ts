@@ -1,6 +1,7 @@
 import { RequestMethod } from '@nestjs/common';
 import { AuditAction, AuditTargetType, Prisma } from '@prisma/client';
 
+import { limitedTo } from '../../core/auth/property-scope.fixture';
 import { collectRoutes } from '../../core/auth/route-inventory';
 import { AuditEventsController } from './audit-events.controller';
 import { AuditEventsService } from './audit-events.service';
@@ -136,6 +137,41 @@ describe('AuditEventsService', () => {
         createdAt,
       },
     ]);
+  });
+
+  describe('property names', () => {
+    const accessChange = {
+      id: 'event-2',
+      organizationId: 'org-1',
+      action: 'MEMBER_PROPERTY_ACCESS_CHANGED',
+      actorUserId: 'user-1',
+      actorName: 'Olive Owner',
+      actorEmail: 'olive@example.com',
+      targetType: 'MEMBER',
+      targetId: 'member-2',
+      targetLabel: 'Ben <ben@example.com>',
+      before: { propertyIds: ['p-harbor'], propertyNames: ['Harbor View'] },
+      after: { propertyIds: ['p-harbor', 'p-brickstone'], propertyNames: ['Harbor View', 'Brickstone'] },
+      createdAt: new Date('2026-10-30T01:00:00.000Z'),
+    };
+
+    beforeEach(() => {
+      client.auditEvent.findMany.mockResolvedValue([accessChange]);
+      client.auditEvent.count.mockResolvedValue(1);
+    });
+
+    it('hides the names of properties outside a limited viewer’s limits, keeping every id', async () => {
+      const { data } = await service.getAuditEvents({ page: 1, limit: 10 }, limitedTo('p-harbor'));
+
+      expect(data[0].before).toEqual({ propertyIds: ['p-harbor'], propertyNames: ['Harbor View'] });
+      expect(data[0].after).toEqual({ propertyIds: ['p-harbor', 'p-brickstone'], propertyNames: ['Harbor View', null] });
+    });
+
+    it('shows every name to a viewer without limits', async () => {
+      const { data } = await service.getAuditEvents({ page: 1, limit: 10 });
+
+      expect(data[0].after).toEqual(accessChange.after);
+    });
   });
 });
 

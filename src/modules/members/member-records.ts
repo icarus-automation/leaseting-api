@@ -1,5 +1,5 @@
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import { MemberStatus, Prisma, TenantAccountStatus } from '@prisma/client';
+import { AuditTargetType, MemberStatus, Prisma, TenantAccountStatus } from '@prisma/client';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import {
@@ -10,12 +10,15 @@ import {
   isDedicatedAppRole,
 } from '../../core/auth/organization-roles';
 import type { AuditActor } from '../audit-events/audit-events.service';
+import { PropertyAccessResponse, PropertyRef, effectivePropertyIds, toPropertyAccess } from './property-access';
 
 export const MEMBER_SELECT = {
   id: true,
   role: true,
   status: true,
   deactivatedAt: true,
+  propertyIds: true,
+  lastActiveAt: true,
   createdAt: true,
   user: {
     select: {
@@ -48,6 +51,18 @@ export interface MemberResponse {
   status: MemberAccessStatus;
   deactivatedAt: Date | null;
   joinedAt: Date;
+  /** Staff and parking attendants. Owners and tenants are never limited. */
+  propertyAccess: PropertyAccessResponse;
+  /** Their most recent activity in this organization; null if they never signed in. */
+  lastActiveAt: Date | null;
+}
+
+/** What a member response needs beyond the row: names and sessions, loaded per page. */
+export interface MemberPresentation {
+  roleName: string | null;
+  propertyRefs: ReadonlyMap<string, PropertyRef>;
+  /** The newest session activity in this organization, if any. */
+  lastSessionAt: Date | null;
 }
 
 /**
@@ -62,7 +77,7 @@ export function accessStatusOf(member: MemberRecord): MemberAccessStatus {
   return isOff ? 'DEACTIVATED' : 'ACTIVE';
 }
 
-export function toMemberResponse(member: MemberRecord, roleName: string | null): MemberResponse {
+export function toMemberResponse(member: MemberRecord, presentation: MemberPresentation): MemberResponse {
   return {
     id: member.id,
     userId: member.user.id,
@@ -70,12 +85,37 @@ export function toMemberResponse(member: MemberRecord, roleName: string | null):
     email: member.user.email,
     image: member.user.image,
     role: member.role,
-    roleName,
+    roleName: presentation.roleName,
     audience: audienceOf(member.role),
     status: accessStatusOf(member),
     deactivatedAt: member.deactivatedAt,
     joinedAt: member.createdAt,
+    propertyAccess: toPropertyAccess(effectivePropertyIds(member.role, member.propertyIds), presentation.propertyRefs),
+    lastActiveAt: latestOf(member.lastActiveAt, presentation.lastSessionAt),
   };
+}
+
+function latestOf(...dates: (Date | null)[]): Date | null {
+  return dates.reduce<Date | null>((latest, date) => (date && (!latest || date > latest) ? date : latest), null);
+}
+
+/**
+ * The newest session activity per user in this organization. Sessions stop
+ * at sign-out, so `Member.lastActiveAt` carries activity past them; together
+ * they cover people who signed in before activity was recorded.
+ */
+export async function findLastSessionActivity(
+  db: Pick<Prisma.TransactionClient, 'session'>,
+  organizationId: string,
+  userIds: readonly string[],
+): Promise<Map<string, Date>> {
+  if (userIds.length === 0) return new Map();
+  const groups = await db.session.groupBy({
+    by: ['userId'],
+    where: { userId: { in: [...new Set(userIds)] }, activeOrganizationId: organizationId },
+    _max: { updatedAt: true },
+  });
+  return new Map(groups.flatMap((group) => (group._max.updatedAt ? [[group.userId, group._max.updatedAt]] : [])));
 }
 
 export function toAuditActor(session: UserSession): AuditActor {
@@ -106,6 +146,30 @@ export async function findMember(
   if (!member) throw new NotFoundException('Member not found');
   return member;
 }
+
+/**
+ * Locks the membership row until commit and reads it, so two changes to the
+ * same person run one after the other and each audit event's `before` is
+ * what the change replaced.
+ */
+export async function lockMember(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  memberId: string,
+): Promise<MemberRecord> {
+  await tx.$queryRaw`
+    SELECT "id" FROM "members"
+    WHERE "id" = ${memberId} AND "organization_id" = ${organizationId}
+    FOR UPDATE
+  `;
+  return findMember(tx, organizationId, memberId);
+}
+
+export const memberTarget = (member: MemberRecord) => ({
+  type: AuditTargetType.MEMBER,
+  id: member.id,
+  label: `${member.user.name} <${member.user.email}>`,
+});
 
 /**
  * Counts the active owners and locks their rows until commit, so two changes

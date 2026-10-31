@@ -1,4 +1,17 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Put,
+  Query,
+  Req,
+} from '@nestjs/common';
 import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Request } from 'express';
@@ -7,8 +20,10 @@ import { PaginatedResponse } from '../../common/responses/paginated-api.response
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { ChangeMemberRoleDTO } from './dto/change-member-role.dto';
 import { FilterMembersDTO } from './dto/filter-members.dto';
+import { SetPropertyAccessDTO } from './dto/set-property-access.dto';
 import { MemberResponse, toAuditActor } from './member-records';
 import { MembersService, OwnershipTransferResponse } from './members.service';
+import { PropertyAccessResponse } from './property-access';
 
 @Controller('members')
 export class MembersController {
@@ -18,6 +33,25 @@ export class MembersController {
   @RequirePermission('members:view')
   async getAllMembers(@Query() query: FilterMembersDTO): Promise<PaginatedResponse<MemberResponse>> {
     return this.membersService.getAllMembers(query);
+  }
+
+  @Get(':memberId/property-access')
+  @RequirePermission('members:view')
+  async getMemberPropertyAccess(
+    @Param('memberId', ParseUUIDPipe) memberId: string,
+  ): Promise<PropertyAccessResponse> {
+    return this.membersService.getMemberPropertyAccess(memberId);
+  }
+
+  /** Staff only: a parking attendant's limits change on its own route. */
+  @Put(':memberId/property-access')
+  @RequirePermission('members:update')
+  async setMemberPropertyAccess(
+    @Param('memberId', ParseUUIDPipe) memberId: string,
+    @Body() body: SetPropertyAccessDTO,
+    @Session() session: UserSession,
+  ): Promise<MemberResponse> {
+    return this.membersService.setMemberPropertyAccess(toAuditActor(session), memberId, body);
   }
 
   @Patch(':memberId/role')

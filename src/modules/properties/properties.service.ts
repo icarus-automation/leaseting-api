@@ -5,6 +5,7 @@ import { constrainSourceImage } from '../../core/media/constrain-source-image';
 import { publicMediaUrl } from '../../core/media/media-registry';
 import { PaginationQueryDTO } from '../../common/dto/pagination-query.dto';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -51,9 +52,12 @@ export class PropertiesService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
+  /** Someone limited to specific properties can't add one: it would sit outside their own limits. */
   async createProperty(body: CreatePropertyDTO, image: Express.Multer.File | undefined): Promise<PropertyResponse> {
+    await this.propertyScope.assertAllProperties();
     await this.assertActivePropertyType(body.propertyTypeId);
     const imageKey = image ? await this.storage.uploadObject(await constrainSourceImage(image), 'properties') : null;
 
@@ -79,7 +83,8 @@ export class PropertiesService {
 
   async getAllProperties(query: PaginationQueryDTO): Promise<PaginatedResponse<PropertyListItem>> {
     const today = dateOnlyToday();
-    const where: Prisma.PropertyWhereInput = { isArchived: false };
+    const scope = await this.propertyScope.resolve();
+    const where: Prisma.PropertyWhereInput = scope.propertyWhere({ isArchived: false });
 
     const [properties, total] = await Promise.all([
       this.tenantPrisma.client.property.findMany({
@@ -114,6 +119,7 @@ export class PropertiesService {
   }
 
   async getProperty(id: string): Promise<PropertyDetail> {
+    await this.propertyScope.assertProperty(id);
     const property = await this.tenantPrisma.client.property.findFirst({
       where: { id, isArchived: false },
       include: { ...propertyTypeInclude, floors: { orderBy: { level: 'asc' } } },
@@ -138,6 +144,7 @@ export class PropertiesService {
     body: UpdatePropertyDTO,
     image: Express.Multer.File | undefined,
   ): Promise<PropertyResponse> {
+    await this.propertyScope.assertProperty(id);
     const existing = await this.tenantPrisma.client.property.findFirst({ where: { id, isArchived: false } });
     if (!existing) throw new NotFoundException('Property not found');
 
@@ -174,6 +181,7 @@ export class PropertiesService {
   }
 
   async archiveProperty(id: string): Promise<PropertyResponse> {
+    await this.propertyScope.assertProperty(id);
     const today = dateOnlyToday();
     const existing = await this.tenantPrisma.client.property.findFirst({ where: { id, isArchived: false } });
     if (!existing) throw new NotFoundException('Property not found');

@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { PropertiesService } from './properties.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 const PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -40,6 +41,7 @@ describe('PropertiesService', () => {
   const service = new PropertiesService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
+    propertyScopeServiceFor(),
   );
 
   const baseProperty = {

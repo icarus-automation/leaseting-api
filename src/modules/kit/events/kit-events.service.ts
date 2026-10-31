@@ -1,6 +1,8 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { KitEventStatus, KitEventType, KitSeverity } from '@prisma/client';
+import { KitEventStatus, KitEventType, KitSeverity, Prisma } from '@prisma/client';
 
+import { propertyAccessDenied } from '../../../core/auth/property-scope';
+import { PropertyScopeService } from '../../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
 
 const MAX_ACTIVE_EVENTS = 50;
@@ -29,11 +31,14 @@ const EVENT_SELECT = {
 
 @Injectable()
 export class KitService {
-  constructor(private readonly tenantPrisma: TenantPrismaService) {}
+  constructor(
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly propertyScope: PropertyScopeService,
+  ) {}
 
   async getActiveEvents(): Promise<KitEventResponse[]> {
     return this.tenantPrisma.client.kitEvent.findMany({
-      where: { status: KitEventStatus.ACTIVE },
+      where: await this.visibleWhere({ status: KitEventStatus.ACTIVE }),
       orderBy: [{ rank: 'desc' }, { createdAt: 'asc' }],
       take: MAX_ACTIVE_EVENTS,
       select: EVENT_SELECT,
@@ -42,7 +47,7 @@ export class KitService {
 
   async getSetAsideEvents(): Promise<KitEventResponse[]> {
     return this.tenantPrisma.client.kitEvent.findMany({
-      where: { status: KitEventStatus.DISMISSED },
+      where: await this.visibleWhere({ status: KitEventStatus.DISMISSED }),
       orderBy: [{ rank: 'desc' }, { dismissedAt: 'desc' }],
       take: MAX_ACTIVE_EVENTS,
       select: EVENT_SELECT,
@@ -73,12 +78,33 @@ export class KitService {
     });
   }
 
+  /** 404 for an unknown event, 403 for one about a property outside the caller's limits. */
   private async assertExists(id: string): Promise<void> {
     const event = await this.tenantPrisma.client.kitEvent.findFirst({
       where: { id },
       select: { id: true },
     });
     if (!event) throw new NotFoundException('Kit event not found');
+
+    const scope = await this.propertyScope.resolve();
+    if (!scope.isLimited) return;
+    const visible = await this.tenantPrisma.client.kitEvent.count({ where: await this.visibleWhere({ id }) });
+    if (visible === 0) throw propertyAccessDenied();
+  }
+
+  /** Events the caller may see: all of them, or with limits only those about their properties alone. */
+  private async visibleWhere(where: Prisma.KitEventWhereInput): Promise<Prisma.KitEventWhereInput> {
+    const scope = await this.propertyScope.resolve();
+    if (!scope.isLimited) return where;
+
+    const outside = await this.tenantPrisma.client.property.findMany({
+      where: { id: { notIn: [...(scope.propertyIds ?? [])] } },
+      select: { id: true },
+    });
+    return scope.kitEventWhere(
+      where,
+      outside.map((property) => property.id),
+    );
   }
 
   private async requireEvent(id: string): Promise<KitEventResponse> {

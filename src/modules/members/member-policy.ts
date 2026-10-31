@@ -2,7 +2,10 @@ import { BadRequestException, ConflictException, ForbiddenException } from '@nes
 import { MemberStatus } from '@prisma/client';
 
 import { isDedicatedAppRole } from '../../core/auth/organization-roles';
+import { roleNamesOf } from '../../core/auth/permissions';
 import type { Permission } from '../../core/auth/permissions';
+import type { PropertyScope } from '../../core/auth/property-scope';
+import { PROPERTY_ACCESS_ERROR_CODES, PROPERTY_ACCESS_MESSAGES } from './property-access';
 
 /**
  * Who may change whom in an organization. Every member and invitation change
@@ -12,7 +15,7 @@ import type { Permission } from '../../core/auth/permissions';
 
 /**
  * System roles an invitation or a role change may give. Ownership moves only
- * by transfer. A role change may also give an active custom role.
+ * by transfer. Both may also give an active custom role.
  */
 export const ASSIGNABLE_ROLES = ['admin', 'member'] as const;
 
@@ -53,7 +56,14 @@ export const MEMBER_POLICY_MESSAGES = {
   transferToSelf: 'You already own this organization.',
   transferToOwner: 'This person is already an owner.',
   transferToDeactivated: 'Reactivate this person before making them the owner.',
+  ownPropertyAccess: "You can't change your own property access. Ask the owner or another admin.",
 } as const;
+
+/** A member whose property limits a change would replace. */
+export interface PropertyAccessTarget extends PolicyMember {
+  /** The limits that apply now; empty for every property. */
+  propertyIds: readonly string[];
+}
 
 const rankOf = (role: string) => ROLE_RANK[role] ?? 0;
 
@@ -94,6 +104,82 @@ function assertCanGive(actor: PolicyMember, role: RoleGrant, actorPermissions: r
   if (role.permissions.some((permission) => !actorPermissions.includes(permission))) {
     throw new ForbiddenException(MEMBER_POLICY_MESSAGES.roleAboveYourOwn);
   }
+}
+
+/**
+ * An invitation gives its role on accept, so it follows the role change's
+ * ceiling, and an inactive custom role can't go out on a new one.
+ */
+export function assertCanInviteWithRole(
+  actor: PolicyMember,
+  role: RoleGrant,
+  actorPermissions: readonly Permission[],
+): void {
+  assertCanGive(actor, role, actorPermissions);
+  if (!role.isActive) throw new ConflictException(MEMBER_POLICY_MESSAGES.inactiveRole);
+}
+
+/**
+ * Property access follows the same ceiling as a role: you can only give
+ * properties you reach yourself, and "every property" only if you have every
+ * property. `requested` empty means every property.
+ */
+export function assertCanGiveProperties(actorScope: PropertyScope, requested: readonly string[]): void {
+  if (actorScope.covers(requested)) return;
+  throw new ForbiddenException({
+    error: 'Forbidden',
+    code: PROPERTY_ACCESS_ERROR_CODES.notHeld,
+    message: PROPERTY_ACCESS_MESSAGES.notHeld,
+    details: { propertyIds: requested.filter((propertyId) => !actorScope.includes(propertyId)) },
+  });
+}
+
+/**
+ * Replacing someone's limits needs their current access within yours too,
+ * so a limited admin never drops properties they can't see.
+ */
+function assertCanReplaceProperties(
+  actorScope: PropertyScope,
+  current: readonly string[],
+  requested: readonly string[],
+): void {
+  if (!actorScope.covers(current)) {
+    throw new ForbiddenException({
+      error: 'Forbidden',
+      code: PROPERTY_ACCESS_ERROR_CODES.notHeld,
+      message: PROPERTY_ACCESS_MESSAGES.beyondYours,
+    });
+  }
+  assertCanGiveProperties(actorScope, requested);
+}
+
+/** A staff member's limits: the role change's rules, and owners are never limited. */
+export function assertCanChangeMemberPropertyAccess(
+  actor: PolicyMember,
+  actorScope: PropertyScope,
+  target: PropertyAccessTarget,
+  requested: readonly string[],
+): void {
+  if (actor.id === target.id) throw new ForbiddenException(MEMBER_POLICY_MESSAGES.ownPropertyAccess);
+  assertStaffTarget(target);
+  if (roleNamesOf(target.role).includes(OWNER)) {
+    throw new BadRequestException({
+      error: 'Bad Request',
+      code: PROPERTY_ACCESS_ERROR_CODES.ownerNotLimited,
+      message: PROPERTY_ACCESS_MESSAGES.ownerNotLimited,
+    });
+  }
+  assertOutranksTarget(actor, target);
+  assertCanReplaceProperties(actorScope, target.propertyIds, requested);
+}
+
+/** A parking attendant's limits: anyone who manages attendants, within their own properties. */
+export function assertCanChangeAttendantPropertyAccess(
+  actorScope: PropertyScope,
+  target: Pick<PropertyAccessTarget, 'propertyIds'>,
+  requested: readonly string[],
+): void {
+  assertCanReplaceProperties(actorScope, target.propertyIds, requested);
 }
 
 export function assertCanChangeRole(

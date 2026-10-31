@@ -1,5 +1,6 @@
 import { AccessContextService } from './access-context.service';
 import { ALL_PERMISSIONS } from './permissions';
+import { PropertyScope } from './property-scope';
 
 describe('AccessContextService', () => {
   const prisma = { member: { findFirst: jest.fn() }, organizationRole: { findMany: jest.fn() } };
@@ -23,10 +24,11 @@ describe('AccessContextService', () => {
       roleName: 'Admin',
       audience: 'staff',
       permissions: ALL_PERMISSIONS,
+      propertyScope: PropertyScope.ALL,
     });
     expect(prisma.member.findFirst).toHaveBeenCalledWith({
       where: { userId: 'user-1', organizationId: 'org-1', status: 'ACTIVE' },
-      select: { role: true, organizationId: true },
+      select: { role: true, organizationId: true, propertyIds: true },
     });
     // A system role needs no custom role lookup.
     expect(prisma.organizationRole.findMany).not.toHaveBeenCalled();
@@ -57,6 +59,7 @@ describe('AccessContextService', () => {
         roleName: 'Leasing agent',
         audience: 'staff',
         permissions: ['tenants:view', 'leases:view', 'leases:manage'],
+        propertyScope: PropertyScope.ALL,
       });
       expect(prisma.organizationRole.findMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: { organizationId: 'org-1', role: { in: [LEASING_AGENT_ID] } } }),
@@ -112,10 +115,11 @@ describe('AccessContextService', () => {
       roleName: 'Admin',
       audience: 'staff',
       permissions: [],
+      propertyScope: PropertyScope.NONE,
     });
     expect(prisma.member.findFirst).toHaveBeenCalledWith({
       where: { userId: 'user-1', status: 'ACTIVE' },
-      select: { role: true, organizationId: true },
+      select: { role: true, organizationId: true, propertyIds: true },
     });
   });
 
@@ -161,6 +165,7 @@ describe('AccessContextService', () => {
         roleName: null,
         audience: 'staff',
         permissions: [],
+        propertyScope: PropertyScope.NONE,
       });
     });
 
@@ -170,6 +175,35 @@ describe('AccessContextService', () => {
         role: 'admin',
         permissions: ALL_PERMISSIONS,
       });
+    });
+  });
+
+  describe('property limits', () => {
+    const scopeFor = async (membership: { role: string; propertyIds: string[] } | null) => {
+      prisma.member.findFirst.mockResolvedValue(membership && { ...membership, organizationId: 'org-1' });
+      return (await service.resolve(requestFor('org-1') as never)).propertyScope;
+    };
+
+    it('limits a member to the properties stored on their membership', async () => {
+      const scope = await scopeFor({ role: 'member', propertyIds: ['property-a', 'property-b'] });
+
+      expect(scope.isLimited).toBe(true);
+      expect(scope.propertyIds).toEqual(['property-a', 'property-b']);
+    });
+
+    it('gives every property when the list is empty', async () => {
+      await expect(scopeFor({ role: 'admin', propertyIds: [] })).resolves.toBe(PropertyScope.ALL);
+    });
+
+    it('never limits an owner, whatever is stored', async () => {
+      await expect(scopeFor({ role: 'owner', propertyIds: ['property-a'] })).resolves.toBe(PropertyScope.ALL);
+    });
+
+    it('gives no property at all without a membership in the active organization', async () => {
+      const scope = await scopeFor(null);
+
+      expect(scope).toBe(PropertyScope.NONE);
+      expect(scope.includes('property-a')).toBe(false);
     });
   });
 

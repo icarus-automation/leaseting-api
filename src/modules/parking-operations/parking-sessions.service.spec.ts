@@ -10,6 +10,7 @@ import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { ParkingRulesService } from '../parking-rules/parking-rules.service';
 import { ParkingSessionsService } from './parking-sessions.service';
 import { ParkingShiftsService } from './parking-shifts.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('ParkingSessionsService', () => {
   const client = {
@@ -30,6 +31,7 @@ describe('ParkingSessionsService', () => {
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     parkingRules as unknown as ParkingRulesService,
     shifts as unknown as ParkingShiftsService,
+    propertyScopeServiceFor(),
   );
 
   const ATTENDANT = 'user-1';

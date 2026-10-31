@@ -3,6 +3,8 @@ import { ParkingSessionStatus, ParkingShiftStatus, Prisma } from '@prisma/client
 
 import { claimExclusiveUpdate } from '../../common/utils/claim-exclusive-update.util';
 import { manilaDayStart } from '../../common/utils/date.util';
+import { PropertyScope } from '../../core/auth/property-scope';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import {
   FilterParkingOverviewSessionsDTO,
@@ -92,22 +94,26 @@ const ZERO = new Prisma.Decimal(0);
 
 @Injectable()
 export class ParkingOverviewService {
-  constructor(private readonly tenantPrisma: TenantPrismaService) {}
+  constructor(
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly propertyScope: PropertyScopeService,
+  ) {}
 
   async getSessions(
     query: FilterParkingOverviewSessionsDTO,
   ): Promise<ParkingOverviewSessionResponse[]> {
     const inPark = (query.view ?? ParkingOverviewView.IN_PARK) === ParkingOverviewView.IN_PARK;
     const plate = query.plate?.trim();
+    const scope = await this.propertyScope.assertParkingFilter(query);
 
     const sessions = await this.tenantPrisma.client.parkingSession.findMany({
-      where: {
+      where: scope.parkingSessionWhere({
         status: inPark
           ? ParkingSessionStatus.OPEN
           : { in: [ParkingSessionStatus.PAID, ParkingSessionStatus.VOID] },
         ...this.terminalScope(query),
         ...(plate && { plateNumber: { contains: plate, mode: 'insensitive' } }),
-      },
+      }),
       include: sessionInclude,
       orderBy: inPark ? { entryAt: 'asc' } : { updatedAt: 'desc' },
       take: query.limit ?? PARKING_OVERVIEW_DEFAULT_LIMIT,
@@ -122,9 +128,10 @@ export class ParkingOverviewService {
   ): Promise<ParkingOverviewSessionResponse> {
     const session = await this.tenantPrisma.client.parkingSession.findFirst({
       where: { id },
-      select: { id: true, status: true },
+      select: { id: true, status: true, terminal: { select: { propertyId: true } } },
     });
     if (!session) throw new NotFoundException('Parking session not found');
+    await this.propertyScope.assertProperty(session.terminal.propertyId);
     assertVoidable(session.status);
 
     await claimExclusiveUpdate(
@@ -151,9 +158,10 @@ export class ParkingOverviewService {
     query: FilterParkingOverviewShiftsDTO,
   ): Promise<ParkingOverviewShiftResponse[]> {
     const status = query.status ?? ParkingShiftStatus.DECLARED;
+    const scope = await this.propertyScope.assertParkingFilter(query);
 
     const shifts = await this.tenantPrisma.client.parkingShift.findMany({
-      where: { status, ...this.terminalScope(query) },
+      where: scope.parkingShiftWhere({ status, ...this.terminalScope(query) }),
       include: shiftInclude,
       orderBy:
         status === ParkingShiftStatus.DECLARED ? { declaredAt: 'asc' } : { openedAt: 'desc' },
@@ -167,9 +175,10 @@ export class ParkingOverviewService {
   async confirmShift(id: string, staffUserId: string): Promise<ParkingOverviewShiftResponse> {
     const shift = await this.tenantPrisma.client.parkingShift.findFirst({
       where: { id },
-      select: { id: true, status: true },
+      select: { id: true, status: true, terminal: { select: { propertyId: true } } },
     });
     if (!shift) throw new NotFoundException('Shift not found');
+    await this.propertyScope.assertProperty(shift.terminal.propertyId);
     assertConfirmable(shift.status);
 
     await claimExclusiveUpdate(
@@ -192,27 +201,28 @@ export class ParkingOverviewService {
   }
 
   async getSummary(query: ParkingOverviewScopeDTO): Promise<ParkingOverviewSummary> {
-    const scope = this.terminalScope(query);
+    const filter = this.terminalScope(query);
+    const scope: PropertyScope = await this.propertyScope.assertParkingFilter(query);
     const since = manilaDayStart();
 
     const [inParkCount, openShiftCount, shiftsPendingConfirm, paidToday, voidsToday] =
       await Promise.all([
         this.tenantPrisma.client.parkingSession.count({
-          where: { status: ParkingSessionStatus.OPEN, ...scope },
+          where: scope.parkingSessionWhere({ status: ParkingSessionStatus.OPEN, ...filter }),
         }),
         this.tenantPrisma.client.parkingShift.count({
-          where: { status: ParkingShiftStatus.OPEN, ...scope },
+          where: scope.parkingShiftWhere({ status: ParkingShiftStatus.OPEN, ...filter }),
         }),
         this.tenantPrisma.client.parkingShift.count({
-          where: { status: ParkingShiftStatus.DECLARED, ...scope },
+          where: scope.parkingShiftWhere({ status: ParkingShiftStatus.DECLARED, ...filter }),
         }),
         this.tenantPrisma.client.parkingSession.aggregate({
-          where: { status: ParkingSessionStatus.PAID, exitAt: { gte: since }, ...scope },
+          where: scope.parkingSessionWhere({ status: ParkingSessionStatus.PAID, exitAt: { gte: since }, ...filter }),
           _count: { _all: true },
           _sum: { feeAmount: true },
         }),
         this.tenantPrisma.client.parkingSession.count({
-          where: { status: ParkingSessionStatus.VOID, voidedAt: { gte: since }, ...scope },
+          where: scope.parkingSessionWhere({ status: ParkingSessionStatus.VOID, voidedAt: { gte: since }, ...filter }),
         }),
       ]);
 

@@ -4,6 +4,7 @@ import { ParkingSessionStatus, ParkingShiftStatus, Prisma } from '@prisma/client
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { ParkingOverviewView } from './dto/filter-parking-overview-sessions.dto';
 import { ParkingOverviewService } from './parking-overview.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('ParkingOverviewService', () => {
   const client = {
@@ -24,10 +25,10 @@ describe('ParkingOverviewService', () => {
       count: jest.fn(),
     },
   };
-  const service = new ParkingOverviewService({
-    client,
-    organizationId: 'org-1',
-  } as unknown as TenantPrismaService);
+  const service = new ParkingOverviewService(
+    { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
+    propertyScopeServiceFor(),
+  );
 
   const ADMIN = 'user-admin';
 
@@ -130,6 +131,7 @@ describe('ParkingOverviewService', () => {
       client.parkingSession.findFirst.mockResolvedValue({
         id: 'sess-1',
         status: ParkingSessionStatus.OPEN,
+        terminal: { propertyId: 'prop-1' },
       });
       client.parkingSession.updateMany.mockResolvedValue({ count: 1 });
       client.parkingSession.findFirstOrThrow.mockResolvedValue({
@@ -162,6 +164,7 @@ describe('ParkingOverviewService', () => {
       client.parkingSession.findFirst.mockResolvedValue({
         id: 'sess-1',
         status: ParkingSessionStatus.PAID,
+        terminal: { propertyId: 'prop-1' },
       });
 
       await expect(service.voidSession('sess-1', { reason: 'nope' }, ADMIN)).rejects.toBeInstanceOf(
@@ -174,6 +177,7 @@ describe('ParkingOverviewService', () => {
       client.parkingSession.findFirst.mockResolvedValue({
         id: 'sess-1',
         status: ParkingSessionStatus.VOID,
+        terminal: { propertyId: 'prop-1' },
       });
 
       await expect(service.voidSession('sess-1', { reason: 'again' }, ADMIN)).rejects.toBeInstanceOf(
@@ -185,6 +189,7 @@ describe('ParkingOverviewService', () => {
       client.parkingSession.findFirst.mockResolvedValue({
         id: 'sess-1',
         status: ParkingSessionStatus.OPEN,
+        terminal: { propertyId: 'prop-1' },
       });
       client.parkingSession.updateMany.mockResolvedValue({ count: 0 });
 
@@ -247,6 +252,7 @@ describe('ParkingOverviewService', () => {
       client.parkingShift.findFirst.mockResolvedValue({
         id: 'shift-1',
         status: ParkingShiftStatus.DECLARED,
+        terminal: { propertyId: 'prop-1' },
       });
       client.parkingShift.updateMany.mockResolvedValue({ count: 1 });
       client.parkingShift.findFirstOrThrow.mockResolvedValue({
@@ -271,6 +277,7 @@ describe('ParkingOverviewService', () => {
       client.parkingShift.findFirst.mockResolvedValue({
         id: 'shift-1',
         status: ParkingShiftStatus.OPEN,
+        terminal: { propertyId: 'prop-1' },
       });
 
       await expect(service.confirmShift('shift-1', ADMIN)).rejects.toBeInstanceOf(
@@ -283,6 +290,7 @@ describe('ParkingOverviewService', () => {
       client.parkingShift.findFirst.mockResolvedValue({
         id: 'shift-1',
         status: ParkingShiftStatus.CONFIRMED,
+        terminal: { propertyId: 'prop-1' },
       });
 
       await expect(service.confirmShift('shift-1', ADMIN)).rejects.toBeInstanceOf(

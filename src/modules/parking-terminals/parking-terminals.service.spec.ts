@@ -2,6 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { ParkingTerminalsService } from './parking-terminals.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('ParkingTerminalsService', () => {
   const client = {
@@ -14,10 +15,10 @@ describe('ParkingTerminalsService', () => {
     },
     property: { findFirst: jest.fn() },
   };
-  const service = new ParkingTerminalsService({
-    client,
-    organizationId: 'org-1',
-  } as unknown as TenantPrismaService);
+  const service = new ParkingTerminalsService(
+    { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
+    propertyScopeServiceFor(),
+  );
 
   const terminal = {
     id: 'term-1',

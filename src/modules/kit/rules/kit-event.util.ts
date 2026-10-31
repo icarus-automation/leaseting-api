@@ -16,6 +16,7 @@ export interface OverdueRentBill {
   tenantId: string;
   tenantName: string;
   unitNo: string;
+  propertyId: string;
   daysOverdue: number;
   outstanding: Prisma.Decimal;
 }
@@ -25,6 +26,8 @@ export interface OverdueRentGroup {
   tenantId: string;
   tenantName: string;
   unitNo: string;
+  /** Every property the tenant owes rent at, sorted. */
+  propertyIds: string[];
   daysOverdue: number;
   outstanding: Prisma.Decimal;
 }
@@ -45,6 +48,7 @@ export function groupOverdueRentByTenant(bills: readonly OverdueRentBill[]): Ove
       tenantId,
       tenantName: worst.tenantName,
       unitNo: worst.unitNo,
+      propertyIds: [...new Set(group.map((bill) => bill.propertyId))].sort(),
       daysOverdue: worst.daysOverdue,
       outstanding,
     };

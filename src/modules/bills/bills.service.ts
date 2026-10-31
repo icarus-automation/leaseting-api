@@ -4,6 +4,7 @@ import { BillStatus, BillType, PricingBasis, Prisma } from '@prisma/client';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { overdueBillFilter } from '../leases/lease-filters.util';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { CreateBillDTO } from './dto/create-bill.dto';
@@ -161,11 +162,31 @@ export class BillsService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
+  /**
+   * 403 for a bill at a property outside the caller's limits (404 if it does
+   * not exist). Free for callers without limits.
+   */
+  async assertBillInScope(id: string): Promise<void> {
+    const scope = await this.propertyScope.resolve();
+    if (!scope.isLimited) return;
+    const bill = await this.tenantPrisma.client.bill.findFirst({
+      where: { id },
+      select: { lease: { select: { unit: { select: { propertyId: true } } } } },
+    });
+    if (!bill) throw new NotFoundException('Bill not found');
+    scope.assertIncludes(bill.lease.unit.propertyId);
+  }
+
   async createBill(leaseId: string, body: CreateBillDTO): Promise<BillListItem> {
-    const lease = await this.tenantPrisma.client.lease.findFirst({ where: { id: leaseId }, select: { id: true } });
+    const lease = await this.tenantPrisma.client.lease.findFirst({
+      where: { id: leaseId },
+      select: { id: true, unit: { select: { propertyId: true } } },
+    });
     if (!lease) throw new NotFoundException('Lease not found');
+    await this.propertyScope.assertProperty(lease.unit.propertyId);
 
     if (body.utilityDetail) assertUtilityBillType(body.type);
     const amount = body.utilityDetail ? computeUtilityBreakdown(body.utilityDetail).netDue : body.amount;
@@ -186,7 +207,9 @@ export class BillsService {
   }
 
   async getAllBills(query: FilterBillsDTO): Promise<PaginatedResponse<BillListItem>> {
-    const where = buildBillWhere(query);
+    const scope = await this.propertyScope.resolve();
+    if (query.propertyId) scope.assertIncludes(query.propertyId);
+    const where = scope.billWhere(buildBillWhere(query));
 
     const [bills, total] = await Promise.all([
       this.tenantPrisma.client.bill.findMany({
@@ -204,8 +227,9 @@ export class BillsService {
 
   async getBillsSummary(): Promise<BillsSummary> {
     const today = dateOnlyToday();
+    const scope = await this.propertyScope.resolve();
     const bills = await this.tenantPrisma.client.bill.findMany({
-      where: { status: BillStatus.UNPAID },
+      where: scope.billWhere({ status: BillStatus.UNPAID }),
       select: { amount: true, dueDate: true, payments: CONFIRMED_PAYMENT_AMOUNT_SELECT },
     });
 
@@ -233,6 +257,7 @@ export class BillsService {
       include: { ...billDetailLeaseSelect, payments: { orderBy: { paidOn: 'desc' as const } } },
     });
     if (!bill) throw new NotFoundException('Bill not found');
+    await this.propertyScope.assertProperty(bill.lease.unit.property.id);
 
     const { payments, ...rest } = bill;
     const confirmed = payments.filter((payment) => payment.voidedAt === null);
@@ -254,8 +279,12 @@ export class BillsService {
   }
 
   async updateBill(id: string, body: UpdateBillDTO): Promise<BillListItem> {
-    const existing = await this.tenantPrisma.client.bill.findFirst({ where: { id } });
+    const existing = await this.tenantPrisma.client.bill.findFirst({
+      where: { id },
+      include: { lease: { select: { unit: { select: { propertyId: true } } } } },
+    });
     if (!existing) throw new NotFoundException('Bill not found');
+    await this.propertyScope.assertProperty(existing.lease.unit.propertyId);
     if (existing.status === BillStatus.PAID) {
       throw new ConflictException('Cannot update a paid bill');
     }
@@ -298,6 +327,7 @@ export class BillsService {
       include: { ...billListInclude, lateFeeBill: { select: { id: true } } },
     });
     if (!existing) throw new NotFoundException('Bill not found');
+    await this.propertyScope.assertProperty(existing.lease.unit.property.id);
     if (existing.status === BillStatus.PAID) {
       throw new ConflictException('Cannot delete a paid bill');
     }

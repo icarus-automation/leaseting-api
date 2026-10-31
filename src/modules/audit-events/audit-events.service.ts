@@ -3,6 +3,7 @@ import { AuditAction, AuditTargetType, Prisma } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { manilaDayRange } from '../../common/utils/date.util';
+import { PropertyScope } from '../../core/auth/property-scope';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { FilterAuditEventsDTO } from './dto/filter-audit-events.dto';
 
@@ -61,7 +62,14 @@ export class AuditEventsService {
     });
   }
 
-  async getAuditEvents(query: FilterAuditEventsDTO): Promise<PaginatedResponse<AuditEventResponse>> {
+  /**
+   * Every event in the organization. A viewer limited to properties still
+   * sees them all, but not the names of properties outside their limits.
+   */
+  async getAuditEvents(
+    query: FilterAuditEventsDTO,
+    viewerScope: PropertyScope = PropertyScope.ALL,
+  ): Promise<PaginatedResponse<AuditEventResponse>> {
     if (query.from && query.to && query.from > query.to) {
       throw new BadRequestException('`from` must be on or before `to`.');
     }
@@ -89,18 +97,43 @@ export class AuditEventsService {
       client.auditEvent.count({ where }),
     ]);
 
-    return toPaginated(events.map(toAuditEventResponse), total, query);
+    return toPaginated(
+      events.map((event) => toAuditEventResponse(event, viewerScope)),
+      total,
+      query,
+    );
   }
 }
 
-function toAuditEventResponse(event: AuditEventRow): AuditEventResponse {
+function toAuditEventResponse(event: AuditEventRow, viewerScope: PropertyScope): AuditEventResponse {
   return {
     id: event.id,
     action: event.action,
     actor: { id: event.actorUserId, name: event.actorName, email: event.actorEmail },
     target: { type: event.targetType, id: event.targetId, label: event.targetLabel },
-    before: event.before,
-    after: event.after,
+    before: hidePropertyNames(event.before, viewerScope),
+    after: hidePropertyNames(event.after, viewerScope),
     createdAt: event.createdAt,
+  };
+}
+
+/**
+ * Nulls each `propertyNames[i]` whose `propertyIds[i]` is outside the
+ * viewer's limits. The ids stay, so the entry still counts them, as the
+ * member list does with "N more you can't see".
+ */
+function hidePropertyNames(snapshot: Prisma.JsonValue, viewerScope: PropertyScope): Prisma.JsonValue {
+  if (!viewerScope.isLimited || !snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    return snapshot;
+  }
+  const { propertyIds, propertyNames } = snapshot;
+  if (!Array.isArray(propertyIds) || !Array.isArray(propertyNames)) return snapshot;
+
+  return {
+    ...snapshot,
+    propertyNames: propertyNames.map((name, index) => {
+      const propertyId = propertyIds[index];
+      return typeof propertyId === 'string' && viewerScope.includes(propertyId) ? name : null;
+    }),
   };
 }

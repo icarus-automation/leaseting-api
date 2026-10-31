@@ -3,6 +3,7 @@ import { ParkingShiftStatus, Prisma } from '@prisma/client';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { ParkingShiftsService } from './parking-shifts.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('ParkingShiftsService', () => {
   const client = {
@@ -15,10 +16,10 @@ describe('ParkingShiftsService', () => {
     },
     parkingSession: { count: jest.fn(), aggregate: jest.fn() },
   };
-  const service = new ParkingShiftsService({
-    client,
-    organizationId: 'org-1',
-  } as unknown as TenantPrismaService);
+  const service = new ParkingShiftsService(
+    { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
+    propertyScopeServiceFor(),
+  );
 
   const ATTENDANT = 'user-1';
 

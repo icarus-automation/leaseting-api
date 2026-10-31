@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -46,10 +47,12 @@ export class UtilityRunsService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly prisma: PrismaService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
   async previewRun(query: PreviewUtilityRunDTO): Promise<UtilityRunPreviewRow[]> {
     assertUtilityBillType(query.type);
+    await this.propertyScope.assertProperty(query.propertyId);
     const property = await this.tenantPrisma.client.property.findFirst({
       where: { id: query.propertyId, isArchived: false },
       select: { id: true },
@@ -86,6 +89,7 @@ export class UtilityRunsService {
 
   async createRun(body: CreateUtilityRunDTO): Promise<UtilityRunResult> {
     assertUtilityBillType(body.type);
+    await this.propertyScope.assertProperty(body.propertyId);
     const rate = this.resolveRate(body);
 
     const leases = await this.activePropertyLeases(body.propertyId);

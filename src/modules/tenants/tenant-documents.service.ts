@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { TenantDocument } from '@prisma/client';
 
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { UploadTenantDocumentDTO } from './dto/upload-tenant-document.dto';
@@ -35,6 +36,7 @@ export class TenantDocumentsService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
   async uploadTenantDocument(
@@ -47,6 +49,7 @@ export class TenantDocumentsService {
       select: { id: true },
     });
     if (!tenant) throw new NotFoundException('Tenant not found');
+    await this.propertyScope.assertTenant(tenantId);
 
     const fileKey = await this.storage.uploadObject(file, 'tenant-documents');
     try {
@@ -71,6 +74,7 @@ export class TenantDocumentsService {
   async deleteTenantDocument(id: string): Promise<TenantDocumentResponse> {
     const existing = await this.tenantPrisma.client.tenantDocument.findFirst({ where: { id } });
     if (!existing) throw new NotFoundException('Document not found');
+    await this.propertyScope.assertTenant(existing.tenantId);
 
     await this.tenantPrisma.client.tenantDocument.delete({ where: { id } });
     await this.storage.deleteObject(existing.fileKey);

@@ -15,6 +15,7 @@ export const GOOGLE_SIGN_IN_ERROR = {
   inviteDeclined: 'invite declined',
   inviteAlreadyAccepted: 'invite already accepted',
   inviteAmbiguous: 'invite ambiguous',
+  inviteRoleUnavailable: 'invite role unavailable',
 } as const;
 
 export type GoogleSignInError = (typeof GOOGLE_SIGN_IN_ERROR)[keyof typeof GOOGLE_SIGN_IN_ERROR];

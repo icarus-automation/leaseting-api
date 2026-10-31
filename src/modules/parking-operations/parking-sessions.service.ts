@@ -7,6 +7,7 @@ import {
   generateTicketCode,
   normalizeTicketCode,
 } from './parking-ticket-code.util';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { ParkingRulesService } from '../parking-rules/parking-rules.service';
 import { CreateParkingSessionDTO } from './dto/create-parking-session.dto';
@@ -55,7 +56,7 @@ export interface ParkingFeeQuote {
 }
 
 const sessionInclude = {
-  terminal: { select: { id: true, name: true } },
+  terminal: { select: { id: true, name: true, propertyId: true } },
   vehicleType: { select: { id: true, name: true } },
   entryAttendant: { select: { name: true } },
   exitAttendant: { select: { name: true } },
@@ -85,12 +86,14 @@ export class ParkingSessionsService {
     private readonly tenantPrisma: TenantPrismaService,
     private readonly parkingRules: ParkingRulesService,
     private readonly shifts: ParkingShiftsService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
   async openSession(
     body: CreateParkingSessionDTO,
     attendantId: string,
   ): Promise<ParkingSessionResponse> {
+    // requireOpenShift refuses a shift at a property outside the attendant's limits.
     const shift = await this.shifts.requireOpenShift(body.shiftId, attendantId);
 
     const vehicleType = await this.tenantPrisma.client.vehicleType.findFirst({
@@ -131,6 +134,7 @@ export class ParkingSessionsService {
 
   async getSessions(query: FilterParkingSessionsDTO): Promise<ParkingSessionResponse[]> {
     const plate = query.plate?.trim();
+    const scope = await this.propertyScope.assertParkingFilter(query);
     const where: Prisma.ParkingSessionWhereInput = {
       status: query.status ?? ParkingSessionStatus.OPEN,
       ...(query.terminalId && { terminalId: query.terminalId }),
@@ -138,7 +142,7 @@ export class ParkingSessionsService {
     };
 
     const sessions = await this.tenantPrisma.client.parkingSession.findMany({
-      where,
+      where: scope.parkingSessionWhere(where),
       include: sessionInclude,
       orderBy: { entryAt: 'asc' },
     });
@@ -154,6 +158,7 @@ export class ParkingSessionsService {
       include: sessionInclude,
     });
     if (!session) throw new NotFoundException('No stub matches that code');
+    await this.propertyScope.assertProperty(session.terminal.propertyId);
     return this.toSessionResponse(session);
   }
 
@@ -298,6 +303,7 @@ export class ParkingSessionsService {
       include: sessionInclude,
     });
     if (!session) throw new NotFoundException('Parking session not found');
+    await this.propertyScope.assertProperty(session.terminal.propertyId);
     if (session.status !== ParkingSessionStatus.OPEN) {
       throw new ConflictException(
         session.status === ParkingSessionStatus.PAID

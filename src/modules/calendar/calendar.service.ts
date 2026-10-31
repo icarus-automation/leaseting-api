@@ -4,6 +4,7 @@ import { BillStatus, Prisma } from '@prisma/client';
 import { BILL_TYPE_LABELS } from '../bills/bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { dateOnlyToday } from '../../common/utils/date.util';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { CalendarQueryDTO } from './dto/calendar-query.dto';
 import { CalendarEvent, CalendarEventStatus, CalendarFeed } from './calendar.types';
@@ -54,11 +55,15 @@ export function plannedMoveIn(steps: Prisma.JsonValue): string | null {
 
 @Injectable()
 export class CalendarService {
-  constructor(private readonly tenantPrisma: TenantPrismaService) {}
+  constructor(
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly propertyScope: PropertyScopeService,
+  ) {}
 
-  getProperties() {
+  async getProperties() {
+    const scope = await this.propertyScope.resolve();
     return this.tenantPrisma.client.property.findMany({
-      where: { organizationId: this.tenantPrisma.organizationId },
+      where: scope.propertyWhere({ organizationId: this.tenantPrisma.organizationId }),
       select: { id: true, name: true, isArchived: true },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
     });
@@ -73,6 +78,8 @@ export class CalendarService {
       throw new BadRequestException('Choose a valid calendar range of 1 to 93 days.');
     }
 
+    const scope = await this.propertyScope.resolve();
+    if (query.propertyId) scope.assertIncludes(query.propertyId);
     const db = this.tenantPrisma.client;
     const organizationId = this.tenantPrisma.organizationId;
     const unitFilter = query.propertyId ? { propertyId: query.propertyId } : {};
@@ -82,7 +89,7 @@ export class CalendarService {
 
     const [leases, bills, onboardings] = await Promise.all([
       db.lease.findMany({
-        where: {
+        where: scope.leaseWhere({
           organizationId, unit: unitFilter,
           OR: [
             { startDate: range }, { endDate: range },
@@ -91,12 +98,12 @@ export class CalendarService {
               lt: new Date(end.getTime() - MANILA_OFFSET_MS),
             } },
           ],
-        },
+        }),
         select: { id: true, startDate: true, endDate: true, terminatedAt: true, ...relations },
         take: MAX_SOURCE_ROWS + 1,
       }),
       db.bill.findMany({
-        where: { organizationId, dueDate: range, lease: { unit: unitFilter } },
+        where: scope.billWhere({ organizationId, dueDate: range, lease: { unit: unitFilter } }),
         select: {
           id: true, type: true, dueDate: true, status: true, amount: true, leaseId: true,
           payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
@@ -105,13 +112,13 @@ export class CalendarService {
         take: MAX_SOURCE_ROWS + 1,
       }),
       db.tenantOnboarding.findMany({
-        where: {
+        where: scope.onboardingWhere({
           organizationId, status: 'IN_PROGRESS', leaseId: null,
           unit: { ...unitFilter, isArchived: false, property: { isArchived: false } },
           OR: ['overview', 'lease-terms'].map((step) => ({
             stepsState: { path: [step, 'data', 'startDate'], gte: query.start, lt: query.end },
           })),
-        },
+        }),
         select: { id: true, stepsState: true, ...relations },
         take: MAX_SOURCE_ROWS + 1,
       }),

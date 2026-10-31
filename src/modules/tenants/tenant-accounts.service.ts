@@ -13,6 +13,7 @@ import { TENANT_ROLE } from '../../core/auth/organization-roles';
 import { createCredentialUser } from '../../core/auth/provisioning';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 
 export type PortalAccessState = 'INACTIVE' | 'ACTIVE' | 'DISABLED' | 'MUST_CHANGE_PASSWORD';
@@ -30,6 +31,7 @@ export class TenantAccountsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly tenantPrisma: TenantPrismaService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
   async getPortalAccess(tenantId: string): Promise<PortalAccessResponse> {
@@ -161,6 +163,7 @@ export class TenantAccountsService {
   private async requireTenant(tenantId: string) {
     const tenant = await this.tenantPrisma.client.tenant.findFirst({ where: { id: tenantId } });
     if (!tenant) throw new NotFoundException('Tenant not found');
+    await this.propertyScope.assertTenant(tenantId);
     return tenant;
   }
 

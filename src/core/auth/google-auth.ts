@@ -7,9 +7,15 @@ import { APIError, getOAuthState } from 'better-auth/api';
 
 import { normalizeEmail } from '../../common/utils/email.util';
 import { AuditEventsService } from '../../modules/audit-events/audit-events.service';
+import {
+  INVITATION_ROLE_MESSAGES,
+  applyInvitedPropertyAccess,
+  assertInvitedRoleUsable,
+} from '../../modules/members/invitation-acceptance';
 import { STAFF_EMAIL_MESSAGES, assertEmailCanJoinAsStaff } from '../../modules/members/member-records';
 import { env } from '../config/env.config';
 import { prisma } from '../database/prisma.client';
+import { findCustomRoles, roleNameOf } from './custom-roles';
 import { isInvitationTokenValid, readInvitationId } from './invitation-token';
 import { isDedicatedAppRole } from './organization-roles';
 import {
@@ -374,7 +380,14 @@ export const googleGuards = createGoogleGuards({
       return await invitations.runInTransaction(input.organizationId, async (tx) => {
         await tx.$queryRaw`SELECT id FROM users WHERE id = ${input.userId}::uuid FOR UPDATE`;
         await assertEmailCanJoinAsStaff(tx, input.organizationId, input.email);
+        const invited = await tx.invitation.findUniqueOrThrow({
+          where: { id: input.invitationId },
+          select: { role: true, propertyIds: true },
+        });
+        await assertInvitedRoleUsable(tx, input.organizationId, invited.role ?? '');
         const member = await invitations.acceptInvitation(input.userId, input.invitationId);
+        await applyInvitedPropertyAccess(tx, member.id, invited.propertyIds);
+        const roleName = roleNameOf(member.role, await findCustomRoles(tx, input.organizationId, [member.role]));
         const actor = await tx.user.findUniqueOrThrow({
           where: { id: input.userId },
           select: { id: true, name: true, email: true },
@@ -385,13 +398,22 @@ export const googleGuards = createGoogleGuards({
           actor,
           target: { type: AuditTargetType.MEMBER, id: member.id, label: `${actor.name} <${actor.email}>` },
           before: { invitationId: input.invitationId, status: 'pending' },
-          after: { status: 'accepted', role: member.role, isNewAccount: input.isNewAccount },
+          after: {
+            status: 'accepted',
+            role: member.role,
+            roleName,
+            isNewAccount: input.isNewAccount,
+            propertyIds: invited.propertyIds,
+          },
         });
         return { outcome: 'accepted' as const, memberId: member.id, role: member.role };
       });
     } catch (error) {
       if (!(error instanceof ConflictException)) throw error;
       const message = messageOf(error);
+      if (Object.values<string>(INVITATION_ROLE_MESSAGES).includes(message)) {
+        refuse(GOOGLE_SIGN_IN_ERROR.inviteRoleUnavailable);
+      }
       if (message === STAFF_EMAIL_MESSAGES.alreadyMember) {
         const member = await prisma.member.findFirst({
           where: { userId: input.userId, organizationId: input.organizationId, status: MemberStatus.ACTIVE },

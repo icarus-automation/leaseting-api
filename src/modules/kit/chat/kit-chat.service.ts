@@ -3,6 +3,7 @@ import { KitChatRole, Prisma } from '@prisma/client';
 
 import { AiService } from '../../../core/ai/ai.service';
 import { ChatMessage } from '../../../core/ai/ai.types';
+import { PropertyScopeService } from '../../../core/auth/property-scope.service';
 import { PrismaService } from '../../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../../core/database/tenant-context';
 import { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
@@ -93,6 +94,7 @@ export class KitChatService {
     private readonly ai: AiService,
     private readonly documents: KitDocumentService,
     private readonly data: KitDataService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
   async listConversations(userId: string): Promise<KitConversationSummary[]> {
@@ -306,6 +308,7 @@ export class KitChatService {
     const staticReply = knownStaticReply(content);
     if (staticReply) return { mode: 'reply', reply: staticReply };
 
+    const propertyScope = await this.propertyScope.resolve();
     const known = knownDataAsk(content, history);
     if (known) {
       const outcome = await this.data.read({
@@ -314,6 +317,7 @@ export class KitChatService {
         history,
         limit: CHAT_ROW_LIMIT,
         plan: known.plan,
+        propertyScope,
       });
       return {
         mode: 'chat',
@@ -349,6 +353,7 @@ export class KitChatService {
       history,
       limit: CHAT_ROW_LIMIT,
       plan: routed.plan,
+      propertyScope,
     });
     return { mode: 'chat', outcome, language: replyLanguage(content) };
   }
@@ -595,18 +600,23 @@ export class KitChatService {
     const documentId = assistant.document?.id;
     if (!documentId) return;
 
-    void this.documents.generateDocument({
-      documentId,
-      organizationId,
-      userId: author.id,
-      messageId: assistant.id,
-      instruction: command.instruction,
-      explicitFormat: command.explicitFormat,
-      history,
-      plan: dataPlan,
-      preparedBy: author.name,
-      replyPrefix,
-    });
+    // The scope is resolved (and cached) for this request before any reply; the
+    // document renders after the response, so it carries the value with it.
+    void this.propertyScope.resolve().then((propertyScope) =>
+      this.documents.generateDocument({
+        documentId,
+        organizationId,
+        propertyScope,
+        userId: author.id,
+        messageId: assistant.id,
+        instruction: command.instruction,
+        explicitFormat: command.explicitFormat,
+        history,
+        plan: dataPlan,
+        preparedBy: author.name,
+        replyPrefix,
+      }),
+    );
   }
 
   private createConversation(

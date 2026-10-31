@@ -4,6 +4,7 @@ import { BillStatus, BillType, PricingBasis, Prisma, Unit } from '@prisma/client
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { CreateUnitDTO } from './dto/create-unit.dto';
 import { toRentCharges, type LeaseRentCharge } from '../leases/lease-rent-charges.util';
@@ -102,7 +103,10 @@ function pricingOf(
 
 @Injectable()
 export class UnitsService {
-  constructor(private readonly tenantPrisma: TenantPrismaService) {}
+  constructor(
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly propertyScope: PropertyScopeService,
+  ) {}
 
   async createUnit(floorId: string, body: CreateUnitDTO): Promise<UnitResponse> {
     const floor = await this.tenantPrisma.client.floor.findFirst({
@@ -110,6 +114,7 @@ export class UnitsService {
       select: { id: true, propertyId: true, property: { select: { defaultRatePerSqm: true } } },
     });
     if (!floor) throw new NotFoundException('Floor not found');
+    await this.propertyScope.assertProperty(floor.propertyId);
 
     const columns = acceptUnitPricing({
       pricingBasis: body.pricingBasis ?? PricingBasis.FIXED,
@@ -141,8 +146,9 @@ export class UnitsService {
 
   async getAllUnits(query: FilterUnitsDTO): Promise<UnitPickerItem[]> {
     const today = dateOnlyToday();
+    const scope = await this.propertyScope.resolve();
     const units = await this.tenantPrisma.client.unit.findMany({
-      where: { isArchived: false },
+      where: scope.unitWhere({ isArchived: false }),
       orderBy: [{ property: { name: 'asc' } }, { unitNo: 'asc' }],
       include: {
         floor: { select: { id: true, level: true } },
@@ -184,6 +190,7 @@ export class UnitsService {
       },
     });
     if (!unit) throw new NotFoundException('Unit not found');
+    await this.propertyScope.assertProperty(unit.propertyId);
 
     const lease = unit.leases[0];
     const outstandingBills = lease?.bills ?? [];
@@ -218,6 +225,7 @@ export class UnitsService {
       include: { property: { select: { defaultRatePerSqm: true } } },
     });
     if (!existing) throw new NotFoundException('Unit not found');
+    await this.propertyScope.assertProperty(existing.propertyId);
 
     const columns = acceptUnitPricing({
       pricingBasis: body.pricingBasis ?? existing.pricingBasis,
@@ -257,6 +265,7 @@ export class UnitsService {
       include: { property: { select: { defaultRatePerSqm: true } } },
     });
     if (!existing) throw new NotFoundException('Unit not found');
+    await this.propertyScope.assertProperty(existing.propertyId);
 
     const activeLease = await this.tenantPrisma.client.lease.findFirst({
       where: { unitId: id, ...activeLeaseFilter(today) },

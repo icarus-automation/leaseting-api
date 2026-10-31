@@ -10,6 +10,7 @@ import { KitChatRole, KitDocumentFormat, KitDocumentStatus, Prisma } from '@pris
 
 import { AiService } from '../../../core/ai/ai.service';
 import { ChatMessage } from '../../../core/ai/ai.types';
+import type { PropertyScope } from '../../../core/auth/property-scope';
 import { PrismaService } from '../../../core/database/prisma.service';
 import { runInTenantTransaction, withTenantContext } from '../../../core/database/tenant-context';
 import type { DataPlan, DocumentShape } from '../data/data-plan';
@@ -80,6 +81,8 @@ export interface KitDocumentTurn {
 export interface GenerateDocumentInput {
   documentId: string;
   organizationId: string;
+  /** The asker's property limits, resolved before generation leaves the request. */
+  propertyScope: PropertyScope;
   userId: string;
   messageId: string;
   instruction: string;
@@ -208,6 +211,7 @@ export class KitDocumentService {
       history: input.history,
       limit: XLSX_ROW_LIMIT,
       plan: input.plan,
+      propertyScope: input.propertyScope,
     });
 
     if (outcome.kind === 'off_topic') throw new BadRequestException(OFF_TOPIC_DOCUMENT);

@@ -5,6 +5,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL } from './dto/onboarding-step.dto';
 import { OnboardingsService } from './onboardings.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('OnboardingsService', () => {
   const client = {
@@ -25,6 +26,7 @@ describe('OnboardingsService', () => {
   const service = new OnboardingsService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     prisma as unknown as PrismaService,
+    propertyScopeServiceFor(),
   );
 
   const UNIT_ID = 'b3b5b111-1111-4111-8111-111111111111';

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { dateOnlyToday } from '../../../common/utils/date.util';
+import type { PropertyScope } from '../../../core/auth/property-scope';
 import type { TenantClient } from '../../../core/database/tenant-context';
 import { fetchOutstandingBills } from '../../reports/receivables.query';
 import { fullName } from '../../reports/report-format.util';
@@ -58,19 +59,19 @@ export const tenantsDataset = defineDataset({
       filters.propertyId ? 'one property' : null,
     ].filter((phrase) => phrase !== null),
 
-  async fetch({ client, organizationId }, filters, limit) {
+  async fetch({ client, organizationId, propertyScope }, filters, limit) {
     const today = dateOnlyToday();
 
-    const balances = await balancesByTenant(client, organizationId, today, filters.propertyId);
+    const balances = await balancesByTenant(client, organizationId, today, propertyScope, filters.propertyId);
 
     const tenants = await client.tenant.findMany({
-      where: {
+      where: propertyScope.tenantWhere({
         organizationId,
         ...archivedFilter(filters.scope),
         ...(filters.propertyId ? { leases: { some: { unit: { propertyId: filters.propertyId } } } } : {}),
         ...nameWhere(filters.search),
         ...(filters.hasBalance ? { id: { in: [...balances.keys()] } } : {}),
-      },
+      }),
       orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
       take: limit,
       select: {
@@ -81,6 +82,7 @@ export const tenantsDataset = defineDataset({
         contactNo: true,
         isArchived: true,
         leases: {
+          where: propertyScope.leaseWhere(),
           orderBy: { startDate: 'desc' },
           take: LEASE_LOOKBACK,
           select: {
@@ -125,9 +127,10 @@ async function balancesByTenant(
   client: TenantClient,
   organizationId: string,
   asOf: Date,
+  propertyScope: PropertyScope,
   propertyId?: string,
 ): Promise<Map<string, number>> {
-  const bills = await fetchOutstandingBills(client, { organizationId, asOf, propertyId });
+  const bills = await fetchOutstandingBills(client, { organizationId, asOf, propertyId, propertyScope });
   const balances = new Map<string, number>();
 
   for (const bill of bills) {

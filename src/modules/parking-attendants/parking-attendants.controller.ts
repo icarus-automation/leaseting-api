@@ -1,29 +1,54 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put } from '@nestjs/common';
+import { Session } from '@thallesp/nestjs-better-auth';
+import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
+import { SetPropertyAccessDTO } from '../members/dto/set-property-access.dto';
+import { toAuditActor } from '../members/member-records';
+import { PropertyAccessResponse } from '../members/property-access';
 import { CreateParkingAttendantDTO } from './dto/create-parking-attendant.dto';
 import { SetParkingAttendantPasswordDTO } from './dto/set-parking-attendant-password.dto';
 import { ParkingAttendantResponse, ParkingAttendantsService } from './parking-attendants.service';
 
+/** `:id` is the attendant's user id (`Member.userId` on `GET /members`). */
 @Controller('parking-attendants')
 export class ParkingAttendantsController {
   constructor(private readonly parkingAttendantsService: ParkingAttendantsService) {}
 
   @Get()
   @RequirePermission('parking_attendants:manage')
-  getAllParkingAttendants(): Promise<ParkingAttendantResponse[]> {
+  async getAllParkingAttendants(): Promise<ParkingAttendantResponse[]> {
     return this.parkingAttendantsService.getAllParkingAttendants();
   }
 
   @Post()
   @RequirePermission('parking_attendants:manage')
-  createParkingAttendant(@Body() body: CreateParkingAttendantDTO): Promise<ParkingAttendantResponse> {
-    return this.parkingAttendantsService.createParkingAttendant(body);
+  async createParkingAttendant(
+    @Body() body: CreateParkingAttendantDTO,
+    @Session() session: UserSession,
+  ): Promise<ParkingAttendantResponse> {
+    return this.parkingAttendantsService.createParkingAttendant(toAuditActor(session), body);
+  }
+
+  @Get(':id/property-access')
+  @RequirePermission('parking_attendants:manage')
+  async getAttendantPropertyAccess(@Param('id', ParseUUIDPipe) id: string): Promise<PropertyAccessResponse> {
+    return this.parkingAttendantsService.getAttendantPropertyAccess(id);
+  }
+
+  @Put(':id/property-access')
+  @RequirePermission('parking_attendants:manage')
+  async setAttendantPropertyAccess(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: SetPropertyAccessDTO,
+    @Session() session: UserSession,
+  ): Promise<ParkingAttendantResponse> {
+    return this.parkingAttendantsService.setAttendantPropertyAccess(toAuditActor(session), id, body);
   }
 
   @Post(':id/password')
   @RequirePermission('parking_attendants:manage')
-  setPassword(
+  async setPassword(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: SetParkingAttendantPasswordDTO,
   ): Promise<ParkingAttendantResponse> {
@@ -32,13 +57,13 @@ export class ParkingAttendantsController {
 
   @Post(':id/disable')
   @RequirePermission('parking_attendants:manage')
-  disableParkingAttendant(@Param('id', ParseUUIDPipe) id: string): Promise<ParkingAttendantResponse> {
+  async disableParkingAttendant(@Param('id', ParseUUIDPipe) id: string): Promise<ParkingAttendantResponse> {
     return this.parkingAttendantsService.disableParkingAttendant(id);
   }
 
   @Post(':id/enable')
   @RequirePermission('parking_attendants:manage')
-  enableParkingAttendant(@Param('id', ParseUUIDPipe) id: string): Promise<ParkingAttendantResponse> {
+  async enableParkingAttendant(@Param('id', ParseUUIDPipe) id: string): Promise<ParkingAttendantResponse> {
     return this.parkingAttendantsService.enableParkingAttendant(id);
   }
 }

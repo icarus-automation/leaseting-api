@@ -14,6 +14,7 @@ import {
 } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -129,15 +130,18 @@ export class PaymentSubmissionsService {
     private readonly prisma: PrismaService,
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
   async getAllSubmissions(query: FilterPaymentSubmissionsDTO): Promise<PaginatedResponse<PaymentSubmissionResponse>> {
-    const where: Prisma.PaymentSubmissionWhereInput = {
+    const scope = await this.propertyScope.resolve();
+    if (query.propertyId) scope.assertIncludes(query.propertyId);
+    const where: Prisma.PaymentSubmissionWhereInput = scope.paymentSubmissionWhere({
       ...(query.status && { status: query.status }),
       ...(query.tenantId && { tenantId: query.tenantId }),
       ...(query.billId && { billId: query.billId }),
       ...(query.propertyId && { bill: { lease: { unit: { propertyId: query.propertyId } } } }),
-    };
+    });
 
     const [rows, total] = await Promise.all([
       this.tenantPrisma.client.paymentSubmission.findMany({
@@ -154,8 +158,9 @@ export class PaymentSubmissionsService {
   }
 
   async getPendingCount(): Promise<{ pendingCount: number }> {
+    const scope = await this.propertyScope.resolve();
     const pendingCount = await this.tenantPrisma.client.paymentSubmission.count({
-      where: { status: PaymentSubmissionStatus.PENDING_REVIEW },
+      where: scope.paymentSubmissionWhere({ status: PaymentSubmissionStatus.PENDING_REVIEW }),
     });
     return { pendingCount };
   }
@@ -166,6 +171,7 @@ export class PaymentSubmissionsService {
       include: reviewInclude,
     });
     if (!submission) throw new NotFoundException('Payment submission not found');
+    await this.propertyScope.assertProperty(submission.bill.lease.unit.property.id);
     return submission;
   }
 
@@ -338,6 +344,7 @@ export class PaymentSubmissionsService {
   async rejectSubmission(id: string, reason: string, reviewerUserId: string): Promise<PaymentSubmissionResponse> {
     const trimmed = reason.trim();
     if (!trimmed) throw new UnprocessableEntityException('A rejection reason is required');
+    await this.getSubmission(id);
 
     const updated = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
       const current = await tx.paymentSubmission.findFirst({ where: { id } });

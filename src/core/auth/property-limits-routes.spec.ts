@@ -1,0 +1,183 @@
+import { Reflector } from '@nestjs/core';
+
+import { AppModule } from '../../app.module';
+import { readRouteAccess } from './permission.guard';
+import { PERMISSION_METADATA } from './permissions';
+import { collectControllers, collectRoutes } from './route-inventory';
+
+// AppModule imports the Better Auth instance, its server API wrapper, and
+// services that hash passwords; all pull ESM-only packages and none runs here.
+jest.mock('./auth', () => ({ auth: {} }));
+jest.mock('./organization-auth.service', () => ({ OrganizationAuthService: class {} }));
+jest.mock('better-auth/crypto', () => ({ hashPassword: jest.fn(), verifyPassword: jest.fn() }));
+
+/**
+ * How each property-bound route applies property limits. The services do the
+ * work; this list makes a new route with a property-bound permission say
+ * which one it does, and keeps docs/fe-access-api.md honest.
+ *
+ * - `filtered`: lists and totals only cover the caller's properties (and a
+ *   `propertyId` filter outside them answers 403).
+ * - `checked`: the record's property must be one of the caller's, or 403.
+ * - `every-property`: the change reaches every property, so a caller with
+ *   limits gets 403.
+ * - `not-bound`: the route touches nothing tied to a property (an organization
+ *   setting, a tenant not placed yet, the caller's own Kit chats).
+ */
+type Handling = 'filtered' | 'checked' | 'every-property' | 'not-bound';
+
+const SCOPABLE_ROUTES: Record<string, Handling> = {
+  'POST /properties': 'every-property',
+  'GET /properties': 'filtered',
+  'GET /properties/:id': 'checked',
+  'PATCH /properties/:id': 'checked',
+  'DELETE /properties/:id': 'checked',
+  'POST /properties/:propertyId/floors': 'checked',
+  'GET /floors/:id': 'checked',
+  'PATCH /floors/:id': 'checked',
+  'DELETE /floors/:id': 'checked',
+  'GET /property-types': 'not-bound',
+  'POST /floors/:floorId/units': 'checked',
+  'GET /units': 'filtered',
+  'GET /units/:id': 'checked',
+  'PATCH /units/:id': 'checked',
+  'DELETE /units/:id': 'checked',
+  'POST /tenants': 'not-bound',
+  'GET /tenants': 'filtered',
+  'GET /tenants/:id/risk': 'checked',
+  'GET /tenants/:id': 'checked',
+  'PATCH /tenants/:id': 'checked',
+  'DELETE /tenants/:id': 'checked',
+  'POST /tenants/:tenantId/documents': 'checked',
+  'DELETE /tenant-documents/:id': 'checked',
+  'GET /tenants/:tenantId/portal-access': 'checked',
+  'POST /tenants/:tenantId/portal-access/activate': 'checked',
+  'POST /tenants/:tenantId/portal-access/reset': 'checked',
+  'POST /tenants/:tenantId/portal-access/disable': 'checked',
+  'POST /tenants/:tenantId/portal-access/reactivate': 'checked',
+  'POST /leases': 'checked',
+  'GET /leases': 'filtered',
+  'GET /leases/:id': 'checked',
+  'PATCH /leases/:id': 'checked',
+  'POST /leases/:id/terminate': 'checked',
+  'POST /onboardings': 'checked',
+  'GET /onboardings': 'filtered',
+  'GET /onboardings/:id': 'checked',
+  'PATCH /onboardings/:id/steps/:stepKey': 'checked',
+  'POST /onboardings/:id/complete': 'checked',
+  'POST /onboardings/:id/cancel': 'checked',
+  'POST /bills/receipt-scan': 'not-bound',
+  'POST /leases/:leaseId/bills': 'checked',
+  'GET /bills': 'filtered',
+  'GET /bills/summary': 'filtered',
+  'GET /bills/:id': 'checked',
+  'PATCH /bills/:id': 'checked',
+  'POST /bills/:id/remind': 'checked',
+  'DELETE /bills/:id': 'checked',
+  'POST /bills/rent-run': 'filtered',
+  'POST /bills/late-fee-run': 'filtered',
+  'GET /bills/utility-run/preview': 'checked',
+  'POST /bills/utility-run': 'checked',
+  'GET /charge-items': 'not-bound',
+  'GET /late-fee-rule': 'not-bound',
+  'POST /bills/:billId/payments': 'checked',
+  'GET /bills/:billId/payments': 'checked',
+  'GET /payments/:id/proof': 'checked',
+  'POST /payments/:id/void': 'checked',
+  'GET /calendar/events': 'filtered',
+  'GET /calendar/properties': 'filtered',
+  'POST /leases/:leaseId/soa': 'checked',
+  'GET /soa': 'filtered',
+  'GET /soa/:id/download': 'checked',
+  'POST /soa/:id/resend-sms': 'checked',
+  'GET /payment-destinations': 'filtered',
+  'POST /payment-destinations/reorder': 'checked',
+  'POST /payment-destinations': 'checked',
+  'GET /payment-destinations/:id/qr': 'checked',
+  'PATCH /payment-destinations/:id': 'checked',
+  'GET /payment-submissions': 'filtered',
+  'GET /payment-submissions/pending-count': 'filtered',
+  'GET /payment-submissions/:id': 'checked',
+  'GET /payment-submissions/:id/proof': 'checked',
+  'POST /payment-submissions/:id/approve': 'checked',
+  'POST /payment-submissions/:id/reject': 'checked',
+  'GET /maintenance-requests': 'filtered',
+  'GET /maintenance-requests/:id/photos/:index': 'checked',
+  'GET /maintenance-requests/:id': 'checked',
+  'POST /maintenance-requests/:id/start': 'checked',
+  'POST /maintenance-requests/:id/resolve': 'checked',
+  'GET /parking-overview/summary': 'filtered',
+  'GET /parking-overview/sessions': 'filtered',
+  'POST /parking-overview/sessions/:id/void': 'checked',
+  'GET /parking-overview/shifts': 'filtered',
+  'POST /parking-overview/shifts/:id/confirm': 'checked',
+  'GET /parking-rules': 'not-bound',
+  'GET /parking-terminals': 'filtered',
+  'GET /rate-plans': 'not-bound',
+  'GET /vehicle-types': 'not-bound',
+  'GET /reports/collections': 'filtered',
+  'GET /reports/aging': 'filtered',
+  'GET /reports/occupancy': 'filtered',
+  'GET /reports/revenue-by-tenant': 'filtered',
+  'GET /reports/ar-aging/summary': 'filtered',
+  'GET /reports/ar-aging/detail': 'filtered',
+  'GET /reports/delinquency': 'filtered',
+  'GET /reports/parking/revenue': 'filtered',
+  'GET /reports/parking/shift-cash': 'filtered',
+  'GET /reports/parking/voids': 'filtered',
+  'GET /kit/conversations': 'not-bound',
+  'POST /kit/conversations': 'filtered',
+  'POST /kit/conversations/stream': 'filtered',
+  'GET /kit/conversations/:id': 'not-bound',
+  'POST /kit/conversations/:id/messages': 'filtered',
+  'POST /kit/conversations/:id/messages/stream': 'filtered',
+  'DELETE /kit/conversations/:id': 'not-bound',
+  'GET /kit/documents/:id': 'not-bound',
+  'POST /kit/documents/:id/refine': 'filtered',
+  'GET /kit/documents/:id/download': 'not-bound',
+  'GET /kit/events': 'filtered',
+  'GET /kit/events/set-aside': 'filtered',
+  'PATCH /kit/events/:id/dismiss': 'checked',
+  'PATCH /kit/events/:id/restore': 'checked',
+  'POST /kit/grid-query': 'filtered',
+  'POST /kit/sweep': 'every-property',
+  'GET /kit/usage': 'not-bound',
+};
+
+/** Property-bound routes behind organization-wide codes, or behind the parking terminal audience. */
+const OTHER_PROPERTY_BOUND_ROUTES: Record<string, Handling> = {
+  'POST /parking-terminals': 'checked',
+  'PATCH /parking-terminals/:id': 'checked',
+  'DELETE /parking-terminals/:id': 'checked',
+  'GET /parking/catalog': 'filtered',
+  'POST /parking/shifts': 'checked',
+  'POST /parking/sessions': 'checked',
+  'GET /parking/sessions': 'filtered',
+  'GET /parking/sessions/by-code/:code': 'checked',
+  'GET /parking/sessions/:id/fee-preview': 'checked',
+  'POST /parking/sessions/:id/exit': 'checked',
+};
+
+const reflector = new Reflector();
+const routes = collectRoutes(collectControllers(AppModule));
+
+describe('property limits by route', () => {
+  it('says how every route behind a property-bound permission applies the limits', () => {
+    const scopable = routes
+      .filter((route) => {
+        const access = readRouteAccess(reflector, route.handler, route.controller);
+        return access.kind === 'permission' && access.permissions.some((code) => PERMISSION_METADATA[code].scopable);
+      })
+      .map((route) => route.key)
+      .sort();
+
+    // A new route: add it to SCOPABLE_ROUTES with how it applies property limits.
+    expect(scopable).toEqual(Object.keys(SCOPABLE_ROUTES).sort());
+  });
+
+  it('mounts every other property-bound route it lists', () => {
+    const mounted = new Set(routes.map((route) => route.key));
+
+    expect(Object.keys(OTHER_PROPERTY_BOUND_ROUTES).filter((key) => !mounted.has(key))).toEqual([]);
+  });
+});

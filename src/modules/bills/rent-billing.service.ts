@@ -4,6 +4,7 @@ import { BillType, Prisma } from '@prisma/client';
 
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
+import { PropertyScope } from '../../core/auth/property-scope';
 import { PrismaService } from '../../core/database/prisma.service';
 import { withTenantContext } from '../../core/database/tenant-context';
 import { addDaysUtc, candidatePeriods, monthKey, rentDueDate } from './billing-period.util';
@@ -63,14 +64,15 @@ export class RentBillingService implements OnApplicationBootstrap {
     }
   }
 
-  async runForOrganization(organizationId: string): Promise<RentRunResult> {
+  /** `scope` narrows a run someone starts by hand to their own properties. */
+  async runForOrganization(organizationId: string, scope: PropertyScope = PropertyScope.ALL): Promise<RentRunResult> {
     const db = withTenantContext(this.prisma, organizationId);
     const today = dateOnlyToday();
     const horizon = addDaysUtc(today, GENERATION_LEAD_DAYS);
     const periods = candidatePeriods(today);
 
     const leases = await db.lease.findMany({
-      where: activeLeaseFilter(today),
+      where: scope.leaseWhere(activeLeaseFilter(today)),
       select: { id: true, monthlyRent: true, dueDay: true, startDate: true, endDate: true },
     });
     if (leases.length === 0) return { created: 0, skipped: 0 };

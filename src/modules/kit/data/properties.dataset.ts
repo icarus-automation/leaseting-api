@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { dateOnlyToday } from '../../../common/utils/date.util';
+import type { PropertyScope } from '../../../core/auth/property-scope';
 import { fetchOutstandingBills } from '../../reports/receivables.query';
 import { toNumber } from './dataset-format.util';
 import { SCOPE_PHRASE, archivedFilter, defineDataset, scopeSchema } from './dataset.types';
@@ -41,11 +42,11 @@ export const propertiesDataset = defineDataset({
     'rentRoll',
   ],
 
-  async fetch({ client, organizationId }, filters, limit) {
+  async fetch({ client, organizationId, propertyScope }, filters, limit) {
     const today = dateOnlyToday();
 
     const properties = await client.property.findMany({
-      where: { organizationId, ...archivedFilter(filters.scope) },
+      where: propertyScope.propertyWhere({ organizationId, ...archivedFilter(filters.scope) }),
       orderBy: { name: 'asc' },
       take: limit,
       select: {
@@ -67,7 +68,7 @@ export const propertiesDataset = defineDataset({
       },
     });
 
-    const balances = await balancesByProperty(client, organizationId, today);
+    const balances = await balancesByProperty(client, organizationId, today, propertyScope);
 
     return properties.map((property) => {
       const unitCount = property.units.length;
@@ -98,8 +99,9 @@ async function balancesByProperty(
   client: Parameters<typeof fetchOutstandingBills>[0],
   organizationId: string,
   asOf: Date,
+  propertyScope: PropertyScope,
 ): Promise<Map<string, number>> {
-  const bills = await fetchOutstandingBills(client, { organizationId, asOf });
+  const bills = await fetchOutstandingBills(client, { organizationId, asOf, propertyScope });
   const balances = new Map<string, number>();
 
   for (const bill of bills) {

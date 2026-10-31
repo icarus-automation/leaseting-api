@@ -6,6 +6,7 @@ import { createCredentialUser } from '../../core/auth/provisioning';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { TenantAccountsService } from './tenant-accounts.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 jest.mock('../../core/auth/provisioning', () => ({
   createCredentialUser: jest.fn().mockResolvedValue({ id: 'user-1' }),
@@ -37,6 +38,7 @@ describe('TenantAccountsService', () => {
   const service = new TenantAccountsService(
     prisma as unknown as PrismaService,
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
+    propertyScopeServiceFor(),
   );
 
   const tenant = {

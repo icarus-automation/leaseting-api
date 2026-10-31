@@ -2,16 +2,23 @@ import { BadRequestException, ConflictException, ForbiddenException } from '@nes
 import { MemberStatus } from '@prisma/client';
 
 import { Permission, permissionsOf } from '../../core/auth/permissions';
+import { PropertyScope } from '../../core/auth/property-scope';
+import { limitedTo } from '../../core/auth/property-scope.fixture';
 import {
   MEMBER_POLICY_MESSAGES,
   PolicyMember,
   RoleGrant,
   assertCanAssignRole,
+  assertCanChangeAttendantPropertyAccess,
+  assertCanChangeMemberPropertyAccess,
   assertCanChangeRole,
   assertCanDeactivate,
+  assertCanGiveProperties,
+  assertCanInviteWithRole,
   assertCanReactivate,
   assertCanTransferOwnership,
 } from './member-policy';
+import { PROPERTY_ACCESS_ERROR_CODES, PROPERTY_ACCESS_MESSAGES } from './property-access';
 
 let nextId = 0;
 const member = (role: string, status: MemberStatus = MemberStatus.ACTIVE): PolicyMember => ({
@@ -221,6 +228,99 @@ describe('member policy', () => {
       expect(() => assertCanReactivate(owner, staff)).toThrow(
         new ConflictException(MEMBER_POLICY_MESSAGES.notDeactivated),
       );
+    });
+  });
+
+  describe('inviting with a role', () => {
+    it('gives an active custom role within your own permissions', () => {
+      expect(() => assertCanInviteWithRole(admin, leasingAgent, permissionsOf('admin'))).not.toThrow();
+    });
+
+    it('refuses an inactive custom role', () => {
+      expect(() =>
+        assertCanInviteWithRole(admin, { ...leasingAgent, isActive: false }, permissionsOf('admin')),
+      ).toThrow(new ConflictException(MEMBER_POLICY_MESSAGES.inactiveRole));
+    });
+
+    it('refuses a custom role with a permission you lack', () => {
+      expect(() => assertCanInviteWithRole(staff, leasingAgent, ['tenants:view'])).toThrow(
+        new ForbiddenException(MEMBER_POLICY_MESSAGES.roleAboveYourOwn),
+      );
+    });
+  });
+
+  describe('property access', () => {
+    const A = 'property-a';
+    const B = 'property-b';
+    const target = (role: string, propertyIds: string[] = []) => ({ ...member(role), propertyIds });
+
+    const codeOf = (change: () => void): string | undefined => {
+      try {
+        change();
+      } catch (error) {
+        return ((error as ForbiddenException | BadRequestException).getResponse() as { code?: string }).code;
+      }
+      return undefined;
+    };
+
+    it('lets an owner or an unlimited admin limit a member or a custom role holder to any properties', () => {
+      expect(() => assertCanChangeMemberPropertyAccess(owner, PropertyScope.ALL, target('member'), [A])).not.toThrow();
+      expect(() =>
+        assertCanChangeMemberPropertyAccess(admin, PropertyScope.ALL, target(LEASING_AGENT_ID, [A]), [A, B]),
+      ).not.toThrow();
+      expect(() => assertCanChangeMemberPropertyAccess(admin, PropertyScope.ALL, target('member', [A]), [])).not.toThrow();
+    });
+
+    it('never limits an owner', () => {
+      const change = () => assertCanChangeMemberPropertyAccess(secondOwner, PropertyScope.ALL, target('owner'), [A]);
+
+      expect(change).toThrow(BadRequestException);
+      expect(codeOf(change)).toBe(PROPERTY_ACCESS_ERROR_CODES.ownerNotLimited);
+    });
+
+    it('refuses your own limits, and an admin limiting another admin', () => {
+      expect(() =>
+        assertCanChangeMemberPropertyAccess(admin, PropertyScope.ALL, { ...admin, propertyIds: [] }, [A]),
+      ).toThrow(new ForbiddenException(MEMBER_POLICY_MESSAGES.ownPropertyAccess));
+      expect(() => assertCanChangeMemberPropertyAccess(admin, PropertyScope.ALL, target('admin'), [A])).toThrow(
+        new ForbiddenException(MEMBER_POLICY_MESSAGES.ownerOrAdminTarget),
+      );
+    });
+
+    it('sends tenants and parking attendants to their own pages', () => {
+      expect(() => assertCanChangeMemberPropertyAccess(owner, PropertyScope.ALL, target('tenant'), [A])).toThrow(
+        new BadRequestException(MEMBER_POLICY_MESSAGES.dedicatedAppTarget),
+      );
+    });
+
+    it('keeps a limited admin within their own properties', () => {
+      expect(() => assertCanChangeMemberPropertyAccess(admin, limitedTo(A, B), target('member', [A]), [B])).not.toThrow();
+      expect(codeOf(() => assertCanChangeMemberPropertyAccess(admin, limitedTo(A), target('member', [A]), [A, B]))).toBe(
+        PROPERTY_ACCESS_ERROR_CODES.notHeld,
+      );
+      // Every property is beyond anyone limited.
+      expect(codeOf(() => assertCanChangeMemberPropertyAccess(admin, limitedTo(A), target('member', [A]), []))).toBe(
+        PROPERTY_ACCESS_ERROR_CODES.notHeld,
+      );
+    });
+
+    it('stops a limited admin from changing someone with access they lack', () => {
+      const change = () => assertCanChangeMemberPropertyAccess(admin, limitedTo(A), target('member', [A, B]), [A]);
+
+      expect(change).toThrow(new ForbiddenException(PROPERTY_ACCESS_MESSAGES.beyondYours));
+      expect(codeOf(() => assertCanChangeMemberPropertyAccess(admin, limitedTo(A), target('member'), [A]))).toBe(
+        PROPERTY_ACCESS_ERROR_CODES.notHeld,
+      );
+    });
+
+    it('applies the same ceiling to parking attendants and to invitations', () => {
+      expect(() => assertCanChangeAttendantPropertyAccess(limitedTo(A), { propertyIds: [A] }, [A])).not.toThrow();
+      expect(codeOf(() => assertCanChangeAttendantPropertyAccess(limitedTo(A), { propertyIds: [] }, [A]))).toBe(
+        PROPERTY_ACCESS_ERROR_CODES.notHeld,
+      );
+      expect(() => assertCanGiveProperties(limitedTo(A), [A])).not.toThrow();
+      expect(codeOf(() => assertCanGiveProperties(limitedTo(A), [B]))).toBe(PROPERTY_ACCESS_ERROR_CODES.notHeld);
+      expect(() => assertCanGiveProperties(PropertyScope.ALL, [])).not.toThrow();
     });
   });
 

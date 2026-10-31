@@ -4,6 +4,7 @@ import { AuditAction, MemberStatus } from '@prisma/client';
 
 import { AccessContextService } from '../../core/auth/access-context.service';
 import type { OrganizationAuthService } from '../../core/auth/organization-auth.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 import { PermissionGuard } from '../../core/auth/permission.guard';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { collectRoutes } from '../../core/auth/route-inventory';
@@ -33,6 +34,8 @@ interface FakeMember {
   role: string;
   status: MemberStatus;
   deactivatedAt: Date | null;
+  propertyIds: string[];
+  lastActiveAt: Date | null;
   createdAt: Date;
 }
 
@@ -59,12 +62,25 @@ interface FakeRole {
 
 /** Members and sessions in memory, queried the way the services and guards query them. */
 function createFakeDatabase() {
+  const fakeMember = (fields: Pick<FakeMember, 'id' | 'organizationId' | 'userId' | 'role'>): FakeMember => ({
+    status: 'ACTIVE',
+    deactivatedAt: null,
+    propertyIds: [],
+    lastActiveAt: null,
+    createdAt: new Date(0),
+    ...fields,
+  });
   const members: FakeMember[] = [
-    { id: 'm-owner', organizationId: ORG_A, userId: people.owner.id, role: 'owner', status: 'ACTIVE', deactivatedAt: null, createdAt: new Date(0) },
-    { id: 'm-admin', organizationId: ORG_A, userId: people.admin.id, role: 'admin', status: 'ACTIVE', deactivatedAt: null, createdAt: new Date(0) },
-    { id: 'm-staff', organizationId: ORG_A, userId: people.staff.id, role: 'member', status: 'ACTIVE', deactivatedAt: null, createdAt: new Date(0) },
+    fakeMember({ id: 'm-owner', organizationId: ORG_A, userId: people.owner.id, role: 'owner' }),
+    fakeMember({ id: 'm-admin', organizationId: ORG_A, userId: people.admin.id, role: 'admin' }),
+    fakeMember({ id: 'm-staff', organizationId: ORG_A, userId: people.staff.id, role: 'member' }),
     // The same member also works for another organization.
-    { id: 'm-staff-b', organizationId: ORG_B, userId: people.staff.id, role: 'admin', status: 'ACTIVE', deactivatedAt: null, createdAt: new Date(0) },
+    fakeMember({ id: 'm-staff-b', organizationId: ORG_B, userId: people.staff.id, role: 'admin' }),
+  ];
+  const properties = [
+    { id: 'property-a', organizationId: ORG_A, name: 'Brickstone', isArchived: false },
+    { id: 'property-b', organizationId: ORG_A, name: 'Sunrise Tower', isArchived: false },
+    { id: 'property-old', organizationId: ORG_A, name: 'Old Wing', isArchived: true },
   ];
   let sessions = [
     { userId: people.staff.id, token: 'staff-laptop' },
@@ -115,6 +131,19 @@ function createFakeDatabase() {
       return Promise.resolve(locked.map(({ id }) => ({ id })));
     }),
     member,
+    property: {
+      findMany: jest.fn(
+        ({ where }: { where: { organizationId: string; id: { in: string[] }; isArchived?: boolean } }) =>
+          Promise.resolve(
+            properties.filter(
+              (property) =>
+                property.organizationId === where.organizationId &&
+                where.id.in.includes(property.id) &&
+                (where.isArchived === undefined || property.isArchived === where.isArchived),
+            ),
+          ),
+      ),
+    },
     organizationRole: {
       findUniqueOrThrow: jest.fn(({ where }: { where: { id: string } }) =>
         Promise.resolve(roles.find((r) => r.id === where.id)!),
@@ -135,6 +164,9 @@ function createFakeDatabase() {
   return { members, roles, tx, sessionsOf: (userId: string) => sessions.filter((s) => s.userId === userId) };
 }
 
+/** Better Auth's sessions, read for last activity outside the change's transaction. */
+const sessionActivity = { session: { groupBy: jest.fn().mockResolvedValue([]) } };
+
 function setup(organizationId = ORG_A) {
   const db = createFakeDatabase();
   const organizationAuth = {
@@ -147,7 +179,9 @@ function setup(organizationId = ORG_A) {
   };
   const auditEvents = { record: jest.fn().mockResolvedValue(undefined) };
   const service = new MembersService(
+    sessionActivity as never,
     { organizationId } as never,
+    propertyScopeServiceFor(),
     organizationAuth as unknown as OrganizationAuthService,
     auditEvents as unknown as AuditEventsService,
   );
@@ -352,6 +386,108 @@ describe('MembersService', () => {
     });
   });
 
+  describe('setMemberPropertyAccess', () => {
+    it('limits a member to some properties and records the change with the names', async () => {
+      const { db, auditEvents, service } = setup();
+
+      const result = await service.setMemberPropertyAccess(people.owner, 'm-staff', { propertyIds: ['property-a'] });
+
+      expect(db.members.find((m) => m.id === 'm-staff')?.propertyIds).toEqual(['property-a']);
+      expect(result.propertyAccess).toEqual({
+        isLimited: true,
+        propertyIds: ['property-a'],
+        properties: [{ id: 'property-a', organizationId: ORG_A, name: 'Brickstone', isArchived: false }],
+      });
+      expect(auditEvents.record).toHaveBeenCalledTimes(1);
+      expect(auditEvents.record).toHaveBeenCalledWith(
+        db.tx,
+        expect.objectContaining({
+          action: AuditAction.MEMBER_PROPERTY_ACCESS_CHANGED,
+          target: { type: 'MEMBER', id: 'm-staff', label: 'Mia Member <mia@example.com>' },
+          before: { propertyIds: [], propertyNames: [] },
+          after: { propertyIds: ['property-a'], propertyNames: ['Brickstone'] },
+        }),
+      );
+    });
+
+    it('gives every property back with an empty list', async () => {
+      const { db, auditEvents, service } = setup();
+      db.members.find((m) => m.id === 'm-staff')!.propertyIds = ['property-a'];
+
+      const result = await service.setMemberPropertyAccess(people.admin, 'm-staff', { propertyIds: [] });
+
+      expect(result.propertyAccess).toEqual({ isLimited: false, propertyIds: [], properties: [] });
+      expect(auditEvents.record).toHaveBeenCalledWith(
+        db.tx,
+        expect.objectContaining({ before: { propertyIds: ['property-a'], propertyNames: ['Brickstone'] } }),
+      );
+    });
+
+    it('writes nothing when the limits do not change', async () => {
+      const { db, auditEvents, service } = setup();
+      db.members.find((m) => m.id === 'm-staff')!.propertyIds = ['property-b', 'property-a'];
+
+      await service.setMemberPropertyAccess(people.owner, 'm-staff', { propertyIds: ['property-a', 'property-b'] });
+
+      expect(db.tx.member.update).not.toHaveBeenCalled();
+      expect(auditEvents.record).not.toHaveBeenCalled();
+    });
+
+    it('refuses an archived or unknown property', async () => {
+      const { auditEvents, service } = setup();
+
+      await expect(
+        service.setMemberPropertyAccess(people.owner, 'm-staff', { propertyIds: ['property-old', 'nowhere'] }),
+      ).rejects.toMatchObject({ response: { code: 'UNKNOWN_PROPERTY', details: { propertyIds: ['nowhere', 'property-old'] } } });
+      expect(auditEvents.record).not.toHaveBeenCalled();
+    });
+
+    it('keeps a limited admin within their own properties', async () => {
+      const { db, service } = setup();
+      db.members.find((m) => m.id === 'm-admin')!.propertyIds = ['property-a'];
+
+      await expect(
+        service.setMemberPropertyAccess(people.admin, 'm-staff', { propertyIds: ['property-b'] }),
+      ).rejects.toMatchObject({ response: { code: 'PROPERTY_NOT_HELD' } });
+      await expect(
+        service.setMemberPropertyAccess(people.admin, 'm-staff', { propertyIds: ['property-a'] }),
+      ).rejects.toMatchObject({ response: { code: 'PROPERTY_NOT_HELD' } });
+    });
+
+    it('never limits the owner', async () => {
+      const { service } = setup();
+
+      await expect(
+        service.setMemberPropertyAccess(people.admin, 'm-owner', { propertyIds: ['property-a'] }),
+      ).rejects.toMatchObject({ response: { code: 'OWNER_NOT_LIMITED' } });
+    });
+  });
+
+  describe('last active', () => {
+    it('reports the latest of recorded activity and session activity in this organization', async () => {
+      const { db, service } = setup();
+      db.members.find((m) => m.id === 'm-staff')!.lastActiveAt = new Date('2026-10-30T08:00:00Z');
+      sessionActivity.session.groupBy.mockResolvedValueOnce([
+        { userId: people.staff.id, _max: { updatedAt: new Date('2026-10-31T01:00:00Z') } },
+      ]);
+
+      const result = await service.setMemberPropertyAccess(people.owner, 'm-staff', { propertyIds: ['property-a'] });
+
+      expect(result.lastActiveAt).toEqual(new Date('2026-10-31T01:00:00Z'));
+      expect(sessionActivity.session.groupBy).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { userId: { in: [people.staff.id] }, activeOrganizationId: ORG_A } }),
+      );
+    });
+
+    it('is null for someone who never signed in', async () => {
+      const { service } = setup();
+
+      await expect(service.setMemberPropertyAccess(people.owner, 'm-staff', { propertyIds: [] })).resolves.toMatchObject({
+        lastActiveAt: null,
+      });
+    });
+  });
+
   describe('transferOwnership', () => {
     it('promotes the target to owner, keeps the old owner as admin, and records one event', async () => {
       const { db, organizationAuth, auditEvents, service } = setup();
@@ -372,9 +508,23 @@ describe('MembersService', () => {
         db.tx,
         expect.objectContaining({
           action: AuditAction.OWNERSHIP_TRANSFERRED,
-          before: { ownerMemberId: 'm-owner', newOwnerRole: 'member' },
-          after: { ownerMemberId: 'm-staff', previousOwnerRole: 'admin' },
+          before: { ownerMemberId: 'm-owner', newOwnerRole: 'member', newOwnerPropertyIds: [] },
+          after: { ownerMemberId: 'm-staff', previousOwnerRole: 'admin', newOwnerPropertyIds: [] },
         }),
+      );
+    });
+
+    it('clears the new owner property limits: owners have every property', async () => {
+      const { db, auditEvents, service } = setup();
+      db.members.find((m) => m.id === 'm-staff')!.propertyIds = ['property-a'];
+
+      const { newOwner } = await service.transferOwnership(people.owner, 'm-staff', headers);
+
+      expect(db.members.find((m) => m.id === 'm-staff')?.propertyIds).toEqual([]);
+      expect(newOwner.propertyAccess.isLimited).toBe(false);
+      expect(auditEvents.record).toHaveBeenCalledWith(
+        db.tx,
+        expect.objectContaining({ before: expect.objectContaining({ newOwnerPropertyIds: ['property-a'] }) as object }),
       );
     });
 

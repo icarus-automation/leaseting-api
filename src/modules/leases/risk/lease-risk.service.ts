@@ -3,6 +3,8 @@ import { BillStatus, BillType, Prisma } from '@prisma/client';
 
 import { CONFIRMED_PAYMENT_WHERE } from '../../bills/confirmed-payment.const';
 import { dateOnlyToday, daysBetweenUtc } from '../../../common/utils/date.util';
+import { PropertyScope } from '../../../core/auth/property-scope';
+import { PropertyScopeService } from '../../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
 import { fetchTenantArrears } from '../../reports/tenant-arrears.query';
 import {
@@ -43,16 +45,22 @@ export interface TenantRiskProfile {
 
 @Injectable()
 export class LeaseRiskService {
-  constructor(private readonly tenantPrisma: TenantPrismaService) {}
+  constructor(
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly propertyScope: PropertyScopeService,
+  ) {}
 
+  /** Read from the caller's properties only, like the tenant's record. */
   async getTenantRisk(tenantId: string): Promise<TenantRiskProfile> {
     const today = dateOnlyToday();
+    const scope = await this.propertyScope.resolve();
 
     const tenant = await this.tenantPrisma.client.tenant.findFirst({
       where: { id: tenantId },
       select: {
         id: true,
         leases: {
+          where: scope.leaseWhere(),
           orderBy: { startDate: 'desc' },
           select: {
             id: true,
@@ -65,18 +73,20 @@ export class LeaseRiskService {
       },
     });
     if (!tenant) throw new NotFoundException('Tenant not found');
+    await this.propertyScope.assertTenant(tenantId);
 
     const current = currentLease(tenant.leases, today);
     const arrears = await fetchTenantArrears(this.tenantPrisma.client, {
       asOf: today,
       tenantIds: [tenantId],
+      propertyScope: scope,
     });
     const owed = arrears.get(tenantId);
     const outstandingBalance = owed?.balance ?? new Prisma.Decimal(0);
 
     const [rentEvents, consumptionEvents] = await Promise.all([
-      this.readRentHistory(tenantId),
-      this.readConsumptionHistory(tenantId),
+      this.readRentHistory(tenantId, scope),
+      this.readConsumptionHistory(tenantId, scope),
     ]);
 
     const paymentSignals = readPaymentSignals(rentEvents, today);
@@ -124,9 +134,9 @@ export class LeaseRiskService {
     };
   }
 
-  private async readRentHistory(tenantId: string): Promise<RentEvent[]> {
+  private async readRentHistory(tenantId: string, scope: PropertyScope): Promise<RentEvent[]> {
     const bills = await this.tenantPrisma.client.bill.findMany({
-      where: { lease: { tenantId }, type: BillType.RENT },
+      where: scope.billWhere({ lease: { tenantId }, type: BillType.RENT }),
       orderBy: { dueDate: 'desc' },
       take: RENT_HISTORY_LIMIT,
       select: {
@@ -142,13 +152,13 @@ export class LeaseRiskService {
     }));
   }
 
-  private async readConsumptionHistory(tenantId: string): Promise<ConsumptionEvent[]> {
+  private async readConsumptionHistory(tenantId: string, scope: PropertyScope): Promise<ConsumptionEvent[]> {
     const bills = await this.tenantPrisma.client.bill.findMany({
-      where: {
+      where: scope.billWhere({
         lease: { tenantId },
         type: { in: [BillType.ELECTRICITY, BillType.WATER] },
         utilityDetail: { not: Prisma.DbNull },
-      },
+      }),
       orderBy: { dueDate: 'desc' },
       take: CONSUMPTION_HISTORY_LIMIT,
       select: { dueDate: true, utilityDetail: true },

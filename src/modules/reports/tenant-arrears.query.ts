@@ -1,6 +1,7 @@
 import { BillType, Prisma } from '@prisma/client';
 
 import { daysBetweenUtc } from '../../common/utils/date.util';
+import type { PropertyScope } from '../../core/auth/property-scope';
 import type { TenantClient } from '../../core/database/tenant-context';
 import { fetchOutstandingBills } from './receivables.query';
 
@@ -10,6 +11,8 @@ export interface TenantArrearsFilter {
   overdueOnly?: boolean;
   propertyId?: string;
   tenantIds?: string[];
+  /** Only bills at the caller's properties. Left out: every property. */
+  propertyScope?: PropertyScope;
 }
 
 export interface TenantArrears {
@@ -27,6 +30,7 @@ export async function fetchTenantArrears(
     asOf: filter.asOf,
     propertyId: filter.propertyId,
     tenantIds: filter.tenantIds,
+    propertyScope: filter.propertyScope,
   });
 
   const arrears = new Map<string, TenantArrears>();

@@ -5,6 +5,8 @@ import { CONFIRMED_PAYMENT_AMOUNT_SELECT, CONFIRMED_PAYMENT_WHERE } from '../bil
 
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
+import { PropertyScope } from '../../core/auth/property-scope';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { CollectionsQueryDTO } from './dto/collections-query.dto';
 import { RevenueBasis, RevenueByTenantQueryDTO } from './dto/revenue-by-tenant-query.dto';
@@ -48,14 +50,18 @@ const AGING_BUCKETS = [
 
 @Injectable()
 export class ReportsService {
-  constructor(private readonly tenantPrisma: TenantPrismaService) {}
+  constructor(
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly propertyScope: PropertyScopeService,
+  ) {}
 
   async getCollections(query: CollectionsQueryDTO): Promise<CollectionsMonth[]> {
     const today = dateOnlyToday();
     const from = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - (query.months - 1), 1));
+    const scope = await this.propertyScope.resolve();
 
     const payments = await this.tenantPrisma.client.payment.findMany({
-      where: { paidOn: { gte: from }, ...CONFIRMED_PAYMENT_WHERE },
+      where: scope.paymentWhere({ paidOn: { gte: from }, ...CONFIRMED_PAYMENT_WHERE }),
       select: { amount: true, paidOn: true },
     });
 
@@ -80,8 +86,9 @@ export class ReportsService {
 
   async getAging(): Promise<AgingBucket[]> {
     const today = dateOnlyToday();
+    const scope = await this.propertyScope.resolve();
     const bills = await this.tenantPrisma.client.bill.findMany({
-      where: { status: BillStatus.UNPAID, dueDate: { lt: today } },
+      where: scope.billWhere({ status: BillStatus.UNPAID, dueDate: { lt: today } }),
       select: { amount: true, dueDate: true, payments: CONFIRMED_PAYMENT_AMOUNT_SELECT },
     });
 
@@ -107,8 +114,9 @@ export class ReportsService {
 
   async getOccupancy(): Promise<PropertyOccupancy[]> {
     const today = dateOnlyToday();
+    const scope = await this.propertyScope.resolve();
     const properties = await this.tenantPrisma.client.property.findMany({
-      where: { isArchived: false },
+      where: scope.propertyWhere({ isArchived: false }),
       orderBy: { name: 'asc' },
       select: {
         id: true,
@@ -135,10 +143,12 @@ export class ReportsService {
 
   async getRevenueByTenant(query: RevenueByTenantQueryDTO): Promise<RevenueByTenantReport> {
     const { from, to } = resolveWindow(query);
+    const scope = await this.propertyScope.resolve();
+    if (query.propertyId) scope.assertIncludes(query.propertyId);
     const rows =
       query.basis === RevenueBasis.COLLECTED
-        ? await this.collectedRows(from, to, query.propertyId)
-        : await this.billedRows(from, to, query.propertyId);
+        ? await this.collectedRows(from, to, scope, query.propertyId)
+        : await this.billedRows(from, to, scope, query.propertyId);
 
     const groups = groupByTenant(rows, query.basis);
     return {
@@ -150,12 +160,12 @@ export class ReportsService {
     };
   }
 
-  private async billedRows(from: Date, to: Date, propertyId?: string): Promise<TenantRow[]> {
+  private async billedRows(from: Date, to: Date, scope: PropertyScope, propertyId?: string): Promise<TenantRow[]> {
     const bills = await this.tenantPrisma.client.bill.findMany({
-      where: {
+      where: scope.billWhere({
         dueDate: { gte: from, lte: to },
         ...(propertyId ? { lease: { unit: { propertyId } } } : {}),
-      },
+      }),
       select: {
         id: true,
         type: true,
@@ -193,13 +203,13 @@ export class ReportsService {
     });
   }
 
-  private async collectedRows(from: Date, to: Date, propertyId?: string): Promise<TenantRow[]> {
+  private async collectedRows(from: Date, to: Date, scope: PropertyScope, propertyId?: string): Promise<TenantRow[]> {
     const payments = await this.tenantPrisma.client.payment.findMany({
-      where: {
+      where: scope.paymentWhere({
         paidOn: { gte: from, lte: to },
         ...CONFIRMED_PAYMENT_WHERE,
         ...(propertyId ? { bill: { lease: { unit: { propertyId } } } } : {}),
-      },
+      }),
       select: {
         id: true,
         amount: true,

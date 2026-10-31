@@ -54,12 +54,12 @@ export const tenantAccountDataset = defineDataset({
     filters.search ? `tenant matching "${filters.search}"` : 'no tenant name supplied',
   ],
 
-  async fetch({ client, organizationId }, filters, limit) {
+  async fetch({ client, organizationId, propertyScope }, filters, limit) {
     if (!filters.search) return [];
 
     const asOf = resolveAsOf(filters.asOf);
     const candidates = await client.tenant.findMany({
-      where: { organizationId, ...nameWhere(filters.search) },
+      where: propertyScope.tenantWhere({ organizationId, ...nameWhere(filters.search) }),
       orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
       take: 10,
       select: {
@@ -67,6 +67,7 @@ export const tenantAccountDataset = defineDataset({
         firstName: true,
         lastName: true,
         leases: {
+          where: propertyScope.leaseWhere(),
           orderBy: { startDate: 'desc' },
           take: 10,
           select: {
@@ -82,14 +83,14 @@ export const tenantAccountDataset = defineDataset({
     if (!tenant) return [];
 
     const [outstanding, payments] = await Promise.all([
-      fetchOutstandingBills(client, { organizationId, asOf, tenantId: tenant.id }),
+      fetchOutstandingBills(client, { organizationId, asOf, tenantId: tenant.id, propertyScope }),
       client.payment.findMany({
-        where: {
+        where: propertyScope.paymentWhere({
           organizationId,
           paidOn: { lte: asOf },
           ...CONFIRMED_PAYMENT_WHERE,
           bill: { lease: { tenantId: tenant.id } },
-        },
+        }),
         orderBy: [{ paidOn: 'desc' }, { createdAt: 'desc' }],
         take: limit,
         select: {

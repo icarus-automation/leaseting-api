@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { CalendarService, plannedMoveIn } from './calendar.service';
 import { CalendarQueryDTO } from './dto/calendar-query.dto';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('CalendarService', () => {
   const client = {
@@ -12,7 +13,10 @@ describe('CalendarService', () => {
     tenantOnboarding: { findMany: jest.fn() },
     property: { findMany: jest.fn() },
   };
-  const service = new CalendarService({ client, organizationId: 'org-1' } as unknown as TenantPrismaService);
+  const service = new CalendarService(
+    { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
+    propertyScopeServiceFor(),
+  );
   const tenant = { id: 'tenant-1', firstName: 'Mina', lastName: 'Santos' };
   const unit = { id: 'unit-1', unitNo: '4B', property: { id: 'property-1', name: 'Mabini Residences' } };
   const range = { start: '2026-09-01', end: '2026-10-01' };

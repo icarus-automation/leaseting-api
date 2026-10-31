@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { ParkingTerminal, Prisma } from '@prisma/client';
 
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { CreateParkingTerminalDTO } from './dto/create-parking-terminal.dto';
 import { FilterParkingTerminalsDTO } from './dto/filter-parking-terminals.dto';
@@ -28,9 +29,13 @@ type TerminalWithProperty = ParkingTerminal & {
 
 @Injectable()
 export class ParkingTerminalsService {
-  constructor(private readonly tenantPrisma: TenantPrismaService) {}
+  constructor(
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly propertyScope: PropertyScopeService,
+  ) {}
 
   async createParkingTerminal(body: CreateParkingTerminalDTO): Promise<ParkingTerminalResponse> {
+    await this.propertyScope.assertProperty(body.propertyId);
     await this.assertActiveProperty(body.propertyId);
 
     try {
@@ -49,12 +54,15 @@ export class ParkingTerminalsService {
     }
   }
 
+  /** The caller's properties' terminals: the staff list, and the terminal picker on the parking app. */
   async getAllParkingTerminals(query: FilterParkingTerminalsDTO): Promise<ParkingTerminalResponse[]> {
+    const scope = await this.propertyScope.resolve();
+    if (query.propertyId) scope.assertIncludes(query.propertyId);
     const where: Prisma.ParkingTerminalWhereInput = query.propertyId
       ? { propertyId: query.propertyId }
       : {};
     const terminals = await this.tenantPrisma.client.parkingTerminal.findMany({
-      where,
+      where: scope.parkingTerminalWhere(where),
       include: propertyInclude,
     });
     return this.sortTerminals(terminals).map((terminal) => this.toParkingTerminalResponse(terminal));
@@ -65,7 +73,10 @@ export class ParkingTerminalsService {
     body: UpdateParkingTerminalDTO,
   ): Promise<ParkingTerminalResponse> {
     await this.assertTerminalExists(id);
-    if (body.propertyId) await this.assertActiveProperty(body.propertyId);
+    if (body.propertyId) {
+      await this.propertyScope.assertProperty(body.propertyId);
+      await this.assertActiveProperty(body.propertyId);
+    }
 
     try {
       const terminal = await this.tenantPrisma.client.parkingTerminal.update({
@@ -92,12 +103,14 @@ export class ParkingTerminalsService {
     return this.toParkingTerminalResponse(terminal);
   }
 
+  /** 404 for an unknown terminal, 403 for one at a property outside the caller's limits. */
   private async assertTerminalExists(id: string): Promise<void> {
     const existing = await this.tenantPrisma.client.parkingTerminal.findFirst({
       where: { id },
-      select: { id: true },
+      select: { id: true, propertyId: true },
     });
     if (!existing) throw new NotFoundException('Terminal not found');
+    await this.propertyScope.assertProperty(existing.propertyId);
   }
 
   private async assertActiveProperty(propertyId: string): Promise<void> {

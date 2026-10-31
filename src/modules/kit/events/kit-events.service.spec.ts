@@ -1,8 +1,9 @@
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { KitEventStatus } from '@prisma/client';
 
 import type { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
 import { KitService } from './kit-events.service';
+import { limitedTo, propertyScopeServiceFor } from '../../../core/auth/property-scope.fixture';
 
 function build(options: { exists?: boolean } = {}) {
   const findFirst = jest.fn(() =>
@@ -32,10 +33,48 @@ function build(options: { exists?: boolean } = {}) {
     client: { kitEvent: { findFirst, findMany, update, updateMany } },
   } as unknown as TenantPrismaService;
 
-  return { service: new KitService(tenantPrisma), findFirst, findMany, update, updateMany };
+  return { service: new KitService(tenantPrisma, propertyScopeServiceFor()), findFirst, findMany, update, updateMany };
 }
 
 afterEach(() => jest.clearAllMocks());
+
+describe('KitService with property limits', () => {
+  const limitedBuild = (visible: number) => {
+    const findMany = jest.fn((args: { where: unknown }) => {
+      void args;
+      return Promise.resolve([]);
+    });
+    const findFirst = jest.fn().mockResolvedValue({ id: 'event-1' });
+    const count = jest.fn().mockResolvedValue(visible);
+    const update = jest.fn().mockResolvedValue({ id: 'event-1' });
+    const propertyFindMany = jest.fn().mockResolvedValue([{ id: 'property-b' }]);
+    const tenantPrisma = {
+      client: { kitEvent: { findFirst, findMany, count, update }, property: { findMany: propertyFindMany } },
+    } as unknown as TenantPrismaService;
+    return {
+      service: new KitService(tenantPrisma, propertyScopeServiceFor(limitedTo('property-a'))),
+      findMany,
+      update,
+    };
+  };
+
+  it('lists only events whose properties are all within the limits', async () => {
+    const { service, findMany } = limitedBuild(1);
+
+    await service.getActiveEvents();
+
+    expect(findMany.mock.calls[0][0].where).toEqual(
+      limitedTo('property-a').kitEventWhere({ status: KitEventStatus.ACTIVE }, ['property-b']),
+    );
+  });
+
+  it('refuses to set aside an event about another property', async () => {
+    const { service, update } = limitedBuild(0);
+
+    await expect(service.dismissEvent('event-1', 'user-1')).rejects.toThrow(ForbiddenException);
+    expect(update).not.toHaveBeenCalled();
+  });
+});
 
 describe('KitService.getSetAsideEvents', () => {
   it('reads only what a human waved off', async () => {

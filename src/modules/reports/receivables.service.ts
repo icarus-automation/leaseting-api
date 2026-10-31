@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 
 import { dateOnlyToday, daysBetweenUtc } from '../../common/utils/date.util';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { ArAgingQueryDTO } from './dto/ar-aging-query.dto';
 import { fetchOutstandingBills } from './receivables.query';
@@ -15,7 +16,10 @@ import {
 
 @Injectable()
 export class ReceivablesService {
-  constructor(private readonly tenantPrisma: TenantPrismaService) {}
+  constructor(
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly propertyScope: PropertyScopeService,
+  ) {}
 
   async getDetail(query: ArAgingQueryDTO): Promise<ArAgingDetail> {
     const asOf = resolveAsOf(query.asOf);
@@ -28,9 +32,12 @@ export class ReceivablesService {
   }
 
   private async rowsFor(query: ArAgingQueryDTO, asOf: Date): Promise<OutstandingBill[]> {
+    const propertyScope = await this.propertyScope.resolve();
+    if (query.propertyId) propertyScope.assertIncludes(query.propertyId);
     const bills = await fetchOutstandingBills(this.tenantPrisma.client, {
       asOf,
       propertyId: query.propertyId,
+      propertyScope,
     });
     if (!query.bucket) return bills;
     return bills.filter((bill) => bucketFor(daysBetweenUtc(bill.dueDate, asOf)) === query.bucket);

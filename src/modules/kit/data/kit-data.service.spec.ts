@@ -1,6 +1,7 @@
 import { ServiceUnavailableException } from '@nestjs/common';
 
 import type { AiService } from '../../../core/ai/ai.service';
+import { PropertyScope } from '../../../core/auth/property-scope';
 import type { PrismaService } from '../../../core/database/prisma.service';
 import { withTenantContext } from '../../../core/database/tenant-context';
 import type { DataPlan } from './data-plan';
@@ -22,6 +23,7 @@ const request = {
   instruction: 'who owes me money',
   history: [],
   limit: 25,
+  propertyScope: PropertyScope.ALL,
 };
 
 function build(options: {

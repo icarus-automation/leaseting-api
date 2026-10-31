@@ -10,6 +10,7 @@ import { Audience } from '../../core/auth/organization-roles';
 import type { Permission } from '../../core/auth/permissions';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { env } from '../../core/config/env.config';
+import type { PropertyAccessResponse } from '../members/property-access';
 import { UsersService } from './users.service';
 
 export interface CurrentUserResponse {
@@ -26,6 +27,8 @@ export interface CurrentUserResponse {
   audience: Audience;
   /** Permission codes in the active organization. Empty for app-only accounts. */
   permissions: readonly Permission[];
+  /** The properties the caller works with in the active organization. */
+  propertyAccess: PropertyAccessResponse;
   features: { sms: boolean };
 }
 
@@ -55,6 +58,7 @@ export class UsersController {
       organizationRoleName: access.roleName,
       audience: access.audience,
       permissions: access.permissions,
+      propertyAccess: await this.usersService.getPropertyAccess(access.organizationId, access.propertyScope),
       features: {
         sms: Boolean(env.SEMAPHORE_API_KEY),
       },

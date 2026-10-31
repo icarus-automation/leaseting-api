@@ -31,6 +31,7 @@ export const PERMISSION_STATEMENT = {
   settings: ['manage'],
   members: ['view', 'invite', 'update', 'deactivate'],
   roles: ['view', 'manage'],
+  audit_log: ['view'],
 } as const;
 
 type PermissionStatement = typeof PERMISSION_STATEMENT;
@@ -69,12 +70,16 @@ export interface PermissionMetadata {
   /** Plain-language name the UI shows above the code. */
   label: string;
   description: string;
-  /** Property-bound: will narrow to a person's assigned properties once property limits ship. */
+  /**
+   * Property-bound: what it reaches narrows to a person's properties when they
+   * have property limits. Organization-wide codes stay whole, though a record
+   * tied to a property (a parking terminal) still follows the limits.
+   */
   scopable: boolean;
   /**
    * A custom role may hold it. Team administration is not grantable: it maps
    * onto Better Auth's own member, invitation and role checks, which only the
-   * owner and admin roles pass, and the audit log is gated on it.
+   * owner and admin roles pass.
    */
   grantable: boolean;
 }
@@ -340,6 +345,13 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
     description: 'Create, edit, and delete custom roles.',
     scopable: false,
     grantable: false,
+  },
+  'audit_log:view': {
+    group: 'team',
+    label: 'View audit log',
+    description: 'See who changed the team, invitations, roles, and property access, and when.',
+    scopable: false,
+    grantable: true,
   },
 };
 

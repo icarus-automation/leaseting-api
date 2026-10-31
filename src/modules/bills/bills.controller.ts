@@ -80,6 +80,7 @@ export class BillsController {
   @Post('bills/:id/remind')
   @RequirePermission('bills:manage')
   async remindBill(@Param('id', ParseUUIDPipe) id: string): Promise<ManualReminderResult> {
+    await this.billsService.assertBillInScope(id);
     return this.paymentReminders.sendManualReminder(this.tenantPrisma.organizationId, id);
   }
 

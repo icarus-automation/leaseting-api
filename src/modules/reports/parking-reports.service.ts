@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { ParkingSessionStatus, ParkingShiftStatus, Prisma } from '@prisma/client';
 
 import { dateOnlyToday, manilaDayRange } from '../../common/utils/date.util';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { ParkingReportQueryDTO } from './dto/parking-report-query.dto';
 import {
@@ -21,18 +22,22 @@ const ZERO = new Prisma.Decimal(0);
 
 @Injectable()
 export class ParkingReportsService {
-  constructor(private readonly tenantPrisma: TenantPrismaService) {}
+  constructor(
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly propertyScope: PropertyScopeService,
+  ) {}
 
   async getRevenue(query: ParkingReportQueryDTO): Promise<ParkingRevenueReport> {
     const window = resolveWindow(query);
     const { start, end } = manilaDayRange(window.from, window.to);
+    const scope = await this.propertyScope.assertParkingFilter(query);
 
     const sessions = await this.tenantPrisma.client.parkingSession.findMany({
-      where: {
+      where: scope.parkingSessionWhere({
         status: ParkingSessionStatus.PAID,
         exitAt: { gte: start, lt: end },
         ...terminalScope(query),
-      },
+      }),
       select: {
         id: true,
         exitAt: true,
@@ -57,12 +62,13 @@ export class ParkingReportsService {
     const window = resolveWindow(query);
     const { start, end } = manilaDayRange(window.from, window.to);
 
+    const scope = await this.propertyScope.assertParkingFilter(query);
     const shifts = await this.tenantPrisma.client.parkingShift.findMany({
-      where: {
+      where: scope.parkingShiftWhere({
         status: { in: [ParkingShiftStatus.DECLARED, ParkingShiftStatus.CONFIRMED] },
         declaredAt: { gte: start, lt: end },
         ...terminalScope(query),
-      },
+      }),
       select: {
         id: true,
         status: true,
@@ -89,12 +95,13 @@ export class ParkingReportsService {
     const window = resolveWindow(query);
     const { start, end } = manilaDayRange(window.from, window.to);
 
+    const scope = await this.propertyScope.assertParkingFilter(query);
     const sessions = await this.tenantPrisma.client.parkingSession.findMany({
-      where: {
+      where: scope.parkingSessionWhere({
         status: ParkingSessionStatus.VOID,
         voidedAt: { gte: start, lt: end },
         ...terminalScope(query),
-      },
+      }),
       select: {
         id: true,
         ticketCode: true,

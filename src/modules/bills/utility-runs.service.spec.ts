@@ -5,6 +5,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { CreateUtilityRunDTO } from './dto/utility-run.dto';
 import { UtilityRunsService } from './utility-runs.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 let txMock: { bill: { findMany: jest.Mock; create: jest.Mock } };
 jest.mock('../../core/database/tenant-context', () => ({
@@ -63,7 +64,7 @@ describe('UtilityRunsService.createRun', () => {
       },
     } as unknown as TenantPrismaService;
 
-    return { service: new UtilityRunsService(tenantPrisma, {} as PrismaService) };
+    return { service: new UtilityRunsService(tenantPrisma, {} as PrismaService, propertyScopeServiceFor()) };
   };
 
   it('derives the rate from the provider totals and creates one bill per row', async () => {

@@ -4,6 +4,7 @@ import { BillStatus, PricingBasis, Prisma } from '@prisma/client';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { BillsService } from './bills.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('BillsService', () => {
   const client = {
@@ -16,6 +17,7 @@ describe('BillsService', () => {
   const service = new BillsService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
+    propertyScopeServiceFor(),
   );
 
   const amount = new Prisma.Decimal(100);
@@ -27,12 +29,15 @@ describe('BillsService', () => {
     expect(client.bill.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'bill-1' } }));
     expect(client.bill.count).toHaveBeenCalledWith({ where: { id: 'bill-1' } });
   });
-  const paidBill = { id: 'bill-1', status: BillStatus.PAID, amount, payments: [] };
+  /** Where a bill sits: the property checks read it through its lease. */
+  const billLease = { unit: { propertyId: 'property-1', property: { id: 'property-1', name: 'Brickstone' } } };
+  const paidBill = { id: 'bill-1', status: BillStatus.PAID, amount, payments: [], lease: billLease };
   const partiallyPaidBill = {
     id: 'bill-1',
     status: BillStatus.UNPAID,
     amount,
     payments: [{ amount: new Prisma.Decimal(40) }],
+    lease: billLease,
   };
   const paymentRow = {
     id: 'pay-1',
@@ -85,6 +90,7 @@ describe('BillsService', () => {
         payments: [],
         sourceRentBillId: 'rent-1',
         lateFeeBill: null,
+        lease: billLease,
       });
       client.payment.count.mockResolvedValue(0);
 
@@ -100,6 +106,7 @@ describe('BillsService', () => {
         payments: [],
         sourceRentBillId: null,
         lateFeeBill: { id: 'fee-1' },
+        lease: billLease,
       });
       client.payment.count.mockResolvedValue(0);
 
@@ -122,7 +129,7 @@ describe('BillsService', () => {
 
   describe('payment totals', () => {
     it('exposes paidAmount and balance on list items', async () => {
-      client.bill.findFirst.mockResolvedValue({ ...partiallyPaidBill, lease: {}, payments: [paymentRow] });
+      client.bill.findFirst.mockResolvedValue({ ...partiallyPaidBill, lease: billLease, payments: [paymentRow] });
 
       const detail = await service.getBill('bill-1');
 
@@ -131,7 +138,7 @@ describe('BillsService', () => {
     });
 
     it('treats legacy paid bills without payments as settled', async () => {
-      client.bill.findFirst.mockResolvedValue({ ...paidBill, lease: {}, payments: [] });
+      client.bill.findFirst.mockResolvedValue({ ...paidBill, lease: billLease, payments: [] });
 
       const detail = await service.getBill('bill-1');
 

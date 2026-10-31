@@ -5,6 +5,7 @@ import { PaginatedResponse, toPaginated } from '../../common/responses/paginated
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
 import { env } from '../../core/config/env.config';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { CreateMaintenanceRequestDTO } from './dto/create-maintenance-request.dto';
@@ -114,6 +115,7 @@ export class MaintenanceRequestsService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
   async createTenantMaintenanceRequest(
@@ -203,12 +205,14 @@ export class MaintenanceRequestsService {
   async getAllMaintenanceRequests(
     query: FilterMaintenanceRequestsDTO,
   ): Promise<PaginatedResponse<StaffMaintenanceRequestResponse>> {
-    const where: Prisma.MaintenanceRequestWhereInput = {
+    const scope = await this.propertyScope.resolve();
+    if (query.propertyId) scope.assertIncludes(query.propertyId);
+    const where: Prisma.MaintenanceRequestWhereInput = scope.maintenanceRequestWhere({
       ...(query.status && { status: query.status }),
       ...(query.tenantId && { tenantId: query.tenantId }),
       ...(query.unitId && { unitId: query.unitId }),
       ...(query.propertyId && { unit: { propertyId: query.propertyId } }),
-    };
+    });
 
     const [rows, total] = await Promise.all([
       this.tenantPrisma.client.maintenanceRequest.findMany({
@@ -230,14 +234,17 @@ export class MaintenanceRequestsService {
       include: staffRequestInclude,
     });
     if (!row) throw new NotFoundException(REQUEST_NOT_FOUND);
+    await this.propertyScope.assertProperty(row.unit.property.id);
     return toStaffResponse(row);
   }
 
   async getMaintenanceRequestPhotoKey(id: string, index: number): Promise<string> {
+    await this.assertRequestInScope(id);
     return this.findPhotoKey({ id }, index);
   }
 
   async startMaintenanceRequest(id: string, userId: string): Promise<StaffMaintenanceRequestResponse> {
+    await this.assertRequestInScope(id);
     const { count } = await this.tenantPrisma.client.maintenanceRequest.updateMany({
       where: { id, status: MaintenanceRequestStatus.OPEN },
       data: {
@@ -255,6 +262,7 @@ export class MaintenanceRequestsService {
     resolveNote: string | undefined,
     userId: string,
   ): Promise<StaffMaintenanceRequestResponse> {
+    await this.assertRequestInScope(id);
     const { count } = await this.tenantPrisma.client.maintenanceRequest.updateMany({
       where: { id, status: MaintenanceRequestStatus.IN_PROGRESS },
       data: {
@@ -266,6 +274,21 @@ export class MaintenanceRequestsService {
     });
     if (count === 0) await this.refuseTransition(id, RESOLVE_CONFLICTS);
     return this.getMaintenanceRequest(id);
+  }
+
+  /**
+   * 403 for a request at a property outside the caller's limits (404 if it
+   * does not exist). Free for callers without limits.
+   */
+  private async assertRequestInScope(id: string): Promise<void> {
+    const scope = await this.propertyScope.resolve();
+    if (!scope.isLimited) return;
+    const row = await this.tenantPrisma.client.maintenanceRequest.findFirst({
+      where: { id },
+      select: { unit: { select: { propertyId: true } } },
+    });
+    if (!row) throw new NotFoundException(REQUEST_NOT_FOUND);
+    scope.assertIncludes(row.unit.propertyId);
   }
 
   private async refuseTransition(id: string, conflicts: TransitionConflicts): Promise<never> {

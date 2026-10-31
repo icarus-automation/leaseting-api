@@ -2,22 +2,27 @@ import { ForbiddenException, NotFoundException } from '@nestjs/common';
 
 import { AccessContextService } from '../../core/auth/access-context.service';
 import { ALL_PERMISSIONS, permissionsOf } from '../../core/auth/permissions';
+import { PropertyScope } from '../../core/auth/property-scope';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 
 describe('UsersController', () => {
+  const EVERY_PROPERTY = { isLimited: false, propertyIds: [], properties: [] };
   const usersService = {
     getAllUsers: jest.fn(),
     findUserById: jest.fn(),
+    getPropertyAccess: jest.fn().mockResolvedValue(EVERY_PROPERTY),
   };
 
-  const controllerFor = (membership: { role: string } | null) => {
-    const prisma = { member: { findFirst: jest.fn().mockResolvedValue(membership) } };
+  const controllerFor = (membership: { role: string; propertyIds?: string[] } | null) => {
+    const prisma = {
+      member: { findFirst: jest.fn().mockResolvedValue(membership && { propertyIds: [], ...membership }) },
+    };
     return new UsersController(usersService as unknown as UsersService, new AccessContextService(prisma as never));
   };
 
   const getCurrentUser = (
-    membership: { role: string } | null,
+    membership: { role: string; propertyIds?: string[] } | null,
     user: { name: string; role: string } = { name: 'Ada', role: 'user' },
   ) => {
     const session = {
@@ -69,6 +74,18 @@ describe('UsersController', () => {
       organizationRole: 'parking_attendant',
       audience: 'parking',
     });
+  });
+
+  it('reports the property limits of the active organization', async () => {
+    const limited = { isLimited: true, propertyIds: ['property-a'], properties: [] };
+    usersService.getPropertyAccess.mockResolvedValueOnce(limited);
+
+    await expect(getCurrentUser({ role: 'member', propertyIds: ['property-a'] })).resolves.toMatchObject({
+      propertyAccess: limited,
+    });
+    const [organizationId, scope] = usersService.getPropertyAccess.mock.calls[0] as [string, PropertyScope];
+    expect(organizationId).toBe('org-1');
+    expect(scope.propertyIds).toEqual(['property-a']);
   });
 
   describe('permissions for each seeded account', () => {

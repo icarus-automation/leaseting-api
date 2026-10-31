@@ -6,6 +6,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { CreateLeaseDTO } from './dto/create-lease.dto';
 import { LeasesService } from './leases.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('LeasesService', () => {
   const client = {
@@ -22,6 +23,7 @@ describe('LeasesService', () => {
   const service = new LeasesService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     prisma as unknown as PrismaService,
+    propertyScopeServiceFor(),
   );
 
   /** The rent columns of the first lease write a mock received. */
@@ -233,6 +235,7 @@ describe('LeasesService', () => {
       endDate: new Date('2031-01-01'),
       terminatedAt: null,
       unitId: 'unit-1',
+      unit: { propertyId: 'property-1' },
       monthlyRent: new Prisma.Decimal(29575),
       rentPricingBasis: PricingBasis.PER_SQM,
       rentFloorAreaSqm: new Prisma.Decimal('45.5'),
@@ -310,6 +313,7 @@ describe('LeasesService', () => {
       endDate: new Date('2099-01-01'),
       terminatedAt: null,
       unitId: 'unit-1',
+      unit: { propertyId: 'property-1' },
     };
 
     it('rejects a second termination', async () => {

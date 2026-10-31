@@ -51,19 +51,19 @@ export const paymentsDataset = defineDataset({
     ].filter((phrase) => phrase !== null);
   },
 
-  async fetch({ client, organizationId }, filters, limit) {
+  async fetch({ client, organizationId, propertyScope }, filters, limit) {
     const to = resolveAsOf(filters.to);
     const from = resolveDate(filters.from, addDays(to, -DEFAULT_WINDOW_DAYS));
 
     const payments = await client.payment.findMany({
-      where: {
+      where: propertyScope.paymentWhere({
         organizationId,
         paidOn: { gte: from, lte: to },
         voidedAt: null,
         ...(filters.method ? { method: filters.method } : {}),
         ...(filters.propertyId ? { bill: { lease: { unit: { propertyId: filters.propertyId } } } } : {}),
         ...(filters.tenantId ? { bill: { lease: { tenantId: filters.tenantId } } } : {}),
-      },
+      }),
       orderBy: { paidOn: 'desc' },
       take: limit,
       select: {

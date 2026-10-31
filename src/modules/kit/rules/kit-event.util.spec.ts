@@ -7,6 +7,7 @@ describe('groupOverdueRentByTenant', () => {
     tenantId: 'tenant-1',
     tenantName: 'Maria Santos',
     unitNo: '102',
+    propertyId: 'property-1',
     daysOverdue: 31,
     outstanding: new Prisma.Decimal(3000),
     ...overrides,
@@ -48,6 +49,16 @@ describe('groupOverdueRentByTenant', () => {
 
     expect(groups).toHaveLength(2);
     expect(groups.map((group) => group.tenantId).sort()).toEqual(['tenant-1', 'tenant-2']);
+  });
+
+  it('lists every property the tenant owes rent at, once each, for property limits', () => {
+    const [group] = groupOverdueRentByTenant([
+      bill({ propertyId: 'property-b' }),
+      bill({ propertyId: 'property-a' }),
+      bill({ propertyId: 'property-b' }),
+    ]);
+
+    expect(group.propertyIds).toEqual(['property-a', 'property-b']);
   });
 
   it('returns nothing for an empty bill list', () => {

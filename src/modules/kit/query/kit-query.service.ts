@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import { dateOnlyToday } from '../../../common/utils/date.util';
 import { AiService } from '../../../core/ai/ai.service';
+import { PropertyScopeService } from '../../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
 import { iso } from './date-phrase.util';
 import { fastParse } from './fast-path';
@@ -39,6 +40,7 @@ export class KitQueryService {
     private readonly tenantPrisma: TenantPrismaService,
     private readonly ai: AiService,
     private readonly referenceCache: GridReferenceCacheService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
   async parseGridQuery(grid: GridId, text: string): Promise<GridQueryResult> {
@@ -114,7 +116,15 @@ export class KitQueryService {
     };
   }
 
+  /** The properties a query may name: only the asker's own when they have property limits. */
   private async loadReferences(): Promise<GridReferences> {
+    const scope = await this.propertyScope.resolve();
+    const references = await this.loadOrganizationReferences();
+    if (!scope.isLimited) return references;
+    return { ...references, properties: references.properties.filter((property) => scope.includes(property.id)) };
+  }
+
+  private async loadOrganizationReferences(): Promise<GridReferences> {
     const organizationId = this.tenantPrisma.organizationId;
     const cached = this.referenceCache.getReferences(organizationId);
     if (cached) return cached;

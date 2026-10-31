@@ -2,6 +2,7 @@ import { BillStatus, Prisma } from '@prisma/client';
 
 import { CONFIRMED_PAYMENT_WHERE } from '../bills/confirmed-payment.const';
 
+import { PropertyScope } from '../../core/auth/property-scope';
 import type { TenantClient } from '../../core/database/tenant-context';
 import { fullName } from './report-format.util';
 import type { OutstandingBill } from './receivables.util';
@@ -12,13 +13,15 @@ export interface OutstandingBillsFilter {
   propertyId?: string;
   tenantId?: string;
   tenantIds?: string[];
+  /** The caller's property limits. Left out: every property. */
+  propertyScope?: PropertyScope;
 }
 
 export async function fetchOutstandingBills(
   client: TenantClient,
   filter: OutstandingBillsFilter,
 ): Promise<OutstandingBill[]> {
-  const { organizationId, asOf, propertyId, tenantId, tenantIds } = filter;
+  const { organizationId, asOf, propertyId, tenantId, tenantIds, propertyScope = PropertyScope.ALL } = filter;
 
   const lease: Prisma.LeaseWhereInput = {
     ...(propertyId ? { unit: { propertyId } } : {}),
@@ -27,12 +30,12 @@ export async function fetchOutstandingBills(
   };
 
   const bills = await client.bill.findMany({
-    where: {
+    where: propertyScope.billWhere({
       ...(organizationId ? { organizationId } : {}),
       createdAt: { lt: nextDay(asOf) },
       OR: [{ status: BillStatus.UNPAID }, { payments: { some: { paidOn: { gt: asOf }, ...CONFIRMED_PAYMENT_WHERE } } }],
       ...(Object.keys(lease).length > 0 ? { lease } : {}),
-    },
+    }),
     select: {
       id: true,
       type: true,

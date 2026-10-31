@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { dateOnlyToday } from '../../../common/utils/date.util';
+import type { PropertyScope } from '../../../core/auth/property-scope';
 import type { TenantClient } from '../../../core/database/tenant-context';
 
 export type ColumnKind = 'text' | 'money' | 'number' | 'percent' | 'date';
@@ -19,6 +20,8 @@ export type DatasetRow = Record<string, DatasetValue>;
 export interface DatasetContext {
   client: TenantClient;
   organizationId: string;
+  /** The asker's property limits: every dataset reads within them. */
+  propertyScope: PropertyScope;
 }
 export interface KitDataset {
   readonly id: string;

@@ -8,6 +8,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { PaymentsService } from './payments.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('PaymentsService', () => {
   const tx = {
@@ -30,13 +31,14 @@ describe('PaymentsService', () => {
     prisma as unknown as PrismaService,
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
+    propertyScopeServiceFor(),
   );
 
   const bill = () => ({
     id: 'bill-1',
     status: BillStatus.UNPAID,
     amount: new Prisma.Decimal(100),
-    lease: { tenantId: 'tenant-1' },
+    lease: { tenantId: 'tenant-1', unit: { propertyId: 'property-1' } },
   });
   const payment = {
     id: 'pay-1',
@@ -53,6 +55,7 @@ describe('PaymentsService', () => {
     billId: 'bill-1',
     submissionId: null,
     createdAt: new Date(),
+    bill: { lease: { unit: { propertyId: 'property-1' } } },
   };
 
   const sumOf = (value: number) => ({ _sum: { amount: new Prisma.Decimal(value) } });

@@ -166,6 +166,14 @@ model Member {
   role          String       @default("member")
   status        MemberStatus @default(ACTIVE)
   deactivatedAt DateTime?    @map("deactivated_at")
+  // Property limits for staff and parking attendants: the only properties
+  // this person works with here. Empty means every property. Owners are never
+  // limited, whatever this holds. No foreign keys: Postgres has none for array
+  // elements, and an archived property stays listed.
+  propertyIds   String[]     @default([]) @map("property_ids")
+  // The last request this person made in this organization, recorded at most
+  // every few minutes (MemberActivityService).
+  lastActiveAt  DateTime?    @map("last_active_at")
 
   createdAt DateTime @default(now()) @map("created_at")
 
@@ -186,6 +194,8 @@ model Invitation {
   role      String?
   status    String   @default("pending")
   expiresAt DateTime @map("expires_at")
+  // The property limits the membership gets on accept. Empty means every property.
+  propertyIds String[] @default([]) @map("property_ids")
 
   createdAt DateTime @default(now()) @map("created_at")
 
@@ -244,6 +254,7 @@ enum AuditAction {
   ROLE_ACTIVATED
   ROLE_DEACTIVATED
   ROLE_DELETED
+  MEMBER_PROPERTY_ACCESS_CHANGED
 }
 
 enum AuditTargetType {
@@ -1173,6 +1184,9 @@ model KitEvent {
   rank        Int
   dismissedAt DateTime?      @map("dismissed_at")
   resolvedAt  DateTime?      @map("resolved_at")
+  // The properties the event concerns, set by the sweep. Staff with property
+  // limits see an event only when they cover every one of them.
+  propertyIds String[]       @default([]) @map("property_ids")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")

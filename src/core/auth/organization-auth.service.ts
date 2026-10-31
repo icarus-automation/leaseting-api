@@ -11,7 +11,6 @@ import { runAcceptInvitationSession } from './accept-invitation-session';
 import { auth } from './auth';
 import { registerGoogleOrgAuth } from './google-auth';
 import { surfaceInvitationEmailFailure } from './invitation-email.hook';
-import type { OrganizationMemberRole } from './organization-roles';
 
 export interface AuthInvitation {
   id: string;
@@ -34,7 +33,8 @@ export interface AuthMember {
 export interface InvitationInput {
   organizationId: string;
   email: string;
-  role: OrganizationMemberRole;
+  /** `admin`, `member`, or a custom role's id: Better Auth checks the role exists in the organization. */
+  role: string;
 }
 
 // Room for a Resend round trip and password hashing, which run inside.

@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { ParkingSessionStatus, ParkingShiftStatus, Prisma } from '@prisma/client';
 
 import { claimExclusiveUpdate } from '../../common/utils/claim-exclusive-update.util';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { DeclareParkingShiftDTO } from './dto/declare-parking-shift.dto';
 import { OpenParkingShiftDTO } from './dto/open-parking-shift.dto';
@@ -41,14 +42,22 @@ type ShiftWithContext = Prisma.ParkingShiftGetPayload<{ include: typeof shiftInc
 
 @Injectable()
 export class ParkingShiftsService {
-  constructor(private readonly tenantPrisma: TenantPrismaService) {}
+  constructor(
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly propertyScope: PropertyScopeService,
+  ) {}
 
+  /**
+   * Opens a shift on a terminal at one of the attendant's properties. An
+   * attendant whose limits change mid-shift can still see and declare it.
+   */
   async openShift(body: OpenParkingShiftDTO, attendantId: string): Promise<ParkingShiftResponse> {
     const terminal = await this.tenantPrisma.client.parkingTerminal.findFirst({
       where: { id: body.terminalId },
-      select: { id: true, isActive: true },
+      select: { id: true, isActive: true, propertyId: true },
     });
     if (!terminal) throw new NotFoundException('Terminal not found');
+    await this.propertyScope.assertProperty(terminal.propertyId);
     if (!terminal.isActive) throw new BadRequestException('This terminal is disabled');
 
     const open = await this.tenantPrisma.client.parkingShift.findFirst({
@@ -141,12 +150,17 @@ export class ParkingShiftsService {
     return this.toShiftResponse(declared);
   }
 
-  async requireOpenShift(id: string, attendantId: string): Promise<{ id: string; terminalId: string }> {
+  /** The attendant's own open shift, at a terminal they may still work. */
+  async requireOpenShift(
+    id: string,
+    attendantId: string,
+  ): Promise<{ id: string; terminalId: string; propertyId: string }> {
     const shift = await this.requireOwnShift(id, attendantId);
     if (shift.status !== ParkingShiftStatus.OPEN) {
       throw new ConflictException('This shift is closed. Open a new one to keep working.');
     }
-    return { id: shift.id, terminalId: shift.terminalId };
+    await this.propertyScope.assertProperty(shift.terminal.property.id);
+    return { id: shift.id, terminalId: shift.terminalId, propertyId: shift.terminal.property.id };
   }
 
   private async requireOwnShift(id: string, attendantId: string): Promise<ShiftWithContext> {

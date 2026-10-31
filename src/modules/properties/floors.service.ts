@@ -3,6 +3,7 @@ import { Floor, PricingBasis, Prisma } from '@prisma/client';
 
 import { constrainSourceImage } from '../../core/media/constrain-source-image';
 import { publicMediaUrl } from '../../core/media/media-registry';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -50,6 +51,7 @@ export class FloorsService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
   async createFloor(
@@ -57,6 +59,7 @@ export class FloorsService {
     body: CreateFloorDTO,
     planImage: Express.Multer.File | undefined,
   ): Promise<FloorResponse> {
+    await this.propertyScope.assertProperty(propertyId);
     const property = await this.tenantPrisma.client.property.findFirst({
       where: { id: propertyId, isArchived: false },
       select: { id: true },
@@ -108,6 +111,7 @@ export class FloorsService {
       },
     });
     if (!floor) throw new NotFoundException('Floor not found');
+    await this.propertyScope.assertProperty(floor.propertyId);
 
     const defaultRatePerSqm = floor.property?.defaultRatePerSqm ?? null;
     const units = floor.units.map((unit): FloorUnitItem => {
@@ -142,6 +146,7 @@ export class FloorsService {
   async updateFloor(id: string, body: UpdateFloorDTO, planImage: Express.Multer.File | undefined): Promise<FloorResponse> {
     const existing = await this.tenantPrisma.client.floor.findFirst({ where: { id } });
     if (!existing) throw new NotFoundException('Floor not found');
+    await this.propertyScope.assertProperty(existing.propertyId);
 
     const planImageKey = planImage
       ? await this.storage.uploadObject(await constrainSourceImage(planImage), 'floor-plans')
@@ -173,6 +178,7 @@ export class FloorsService {
       include: { _count: { select: { units: true } } },
     });
     if (!existing) throw new NotFoundException('Floor not found');
+    await this.propertyScope.assertProperty(existing.propertyId);
     if (existing._count.units > 0) {
       throw new ConflictException('Cannot delete a floor that still has units');
     }

@@ -1,31 +1,49 @@
-import { Injectable } from '@nestjs/common';
-import { AuditAction, AuditTargetType, MemberStatus, Prisma, TenantAccountStatus } from '@prisma/client';
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { AuditAction, MemberStatus, Prisma, TenantAccountStatus } from '@prisma/client';
 import type { IncomingHttpHeaders } from 'node:http';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
-import { findCustomRoles, permissionsInOrganization, roleNameOf } from '../../core/auth/custom-roles';
+import { CustomRoleReader, findCustomRoles, permissionsInOrganization, roleNameOf } from '../../core/auth/custom-roles';
 import { OrganizationAuthService } from '../../core/auth/organization-auth.service';
 import { DEDICATED_APP_ROLES, PARKING_ATTENDANT_ROLE, TENANT_ROLE } from '../../core/auth/organization-roles';
+import { PropertyScope } from '../../core/auth/property-scope';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
+import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { findRoleGrant } from '../roles/role-records';
-import { FilterMembersDTO, MemberAudience } from './dto/filter-members.dto';
 import { ChangeMemberRoleDTO } from './dto/change-member-role.dto';
+import { FilterMembersDTO, MemberAudience } from './dto/filter-members.dto';
+import { SetPropertyAccessDTO } from './dto/set-property-access.dto';
 import {
   MEMBER_SELECT,
   MemberRecord,
   MemberResponse,
   findActorMember,
+  findLastSessionActivity,
   findMember,
   lockActiveOwners,
+  lockMember,
+  memberTarget,
   toMemberResponse,
 } from './member-records';
 import {
+  assertCanChangeMemberPropertyAccess,
   assertCanChangeRole,
   assertCanDeactivate,
   assertCanReactivate,
   assertCanTransferOwnership,
 } from './member-policy';
+import {
+  PropertyAccessResponse,
+  assertAssignableProperties,
+  effectivePropertyIds,
+  findPropertyRefs,
+  normalizePropertyIds,
+  propertyAccessSnapshot,
+  samePropertyIds,
+  toPropertyAccess,
+} from './property-access';
 
 export interface OwnershipTransferResponse {
   previousOwner: MemberResponse;
@@ -52,16 +70,15 @@ const DEACTIVATED_MEMBER: Prisma.MemberWhereInput = {
   ],
 };
 
-const memberTarget = (member: MemberRecord) => ({
-  type: AuditTargetType.MEMBER,
-  id: member.id,
-  label: `${member.user.name} <${member.user.email}>`,
-});
+/** Anything that reads custom roles and properties: the RLS client or a transaction. */
+type MemberReader = CustomRoleReader & Parameters<typeof findPropertyRefs>[0];
 
 @Injectable()
 export class MembersService {
   constructor(
+    private readonly prisma: PrismaService,
     private readonly tenantPrisma: TenantPrismaService,
+    private readonly propertyScope: PropertyScopeService,
     private readonly organizationAuth: OrganizationAuthService,
     private readonly auditEvents: AuditEventsService,
   ) {}
@@ -97,16 +114,63 @@ export class MembersService {
       client.member.count({ where }),
     ]);
 
-    const customRoles = await findCustomRoles(
-      client,
+    const responses = await this.present(client, organizationId, members, await this.propertyScope.resolve());
+    return toPaginated(responses, total, query);
+  }
+
+  /** Anyone's limits, read with the members:view permission. Owners and tenants always have every property. */
+  async getMemberPropertyAccess(memberId: string): Promise<PropertyAccessResponse> {
+    const organizationId = this.tenantPrisma.organizationId;
+    const member = await this.tenantPrisma.client.member.findFirst({
+      where: { id: memberId, organizationId },
+      select: { role: true, propertyIds: true },
+    });
+    if (!member) throw new NotFoundException('Member not found');
+
+    const propertyIds = effectivePropertyIds(member.role, member.propertyIds);
+    const refs = await findPropertyRefs(
+      this.tenantPrisma.client,
       organizationId,
-      members.map((member) => member.role),
+      propertyIds,
+      await this.propertyScope.resolve(),
     );
-    return toPaginated(
-      members.map((member) => toMemberResponse(member, roleNameOf(member.role, customRoles))),
-      total,
-      query,
-    );
+    return toPropertyAccess(propertyIds, refs);
+  }
+
+  /**
+   * Replaces a staff member's property limits. `[]` gives every property. A
+   * request that changes nothing writes nothing.
+   */
+  async setMemberPropertyAccess(
+    actor: AuditActor,
+    memberId: string,
+    body: SetPropertyAccessDTO,
+  ): Promise<MemberResponse> {
+    const organizationId = this.tenantPrisma.organizationId;
+    const requested = normalizePropertyIds(body.propertyIds);
+
+    return this.organizationAuth.runInTransaction(organizationId, async (tx) => {
+      const actorMember = await findActorMember(tx, organizationId, actor.id);
+      const actorScope = PropertyScope.forMember(actorMember.role, actorMember.propertyIds);
+      const target = await lockMember(tx, organizationId, memberId);
+      const current = effectivePropertyIds(target.role, target.propertyIds);
+      assertCanChangeMemberPropertyAccess(actorMember, actorScope, { ...target, propertyIds: current }, requested);
+      await assertAssignableProperties(tx, organizationId, requested);
+      if (samePropertyIds(current, requested)) return this.presentOne(tx, organizationId, target, actorScope);
+
+      await tx.member.update({ where: { id: target.id }, data: { propertyIds: requested } });
+      const refs = await findPropertyRefs(tx, organizationId, [...current, ...requested], PropertyScope.ALL);
+      await this.auditEvents.record(tx, {
+        organizationId,
+        action: AuditAction.MEMBER_PROPERTY_ACCESS_CHANGED,
+        actor,
+        target: memberTarget(target),
+        before: propertyAccessSnapshot(current, refs),
+        after: propertyAccessSnapshot(requested, refs),
+      });
+
+      return this.presentOne(tx, organizationId, { ...target, propertyIds: requested }, actorScope);
+    });
   }
 
   async changeMemberRole(
@@ -137,7 +201,7 @@ export class MembersService {
         after: { role: role.id, roleName: role.name },
       });
 
-      return toMemberResponse({ ...target, role: role.id }, role.name);
+      return this.presentOne(tx, organizationId, { ...target, role: role.id }, this.scopeOf(actorMember));
     });
   }
 
@@ -167,9 +231,11 @@ export class MembersService {
         after: { status: MemberStatus.DEACTIVATED, revokedSessions: revoked.count },
       });
 
-      return toMemberResponse(
+      return this.presentOne(
+        tx,
+        organizationId,
         { ...target, status: MemberStatus.DEACTIVATED, deactivatedAt },
-        await this.roleNameIn(tx, organizationId, target.role),
+        this.scopeOf(actorMember),
       );
     });
   }
@@ -195,14 +261,19 @@ export class MembersService {
         after: { status: MemberStatus.ACTIVE },
       });
 
-      return toMemberResponse(
+      return this.presentOne(
+        tx,
+        organizationId,
         { ...target, status: MemberStatus.ACTIVE, deactivatedAt: null },
-        await this.roleNameIn(tx, organizationId, target.role),
+        this.scopeOf(actorMember),
       );
     });
   }
 
-  /** The owner hands ownership to an active staff member and becomes an admin. */
+  /**
+   * The owner hands ownership to an active staff member and becomes an admin.
+   * Owners are never limited, so the new owner's property limits are cleared.
+   */
   async transferOwnership(
     actor: AuditActor,
     memberId: string,
@@ -221,21 +292,82 @@ export class MembersService {
       // counts owners outside this transaction, where the promotion above is
       // not visible yet, and would refuse. The policy cleared the transfer.
       await tx.member.update({ where: { id: actorMember.id }, data: { role: PREVIOUS_OWNER_ROLE } });
+      if (target.propertyIds.length > 0) {
+        await tx.member.update({ where: { id: target.id }, data: { propertyIds: [] } });
+      }
 
       await this.auditEvents.record(tx, {
         organizationId,
         action: AuditAction.OWNERSHIP_TRANSFERRED,
         actor,
         target: memberTarget(target),
-        before: { ownerMemberId: actorMember.id, newOwnerRole: target.role },
-        after: { ownerMemberId: target.id, previousOwnerRole: PREVIOUS_OWNER_ROLE },
+        before: {
+          ownerMemberId: actorMember.id,
+          newOwnerRole: target.role,
+          newOwnerPropertyIds: effectivePropertyIds(target.role, target.propertyIds),
+        },
+        after: { ownerMemberId: target.id, previousOwnerRole: PREVIOUS_OWNER_ROLE, newOwnerPropertyIds: [] },
       });
 
-      return {
-        previousOwner: toMemberResponse({ ...actorMember, role: PREVIOUS_OWNER_ROLE }, roleNameOf(PREVIOUS_OWNER_ROLE, [])),
-        newOwner: toMemberResponse({ ...target, role: OWNER_ROLE }, roleNameOf(OWNER_ROLE, [])),
-      };
+      const [previousOwner, newOwner] = await this.present(
+        tx,
+        organizationId,
+        [
+          { ...actorMember, role: PREVIOUS_OWNER_ROLE },
+          { ...target, role: OWNER_ROLE, propertyIds: [] },
+        ],
+        PropertyScope.ALL,
+      );
+      return { previousOwner, newOwner };
     });
+  }
+
+  /** Member responses for one page: role names, property names the viewer may see, and session activity. */
+  private async present(
+    db: MemberReader,
+    organizationId: string,
+    members: MemberRecord[],
+    viewer: PropertyScope,
+  ): Promise<MemberResponse[]> {
+    const customRoles = await findCustomRoles(
+      db,
+      organizationId,
+      members.map((member) => member.role),
+    );
+    const propertyRefs = await findPropertyRefs(
+      db,
+      organizationId,
+      members.flatMap((member) => effectivePropertyIds(member.role, member.propertyIds)),
+      viewer,
+    );
+    // Sessions are Better Auth's, outside RLS.
+    const sessionActivity = await findLastSessionActivity(
+      this.prisma,
+      organizationId,
+      members.map((member) => member.user.id),
+    );
+
+    return members.map((member) =>
+      toMemberResponse(member, {
+        roleName: roleNameOf(member.role, customRoles),
+        propertyRefs,
+        lastSessionAt: sessionActivity.get(member.user.id) ?? null,
+      }),
+    );
+  }
+
+  private async presentOne(
+    db: MemberReader,
+    organizationId: string,
+    member: MemberRecord,
+    viewer: PropertyScope,
+  ): Promise<MemberResponse> {
+    const [response] = await this.present(db, organizationId, [member], viewer);
+    return response;
+  }
+
+  private scopeOf(member: MemberRecord): PropertyScope {
+    return PropertyScope.forMember(member.role, member.propertyIds);
   }
 
   /** The display name of a member's role, read inside the change's transaction. */

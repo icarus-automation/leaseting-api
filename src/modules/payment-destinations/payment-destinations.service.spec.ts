@@ -2,6 +2,7 @@ import { PaymentDestinationsService } from './payment-destinations.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('PaymentDestinationsService', () => {
   const client = {
@@ -12,6 +13,7 @@ describe('PaymentDestinationsService', () => {
     {} as PrismaService,
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     { uploadObject: jest.fn(), deleteObject: jest.fn() } as unknown as R2StorageService,
+    propertyScopeServiceFor(),
   );
 
   const destination = (overrides: Record<string, unknown> = {}) => ({

@@ -4,6 +4,7 @@ import { BillStatus, BillType, Prisma } from '@prisma/client';
 
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { dateOnlyToday } from '../../common/utils/date.util';
+import { PropertyScope } from '../../core/auth/property-scope';
 import { PrismaService } from '../../core/database/prisma.service';
 import { withTenantContext } from '../../core/database/tenant-context';
 import { addDaysUtc } from '../bills/billing-period.util';
@@ -62,7 +63,8 @@ export class LateFeePostingService implements OnApplicationBootstrap {
     }
   }
 
-  async runForOrganization(organizationId: string): Promise<LateFeeRunResult> {
+  /** `scope` narrows a run someone starts by hand to their own properties. */
+  async runForOrganization(organizationId: string, scope: PropertyScope = PropertyScope.ALL): Promise<LateFeeRunResult> {
     const db = withTenantContext(this.prisma, organizationId);
     const rule = await db.lateFeeRule.findUnique({
       where: { organizationId },
@@ -80,12 +82,12 @@ export class LateFeePostingService implements OnApplicationBootstrap {
     const today = dateOnlyToday();
     const cutoff = addDaysUtc(today, -Math.max(rule.graceDays, 1));
     const candidates = await db.bill.findMany({
-      where: {
+      where: scope.billWhere({
         type: BillType.RENT,
         status: BillStatus.UNPAID,
         dueDate: { lte: cutoff },
         lateFeeBill: { is: null },
-      },
+      }),
       select: {
         id: true,
         leaseId: true,

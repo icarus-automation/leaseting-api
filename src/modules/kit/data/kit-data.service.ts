@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import { AiService } from '../../../core/ai/ai.service';
 import { ChatMessage } from '../../../core/ai/ai.types';
+import type { PropertyScope } from '../../../core/auth/property-scope';
 import { PrismaService } from '../../../core/database/prisma.service';
 import { withTenantContext } from '../../../core/database/tenant-context';
 import { toDateOnly } from '../../reports/report-format.util';
@@ -21,6 +22,8 @@ export interface PlanRequest {
 export interface ReadRequest extends PlanRequest {
   limit: number;
   plan?: DataPlan;
+  /** The asker's property limits; records outside them are never read. */
+  propertyScope: PropertyScope;
 }
 
 export type KitReadOutcome =
@@ -61,6 +64,7 @@ export class KitDataService {
       const context = {
         client: withTenantContext(this.prisma, request.organizationId),
         organizationId: request.organizationId,
+        propertyScope: request.propertyScope,
       };
       const { rows, applied } = await dataset.run(context, plan.params ?? {}, request.limit + 1);
 

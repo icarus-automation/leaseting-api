@@ -9,6 +9,7 @@ import {
   MAX_MAINTENANCE_REQUEST_PHOTOS,
 } from './maintenance-request.constants';
 import { MaintenanceRequestsService } from './maintenance-requests.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('MaintenanceRequestsService', () => {
   const client = {
@@ -26,6 +27,7 @@ describe('MaintenanceRequestsService', () => {
   const service = new MaintenanceRequestsService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
+    propertyScopeServiceFor(),
   );
 
   const photo = { originalname: 'leak.jpg', mimetype: 'image/jpeg', size: 12 } as Express.Multer.File;

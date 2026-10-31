@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client';
 
+import { PropertyScope } from '../../../core/auth/property-scope';
+
 import { onTimePayersDataset } from './on-time-payers.dataset';
 
 interface LeaseRef {
@@ -52,7 +54,7 @@ describe('onTimePayersDataset', () => {
     const client = { bill: { findMany: jest.fn().mockResolvedValue(bills) } };
 
     const read = await onTimePayersDataset.run(
-      { client: client as never, organizationId: 'org-1' },
+      { client: client as never, organizationId: 'org-1', propertyScope: PropertyScope.ALL },
       { asOf: '2026-09-26' },
       25,
     );
@@ -85,7 +87,7 @@ describe('onTimePayersDataset', () => {
     };
 
     const read = await onTimePayersDataset.run(
-      { client: client as never, organizationId: 'org-2' },
+      { client: client as never, organizationId: 'org-2', propertyScope: PropertyScope.ALL },
       { asOf: '2026-09-26' },
       25,
     );

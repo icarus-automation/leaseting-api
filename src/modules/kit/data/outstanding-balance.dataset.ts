@@ -42,12 +42,13 @@ export const outstandingBalanceDataset = defineDataset({
     filters.propertyId ? 'one property' : 'all properties',
   ],
 
-  async fetch({ client, organizationId }, filters) {
+  async fetch({ client, organizationId, propertyScope }, filters) {
     const asOf = resolveAsOf(filters.asOf);
     const bills = await fetchOutstandingBills(client, {
       organizationId,
       asOf,
       propertyId: filters.propertyId,
+      propertyScope,
     });
 
     let balance = new Prisma.Decimal(0);

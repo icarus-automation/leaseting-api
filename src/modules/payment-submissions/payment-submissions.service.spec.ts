@@ -5,6 +5,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { PaymentSubmissionsService } from './payment-submissions.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('PaymentSubmissionsService', () => {
   const tx = {
@@ -32,6 +33,7 @@ describe('PaymentSubmissionsService', () => {
     prisma as unknown as PrismaService,
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
+    propertyScopeServiceFor(),
   );
 
   const submission = {

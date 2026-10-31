@@ -2,6 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
 import { CONFIRMED_PAYMENT_WHERE } from '../bills/confirmed-payment.const';
+import { PropertyScope } from '../../core/auth/property-scope';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { SmsService } from '../../core/sms/sms.service';
 import {
@@ -21,13 +23,16 @@ export class DelinquencyService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly sms: SmsService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
   async getReport(query: DelinquencyQueryDTO): Promise<DelinquencyReport> {
     const asOf = resolveAsOf(query.asOf);
     const windowFrom = monthsBefore(asOf, query.months);
+    const scope = await this.propertyScope.resolve();
+    if (query.propertyId) scope.assertIncludes(query.propertyId);
 
-    const bills = await this.billsSince(windowFrom, query.propertyId);
+    const bills = await this.billsSince(windowFrom, scope, query.propertyId);
     const logs = await this.reminderLogs(bills);
 
     const matured = bills.filter((bill) => bill.dueDate <= asOf);
@@ -53,12 +58,12 @@ export class DelinquencyService {
     };
   }
 
-  private async billsSince(windowFrom: Date, propertyId?: string): Promise<DelinquencyBill[]> {
+  private async billsSince(windowFrom: Date, scope: PropertyScope, propertyId?: string): Promise<DelinquencyBill[]> {
     const bills = await this.tenantPrisma.client.bill.findMany({
-      where: {
+      where: scope.billWhere({
         dueDate: { gte: windowFrom },
         ...(propertyId ? { lease: { unit: { propertyId } } } : {}),
-      },
+      }),
       select: {
         id: true,
         type: true,

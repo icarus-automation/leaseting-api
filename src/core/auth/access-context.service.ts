@@ -7,6 +7,7 @@ import { PrismaService } from '../database/prisma.service';
 import { findCustomRoles, roleNameOf, toCustomRoleMap } from './custom-roles';
 import { Audience, audienceOf } from './organization-roles';
 import { Permission, permissionsOf } from './permissions';
+import { PropertyScope } from './property-scope';
 
 export type RequestWithSession = Request & { session?: UserSession | null };
 
@@ -24,11 +25,17 @@ export interface AccessContext {
   audience: Audience;
   /** Empty without an active organization: staff routes act on one. */
   permissions: readonly Permission[];
+  /**
+   * The properties the caller may work with in the active organization.
+   * No property at all without an active membership there.
+   */
+  propertyScope: PropertyScope;
 }
 
 /**
  * Resolves who the caller is in their organization once per request, for the
- * permission guard and for handlers that report access back to the client.
+ * permission guard, the property limits services apply, and handlers that
+ * report access back to the client.
  */
 @Injectable()
 export class AccessContextService {
@@ -49,7 +56,14 @@ export class AccessContextService {
     const organizationId = session?.session?.activeOrganizationId ?? null;
     const userId = session?.user?.id;
     if (!userId) {
-      return { organizationId, role: null, roleName: null, audience: audienceOf(null), permissions: [] };
+      return {
+        organizationId,
+        role: null,
+        roleName: null,
+        audience: audienceOf(null),
+        permissions: [],
+        propertyScope: PropertyScope.NONE,
+      };
     }
 
     // A deactivated membership counts as none: no role, no permissions, in
@@ -58,19 +72,21 @@ export class AccessContextService {
       where: organizationId
         ? { userId, organizationId, status: MemberStatus.ACTIVE }
         : { userId, status: MemberStatus.ACTIVE },
-      select: { role: true, organizationId: true },
+      select: { role: true, organizationId: true, propertyIds: true },
     });
     const role = membership?.role ?? null;
     // A custom role is read from the membership's own organization, so a
     // role id can never resolve against another organization's roles.
     const customRoles = membership ? await findCustomRoles(this.prisma, membership.organizationId, [role]) : [];
+    const isActiveHere = Boolean(organizationId && membership);
 
     return {
       organizationId,
       role,
       roleName: roleNameOf(role, customRoles),
       audience: audienceOf(role),
-      permissions: organizationId ? permissionsOf(role, toCustomRoleMap(customRoles)) : [],
+      permissions: isActiveHere ? permissionsOf(role, toCustomRoleMap(customRoles)) : [],
+      propertyScope: isActiveHere ? PropertyScope.forMember(role, membership?.propertyIds ?? []) : PropertyScope.NONE,
     };
   }
 }

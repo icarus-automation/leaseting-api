@@ -6,6 +6,7 @@ import { SmsService } from '../../core/sms/sms.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { SoaService } from './soa.service';
 import type { SoaLine } from './soa-workbook.util';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('SoaService.generateSoa', () => {
   const client = {
@@ -36,6 +37,7 @@ describe('SoaService.generateSoa', () => {
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
     sms as unknown as SmsService,
+    propertyScopeServiceFor(),
   );
 
   beforeEach(() => {

@@ -6,6 +6,7 @@ import { BILL_TYPE_LABELS } from '../bills/bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { toRentCharges } from '../leases/lease-rent-charges.util';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -78,6 +79,7 @@ export class SoaService {
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
     private readonly sms: SmsService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
   get smsConfigured(): boolean {
@@ -89,10 +91,11 @@ export class SoaService {
       where: { id: leaseId },
       include: {
         tenant: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
-        unit: { select: { unitNo: true, property: { select: { name: true } } } },
+        unit: { select: { unitNo: true, propertyId: true, property: { select: { name: true } } } },
       },
     });
     if (!lease) throw new NotFoundException('Lease not found');
+    await this.propertyScope.assertProperty(lease.unit.propertyId);
 
     const bills = await this.tenantPrisma.client.bill.findMany({
       where: { id: { in: body.billIds }, leaseId, status: BillStatus.UNPAID },
@@ -220,10 +223,11 @@ export class SoaService {
   }
 
   async getAllSoaStatements(query: FilterSoaDTO): Promise<PaginatedResponse<SoaResponse>> {
-    const where: Prisma.SoaStatementWhereInput = {
+    const scope = await this.propertyScope.resolve();
+    const where: Prisma.SoaStatementWhereInput = scope.soaStatementWhere({
       ...(query.leaseId && { leaseId: query.leaseId }),
       ...(query.tenantId && { lease: { tenantId: query.tenantId } }),
-    };
+    });
 
     const [statements, total] = await Promise.all([
       this.tenantPrisma.client.soaStatement.findMany({
@@ -240,8 +244,12 @@ export class SoaService {
   }
 
   async openSoaFile(id: string): Promise<{ stream: Readable; fileName: string; contentType: string }> {
-    const statement = await this.tenantPrisma.client.soaStatement.findFirst({ where: { id } });
+    const statement = await this.tenantPrisma.client.soaStatement.findFirst({
+      where: { id },
+      include: { lease: { select: { unit: { select: { propertyId: true } } } } },
+    });
     if (!statement) throw new NotFoundException('Statement not found');
+    await this.propertyScope.assertProperty(statement.lease.unit.propertyId);
 
     const object = await this.storage.getObject(statement.fileKey);
     if (!object) throw new NotFoundException('Statement file is missing from storage');
@@ -262,6 +270,7 @@ export class SoaService {
       },
     });
     if (!statement) throw new NotFoundException('Statement not found');
+    await this.propertyScope.assertProperty(statement.lease.unit.property.id);
 
     const organization = await this.tenantPrisma.client.organization.findUnique({
       where: { id: this.tenantPrisma.organizationId },

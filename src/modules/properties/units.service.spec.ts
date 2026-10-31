@@ -3,6 +3,7 @@ import { PricingBasis, Prisma } from '@prisma/client';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { UnitsService } from './units.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('UnitsService', () => {
   const client = {
@@ -12,7 +13,10 @@ describe('UnitsService', () => {
     bill: { update: jest.fn() },
   };
 
-  const service = new UnitsService({ client, organizationId: 'org-1' } as unknown as TenantPrismaService);
+  const service = new UnitsService(
+    { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
+    propertyScopeServiceFor(),
+  );
 
   /** The pricing columns of the first unit write a mock received. */
   interface WrittenUnit {

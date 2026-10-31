@@ -8,6 +8,7 @@ import {
   LeaseRentCharge,
   toRentCharges,
 } from './lease-rent-charges.util';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -130,6 +131,7 @@ export class LeasesService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly prisma: PrismaService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
   async createLease(body: CreateLeaseDTO): Promise<LeaseListItem> {
@@ -143,6 +145,7 @@ export class LeasesService {
           where: { id: body.unitId, isArchived: false },
           select: {
             id: true,
+            propertyId: true,
             pricingBasis: true,
             floorAreaSqm: true,
             ratePerSqmOverride: true,
@@ -153,6 +156,8 @@ export class LeasesService {
       ]);
       if (!unit) throw new NotFoundException('Unit not found');
       if (!tenant) throw new NotFoundException('Tenant not found');
+      await this.propertyScope.assertProperty(unit.propertyId);
+      await this.propertyScope.assertTenant(body.tenantId);
 
       await this.assertNoOverlappingLease(tx, body.unitId, startDate, endDate);
 
@@ -187,7 +192,9 @@ export class LeasesService {
   }
 
   async getAllLeases(query: FilterLeasesDTO): Promise<PaginatedResponse<LeaseListItem>> {
-    const where = buildLeaseWhere(query, dateOnlyToday());
+    const scope = await this.propertyScope.resolve();
+    if (query.propertyId) scope.assertIncludes(query.propertyId);
+    const where = scope.leaseWhere(buildLeaseWhere(query, dateOnlyToday()));
 
     const [leases, total] = await Promise.all([
       this.tenantPrisma.client.lease.findMany({
@@ -215,12 +222,17 @@ export class LeasesService {
       },
     });
     if (!lease) throw new NotFoundException('Lease not found');
+    await this.propertyScope.assertProperty(lease.unit.property.id);
     return withValidatedRentCharges(lease);
   }
 
   async updateLease(id: string, body: UpdateLeaseDTO): Promise<LeaseListItem> {
-    const existing = await this.tenantPrisma.client.lease.findFirst({ where: { id } });
+    const existing = await this.tenantPrisma.client.lease.findFirst({
+      where: { id },
+      include: { unit: { select: { propertyId: true } } },
+    });
     if (!existing) throw new NotFoundException('Lease not found');
+    await this.propertyScope.assertProperty(existing.unit.propertyId);
     if (existing.terminatedAt) throw new ConflictException('Cannot update a terminated lease');
 
     assertLeaseRentEditable(existing, body);
@@ -248,8 +260,12 @@ export class LeasesService {
 
   async terminateLease(id: string): Promise<LeaseResponse> {
     const today = dateOnlyToday();
-    const existing = await this.tenantPrisma.client.lease.findFirst({ where: { id } });
+    const existing = await this.tenantPrisma.client.lease.findFirst({
+      where: { id },
+      include: { unit: { select: { propertyId: true } } },
+    });
     if (!existing) throw new NotFoundException('Lease not found');
+    await this.propertyScope.assertProperty(existing.unit.propertyId);
     if (existing.terminatedAt) throw new ConflictException('Lease is already terminated');
     if (existing.endDate < today) throw new ConflictException('Lease has already ended');
 

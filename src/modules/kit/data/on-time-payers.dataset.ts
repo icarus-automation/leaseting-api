@@ -63,13 +63,13 @@ export const onTimePayersDataset = defineDataset({
     ];
   },
 
-  async fetch({ client, organizationId }, filters, limit) {
+  async fetch({ client, organizationId, propertyScope }, filters, limit) {
     const asOf = resolveAsOf(filters.asOf);
     const periodFrom = firstReviewMonth(asOf);
     const expectedMonths = reviewMonths(asOf);
 
     const bills = await client.bill.findMany({
-      where: {
+      where: propertyScope.billWhere({
         organizationId,
         dueDate: { gte: periodFrom, lte: asOf },
         lease: {
@@ -79,7 +79,7 @@ export const onTimePayersDataset = defineDataset({
           tenant: { isArchived: false },
           ...(filters.propertyId ? { unit: { propertyId: filters.propertyId } } : {}),
         },
-      },
+      }),
       orderBy: { dueDate: 'asc' },
       select: {
         amount: true,

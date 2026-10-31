@@ -42,6 +42,8 @@ interface DetectedEvent {
   entityId: string;
   message: string;
   rank: number;
+  /** What staff with property limits filter on: see PropertyScope.kitEventWhere. */
+  propertyIds: string[];
 }
 
 type TenantDb = ReturnType<typeof withTenantContext>;
@@ -136,6 +138,7 @@ export class KitRulesService implements OnApplicationBootstrap {
           severity: event.severity,
           entityType: event.entityType,
           entityId: event.entityId,
+          propertyIds: event.propertyIds,
         },
       });
       refreshed += 1;
@@ -165,7 +168,7 @@ export class KitRulesService implements OnApplicationBootstrap {
         lease: {
           select: {
             tenant: { select: { id: true, firstName: true, lastName: true } },
-            unit: { select: { unitNo: true } },
+            unit: { select: { unitNo: true, propertyId: true } },
           },
         },
       },
@@ -180,6 +183,7 @@ export class KitRulesService implements OnApplicationBootstrap {
         tenantId: bill.lease.tenant.id,
         tenantName: `${bill.lease.tenant.firstName} ${bill.lease.tenant.lastName}`.trim(),
         unitNo: bill.lease.unit.unitNo,
+        propertyId: bill.lease.unit.propertyId,
         daysOverdue: diffDaysUtc(bill.dueDate, today),
         outstanding,
       }];
@@ -201,6 +205,7 @@ export class KitRulesService implements OnApplicationBootstrap {
         group.dedupeKey,
       ),
       rank: rankFor(KitSeverity.URGENT, group.daysOverdue),
+      propertyIds: group.propertyIds,
     }));
   }
 
@@ -212,7 +217,7 @@ export class KitRulesService implements OnApplicationBootstrap {
         id: true,
         endDate: true,
         tenant: { select: { id: true, firstName: true, lastName: true } },
-        unit: { select: { unitNo: true } },
+        unit: { select: { unitNo: true, propertyId: true } },
       },
     });
 
@@ -240,6 +245,7 @@ export class KitRulesService implements OnApplicationBootstrap {
             dedupeKey,
           ),
           rank: rankFor(severity, widestStage - daysLeft),
+          propertyIds: [lease.unit.propertyId],
         },
       ];
     });
@@ -286,6 +292,7 @@ export class KitRulesService implements OnApplicationBootstrap {
             dedupeKey,
           ),
           rank: rankFor(KitSeverity.WARNING, daysVacant),
+          propertyIds: [unit.property.id],
         },
       ];
     });

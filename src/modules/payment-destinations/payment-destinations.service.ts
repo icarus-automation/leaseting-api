@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PaymentDestination } from '@prisma/client';
 
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -45,11 +46,14 @@ export class PaymentDestinationsService {
     private readonly prisma: PrismaService,
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
+  /** The caller's properties' destinations, and the organization-wide ones every property falls back to. */
   async getAllDestinations(): Promise<PaymentDestinationResponse[]> {
+    const scope = await this.propertyScope.resolve();
     const destinations = await this.tenantPrisma.client.paymentDestination.findMany({
-      where: { organizationId: this.tenantPrisma.organizationId },
+      where: scope.paymentDestinationWhere({ organizationId: this.tenantPrisma.organizationId }),
       orderBy: [{ propertyId: 'asc' }, { displayOrder: 'asc' }, { displayName: 'asc' }],
     });
     return destinations.map(toDestinationResponse);
@@ -60,6 +64,7 @@ export class PaymentDestinationsService {
       where: { id, organizationId: this.tenantPrisma.organizationId },
     });
     if (!destination) throw new NotFoundException('Payment destination not found');
+    if (destination.propertyId) await this.propertyScope.assertProperty(destination.propertyId);
     return destination;
   }
 
@@ -82,6 +87,7 @@ export class PaymentDestinationsService {
     body: CreatePaymentDestinationDTO,
     qrImage: Express.Multer.File,
   ): Promise<PaymentDestinationResponse> {
+    await this.assertCanPlaceAt(body.propertyId ?? null);
     if (body.propertyId) await this.requireProperty(body.propertyId);
     const qrImageKey = await this.storage.uploadObject(qrImage, 'payment-destination-qr');
     try {
@@ -111,6 +117,8 @@ export class PaymentDestinationsService {
     qrImage?: Express.Multer.File,
   ): Promise<PaymentDestinationResponse> {
     const existing = await this.getDestination(id);
+    await this.assertCanPlaceAt(existing.propertyId);
+    if (body.propertyId !== undefined) await this.assertCanPlaceAt(body.propertyId);
     if (body.propertyId) await this.requireProperty(body.propertyId);
 
     let qrImageKey: string | undefined;
@@ -142,6 +150,14 @@ export class PaymentDestinationsService {
   }
 
   async reorderDestinations(body: ReorderPaymentDestinationsDTO): Promise<PaymentDestinationResponse[]> {
+    if ((await this.propertyScope.resolve()).isLimited) {
+      const placed = await this.tenantPrisma.client.paymentDestination.findMany({
+        where: { id: { in: body.items.map((item) => item.id) } },
+        select: { propertyId: true },
+      });
+      for (const destination of placed) await this.assertCanPlaceAt(destination.propertyId);
+    }
+
     await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
       for (const item of body.items) {
         const updated = await tx.paymentDestination.updateMany({
@@ -152,6 +168,15 @@ export class PaymentDestinationsService {
       }
     });
     return this.getAllDestinations();
+  }
+
+  /**
+   * Changing a destination takes its property; an organization-wide one
+   * (`propertyId` null) reaches every property's tenants, so it takes all of them.
+   */
+  private async assertCanPlaceAt(propertyId: string | null): Promise<void> {
+    if (propertyId) await this.propertyScope.assertProperty(propertyId);
+    else await this.propertyScope.assertAllProperties();
   }
 
   private async requireProperty(propertyId: string): Promise<void> {

@@ -14,8 +14,9 @@ import {
 
 /**
  * What the old `@OrgRoles(['owner', 'admin'])` lists kept from members, plus
- * team and role management, which members never had. Written as a deny list
- * on purpose: permissions.ts grants member an allow list, so the two cross-check.
+ * team and role management and the audit log, which members never had.
+ * Written as a deny list on purpose: permissions.ts grants member an allow
+ * list, so the two cross-check.
  */
 const OWNER_AND_ADMIN_ONLY: Permission[] = [
   'tenants:manage_access',
@@ -31,6 +32,7 @@ const OWNER_AND_ADMIN_ONLY: Permission[] = [
   'members:update',
   'members:deactivate',
   'roles:manage',
+  'audit_log:view',
 ];
 
 describe('permission catalog', () => {
@@ -64,6 +66,16 @@ describe('permission catalog', () => {
     const notGrantable = ALL_PERMISSIONS.filter((permission) => !PERMISSION_METADATA[permission].grantable);
 
     expect(notGrantable.every((permission) => OWNER_AND_ADMIN_ONLY.includes(permission))).toBe(true);
+  });
+
+  it('gives the audit log its own code, which owners and admins hold and a custom role may hold', () => {
+    expect(PERMISSION_METADATA['audit_log:view']).toMatchObject({ group: 'team', scopable: false, grantable: true });
+    expect(permissionsOf('owner')).toContain('audit_log:view');
+    expect(permissionsOf('admin')).toContain('audit_log:view');
+    expect(permissionsOf('member')).not.toContain('audit_log:view');
+    expect(permissionsOf('auditor', new Map([['auditor', customRoleOf('{"audit_log":["view"]}')]]))).toEqual([
+      'audit_log:view',
+    ]);
   });
 
   it('leaves no group empty', () => {

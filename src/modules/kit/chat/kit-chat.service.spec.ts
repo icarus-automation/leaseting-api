@@ -9,6 +9,7 @@ import type { KitDataService } from '../data/kit-data.service';
 import type { KitDocumentService } from '../documents/kit-document.service';
 import { KitChatService } from './kit-chat.service';
 import type { KitStreamEvent } from './kit-chat-stream';
+import { propertyScopeServiceFor } from '../../../core/auth/property-scope.fixture';
 
 jest.mock('../../../core/database/tenant-context', () => ({
   runInTenantTransaction: jest.fn(),
@@ -109,6 +110,7 @@ function build() {
     ai as unknown as AiService,
     documents as unknown as KitDocumentService,
     data as unknown as KitDataService,
+    propertyScopeServiceFor(),
   );
 
   return { service, tx, ai, data, documents, document, savedMessages };

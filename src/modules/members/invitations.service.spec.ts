@@ -11,8 +11,10 @@ import { AuditAction } from '@prisma/client';
 import type { InvitationEmailData } from '../../core/auth/invitation-email.hook';
 import { createInvitationToken } from '../../core/auth/invitation-token';
 import type { OrganizationAuthService } from '../../core/auth/organization-auth.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 import type { AuditEventsService } from '../audit-events/audit-events.service';
 import { INVITATION_MESSAGES, InvitationsService } from './invitations.service';
+import { INVITATION_ROLE_MESSAGES } from './invitation-acceptance';
 import { STAFF_EMAIL_MESSAGES } from './member-records';
 import { MEMBER_POLICY_MESSAGES } from './member-policy';
 
@@ -26,6 +28,9 @@ jest.mock('better-auth/crypto', () => ({
 
 const ORG = 'org-1';
 const ORGANIZATION_NAME = 'Brickstone Realty';
+const LEASING_AGENT_ID = '6f1c2a9e-4b7d-4c1e-9a3f-2d8b5e7c1a40';
+const RETIRED_ROLE_ID = '9d2e4c1a-7b3f-4e5d-8a6c-1f0b2d3e4a57';
+const PROPERTY_A = 'b1f3c7a2-5d4e-4f6a-9b8c-0d1e2f3a4b5c';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const admin = { id: 'user-admin', name: 'Adam Admin', email: 'adam@example.com' };
 const headers = { cookie: 'better-auth.session_token=abc' };
@@ -38,6 +43,7 @@ interface FakeInvitation {
   status: string;
   expiresAt: Date;
   createdAt: Date;
+  propertyIds: string[];
   user: { id: string; name: string };
 }
 
@@ -49,8 +55,27 @@ interface FakeUser {
   members: { organizationId: string; role: string; status: string }[];
 }
 
-function setup({ actorRole = 'admin' } = {}) {
+function setup({ actorRole = 'admin', actorPropertyIds = [] as string[] } = {}) {
   const invitations: FakeInvitation[] = [];
+  const customRole = (role: string, name: string, isActive: boolean) => ({
+    id: `row-${role}`,
+    organizationId: ORG,
+    role,
+    name,
+    description: null,
+    isActive,
+    permission: JSON.stringify({ tenants: ['view'], leases: ['view', 'manage'] }),
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+  });
+  const roles = [customRole(LEASING_AGENT_ID, 'Leasing agent', true), customRole(RETIRED_ROLE_ID, 'Retired role', false)];
+  const properties = [{ id: PROPERTY_A, organizationId: ORG, name: 'Brickstone', isArchived: false }];
+  const organizationRole = {
+    findUniqueOrThrow: jest.fn(({ where }: { where: { id: string } }) => Promise.resolve(roles.find((r) => r.id === where.id)!)),
+    findMany: jest.fn(({ where }: { where: { organizationId: string; role: { in: string[] } } }) =>
+      Promise.resolve(roles.filter((r) => r.organizationId === where.organizationId && where.role.in.includes(r.role))),
+    ),
+  };
   const users: FakeUser[] = [];
   const accounts: { userId: string; providerId: string; password: string }[] = [];
   const tenants: { organizationId: string; email: string }[] = [];
@@ -60,12 +85,40 @@ function setup({ actorRole = 'admin' } = {}) {
   const withOrganization = (invitation: FakeInvitation) => ({ ...invitation, organization: { name: ORGANIZATION_NAME } });
 
   const tx = {
+    // lockCustomRole: `SELECT ... FROM "organization_roles" WHERE ... = ${organizationId} AND ... = ${roleId} FOR UPDATE`
+    $queryRaw: jest.fn((sql: TemplateStringsArray, organizationId: string, roleId: string) =>
+      Promise.resolve(
+        sql.join('?').includes('"organization_roles"')
+          ? roles.filter((r) => r.organizationId === organizationId && r.role === roleId).map(({ id }) => ({ id }))
+          : [],
+      ),
+    ),
+    organizationRole,
+    property: {
+      findMany: jest.fn(({ where }: { where: { organizationId: string; id: { in: string[] }; isArchived?: boolean } }) =>
+        Promise.resolve(
+          properties.filter(
+            (property) =>
+              property.organizationId === where.organizationId &&
+              where.id.in.includes(property.id) &&
+              (where.isArchived === undefined || property.isArchived === where.isArchived),
+          ),
+        ),
+      ),
+    },
     organization: { findUniqueOrThrow: jest.fn(() => Promise.resolve({ name: ORGANIZATION_NAME })) },
     member: {
+      update: jest.fn(() => Promise.resolve({})),
       findFirst: jest.fn(({ where }: { where: { userId?: string } }) =>
         Promise.resolve(
           where.userId === admin.id
-            ? { id: 'm-admin', role: actorRole, status: 'ACTIVE', user: { ...admin, image: null, banned: false, tenantAccount: null } }
+            ? {
+                id: 'm-admin',
+                role: actorRole,
+                status: 'ACTIVE',
+                propertyIds: actorPropertyIds,
+                user: { ...admin, image: null, banned: false, tenantAccount: null },
+              }
             : null,
         ),
       ),
@@ -116,6 +169,7 @@ function setup({ actorRole = 'admin' } = {}) {
   };
 
   const prisma = {
+    organizationRole,
     invitation: {
       findUnique: jest.fn(({ where }: { where: { id: string } }) => {
         const invitation = invitations.find((candidate) => candidate.id === where.id);
@@ -137,6 +191,7 @@ function setup({ actorRole = 'admin' } = {}) {
         status: 'pending',
         expiresAt: new Date(Date.now() + 7 * DAY_MS),
         createdAt: new Date(),
+        propertyIds: [],
         user: { id: admin.id, name: admin.name },
       };
       invitations.push(invitation);
@@ -158,6 +213,7 @@ function setup({ actorRole = 'admin' } = {}) {
   const service = new InvitationsService(
     prisma as never,
     { organizationId: ORG } as never,
+    propertyScopeServiceFor(),
     organizationAuth as unknown as OrganizationAuthService,
     auditEvents as unknown as AuditEventsService,
     sendInvitationEmail,
@@ -172,6 +228,7 @@ function setup({ actorRole = 'admin' } = {}) {
       status: 'pending',
       expiresAt: new Date(Date.now() + 3 * DAY_MS),
       createdAt: new Date(Date.now() - 4 * DAY_MS),
+      propertyIds: [],
       user: { id: admin.id, name: admin.name },
       ...overrides,
     };
@@ -190,6 +247,122 @@ function setup({ actorRole = 'admin' } = {}) {
 }
 
 describe('InvitationsService', () => {
+  describe('custom roles and property limits', () => {
+    it('invites with an active custom role and the properties the new member is limited to', async () => {
+      const { tx, organizationAuth, auditEvents, service } = setup();
+
+      const result = await service.createInvitation(
+        admin,
+        { email: 'agent@example.com', role: LEASING_AGENT_ID, propertyIds: [PROPERTY_A] },
+        headers,
+      );
+
+      expect(organizationAuth.createInvitation).toHaveBeenCalledWith(headers, {
+        organizationId: ORG,
+        email: 'agent@example.com',
+        role: LEASING_AGENT_ID,
+      });
+      expect(tx.invitation.update).toHaveBeenCalledWith({ where: { id: result.id }, data: { propertyIds: [PROPERTY_A] } });
+      expect(result).toMatchObject({
+        role: LEASING_AGENT_ID,
+        roleName: 'Leasing agent',
+        propertyAccess: {
+          isLimited: true,
+          propertyIds: [PROPERTY_A],
+          properties: [{ id: PROPERTY_A, name: 'Brickstone', isArchived: false }],
+        },
+      });
+      expect(auditEvents.record).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({
+          action: AuditAction.INVITATION_CREATED,
+          after: expect.objectContaining({
+            role: LEASING_AGENT_ID,
+            roleName: 'Leasing agent',
+            propertyIds: [PROPERTY_A],
+            propertyNames: ['Brickstone'],
+          }) as object,
+        }),
+      );
+    });
+
+    it('refuses an inactive custom role, and one from another organization', async () => {
+      const { organizationAuth, service } = setup();
+
+      await expect(
+        service.createInvitation(admin, { email: 'a@example.com', role: RETIRED_ROLE_ID }, headers),
+      ).rejects.toThrow(new ConflictException(MEMBER_POLICY_MESSAGES.inactiveRole));
+      await expect(
+        service.createInvitation(admin, { email: 'b@example.com', role: '0b7e9c1d-2f3a-4b5c-8d6e-7f8091a2b3c4' }, headers),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(organizationAuth.createInvitation).not.toHaveBeenCalled();
+    });
+
+    it('refuses a property that does not exist, and properties beyond a limited inviter', async () => {
+      const unknown = setup();
+      await expect(
+        unknown.service.createInvitation(
+          admin,
+          { email: 'a@example.com', role: 'member', propertyIds: ['0b7e9c1d-2f3a-4b5c-8d6e-7f8091a2b3c4'] },
+          headers,
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      const limited = setup({ actorPropertyIds: [PROPERTY_A] });
+      // A limited inviter can't give every property.
+      await expect(
+        limited.service.createInvitation(admin, { email: 'b@example.com', role: 'member' }, headers),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(
+        limited.service.createInvitation(admin, { email: 'c@example.com', role: 'member', propertyIds: [PROPERTY_A] }, headers),
+      ).resolves.toMatchObject({ propertyAccess: { propertyIds: [PROPERTY_A] } });
+    });
+
+    it('moves the property limits onto the membership on accept', async () => {
+      const { tx, auditEvents, service, addInvitation } = setup();
+      const { token } = addInvitation({ role: LEASING_AGENT_ID, propertyIds: [PROPERTY_A] });
+
+      await expect(service.acceptInvitation({ token, name: 'New Agent', password: 'a-strong-password' })).resolves.toMatchObject({
+        role: LEASING_AGENT_ID,
+        roleName: 'Leasing agent',
+      });
+      expect(tx.member.update).toHaveBeenCalledWith({ where: { id: 'm-new' }, data: { propertyIds: [PROPERTY_A] } });
+      expect(auditEvents.record).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({
+          action: AuditAction.INVITATION_ACCEPTED,
+          after: expect.objectContaining({ propertyIds: [PROPERTY_A] }) as object,
+        }),
+      );
+    });
+
+    it('refuses to accept once the invited custom role is turned off or deleted', async () => {
+      const off = setup();
+      const retired = off.addInvitation({ role: RETIRED_ROLE_ID });
+      await expect(off.service.acceptInvitation({ token: retired.token, name: 'Late Hire', password: 'a-strong-password' })).rejects.toThrow(
+        new ConflictException(INVITATION_ROLE_MESSAGES.roleInactive),
+      );
+
+      const gone = setup();
+      const deleted = gone.addInvitation({ role: '0b7e9c1d-2f3a-4b5c-8d6e-7f8091a2b3c4' });
+      await expect(gone.service.acceptInvitation({ token: deleted.token, name: 'Late Hire', password: 'a-strong-password' })).rejects.toThrow(
+        new ConflictException(INVITATION_ROLE_MESSAGES.roleGone),
+      );
+      expect(gone.organizationAuth.acceptInvitation).not.toHaveBeenCalled();
+    });
+
+    it('previews the organization id and the custom role name', async () => {
+      const { service, addInvitation } = setup();
+      const { token } = addInvitation({ role: LEASING_AGENT_ID });
+
+      await expect(service.previewInvitation(token)).resolves.toMatchObject({
+        organizationId: ORG,
+        role: LEASING_AGENT_ID,
+        roleName: 'Leasing agent',
+      });
+    });
+  });
+
   describe('createInvitation', () => {
     it('invites through Better Auth and records it in the same transaction', async () => {
       const { tx, organizationAuth, auditEvents, service } = setup();
@@ -207,7 +380,14 @@ describe('InvitationsService', () => {
         action: AuditAction.INVITATION_CREATED,
         actor: admin,
         target: { type: 'INVITATION', id: result.id, label: 'new.hire@example.com' },
-        after: { email: 'new.hire@example.com', role: 'member', expiresAt: result.expiresAt.toISOString() },
+        after: {
+          email: 'new.hire@example.com',
+          role: 'member',
+          roleName: 'Member',
+          expiresAt: result.expiresAt.toISOString(),
+          propertyIds: [],
+          propertyNames: [],
+        },
       });
     });
 
@@ -389,6 +569,7 @@ describe('InvitationsService', () => {
         organizationName: ORGANIZATION_NAME,
         email: 'new.hire@example.com',
         role: 'admin',
+        roleName: 'Admin',
         isNewAccount: true,
       });
 
@@ -403,7 +584,7 @@ describe('InvitationsService', () => {
         actor: { id: created.id, name: 'New Hire', email: 'new.hire@example.com' },
         target: { type: 'MEMBER', id: 'm-new', label: 'New Hire <new.hire@example.com>' },
         before: { invitationId: invitation.id, status: 'pending' },
-        after: { status: 'accepted', role: 'admin', isNewAccount: true },
+        after: { status: 'accepted', role: 'admin', roleName: 'Admin', isNewAccount: true, propertyIds: [] },
       });
     });
 
@@ -477,8 +658,10 @@ describe('InvitationsService', () => {
       const known = addInvitation({ email: 'known@example.com' });
 
       await expect(service.previewInvitation(fresh.token)).resolves.toEqual({
+        organizationId: ORG,
         email: 'fresh@example.com',
         role: 'admin',
+        roleName: 'Admin',
         organizationName: ORGANIZATION_NAME,
         expiresAt: fresh.invitation.expiresAt,
         hasAccount: false,

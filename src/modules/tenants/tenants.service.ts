@@ -4,6 +4,7 @@ import { BillStatus, BillType, PricingBasis, Prisma, Tenant } from '@prisma/clie
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
+import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { TenantArrears, fetchTenantArrears, tenantIdsOwingAtLeast } from '../reports/tenant-arrears.query';
@@ -76,8 +77,10 @@ export class TenantsService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
+    private readonly propertyScope: PropertyScopeService,
   ) {}
 
+  /** A new tenant has no lease yet, so anyone who manages tenants can add one (see PropertyScope.tenantWhere). */
   async createTenant(body: CreateTenantDTO, photo: Express.Multer.File | undefined): Promise<TenantResponse> {
     const photoKey = photo ? await this.storage.uploadObject(photo, 'tenants') : null;
 
@@ -102,6 +105,8 @@ export class TenantsService {
 
   async getAllTenants(query: FilterTenantsDTO): Promise<PaginatedResponse<TenantListItem>> {
     const today = dateOnlyToday();
+    const scope = await this.propertyScope.resolve();
+    if (query.propertyId) scope.assertIncludes(query.propertyId);
     const wantsArrears =
       query.hasBalance === true ||
       query.balanceMin !== undefined ||
@@ -114,10 +119,11 @@ export class TenantsService {
           billType: query.billType,
           overdueOnly: query.overdueOnly,
           propertyId: query.propertyId,
+          propertyScope: scope,
         })
       : null;
 
-    const where: Prisma.TenantWhereInput = {
+    const where: Prisma.TenantWhereInput = scope.tenantWhere({
       ...archivedWhere(query.scope),
       ...(query.q && {
         OR: [
@@ -129,7 +135,7 @@ export class TenantsService {
         leases: { some: { unit: { propertyId: query.propertyId }, ...activeLeaseFilter(today) } },
       }),
       ...(narrowing && { id: { in: tenantIdsOwingAtLeast(narrowing, query.balanceMin ?? 0) } }),
-    };
+    });
 
     const [tenants, total] = await Promise.all([
       this.tenantPrisma.client.tenant.findMany({
@@ -147,6 +153,7 @@ export class TenantsService {
         ? await fetchTenantArrears(this.tenantPrisma.client, {
             asOf: today,
             tenantIds: tenants.map((tenant) => tenant.id),
+            propertyScope: scope,
           })
         : new Map<string, TenantArrears>());
 
@@ -165,11 +172,14 @@ export class TenantsService {
     );
   }
 
+  /** Leases, bills and balances cover the caller's properties only. */
   async getTenant(id: string): Promise<TenantDetail> {
+    const scope = await this.propertyScope.resolve();
     const tenant = await this.tenantPrisma.client.tenant.findFirst({
       where: { id, isArchived: false },
       include: {
         leases: {
+          where: scope.leaseWhere(),
           orderBy: { startDate: 'desc' },
           select: {
             id: true,
@@ -205,6 +215,7 @@ export class TenantsService {
       },
     });
     if (!tenant) throw new NotFoundException('Tenant not found');
+    await this.propertyScope.assertTenant(id);
 
     const { leases, documents, ...rest } = tenant;
     const unpaidBills = leases
@@ -237,6 +248,7 @@ export class TenantsService {
   ): Promise<TenantResponse> {
     const existing = await this.tenantPrisma.client.tenant.findFirst({ where: { id, isArchived: false } });
     if (!existing) throw new NotFoundException('Tenant not found');
+    await this.propertyScope.assertTenant(id);
 
     const photoKey = photo ? await this.storage.uploadObject(photo, 'tenants') : undefined;
     const removeExisting = !photo && body.removePhoto === true;
@@ -267,6 +279,7 @@ export class TenantsService {
     const today = dateOnlyToday();
     const existing = await this.tenantPrisma.client.tenant.findFirst({ where: { id, isArchived: false } });
     if (!existing) throw new NotFoundException('Tenant not found');
+    await this.propertyScope.assertTenant(id);
 
     const activeLease = await this.tenantPrisma.client.lease.findFirst({
       where: { tenantId: id, ...activeLeaseFilter(today) },

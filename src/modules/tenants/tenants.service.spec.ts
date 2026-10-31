@@ -4,6 +4,7 @@ import { PricingBasis, Prisma } from '@prisma/client';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { TenantsService } from './tenants.service';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('TenantsService', () => {
   const client = {
@@ -19,6 +20,7 @@ describe('TenantsService', () => {
   const service = new TenantsService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
+    propertyScopeServiceFor(),
   );
 
   const baseTenant = {
