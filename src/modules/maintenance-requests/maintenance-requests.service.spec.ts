@@ -46,12 +46,12 @@ describe('MaintenanceRequestsService', () => {
     createdAt: new Date('2026-09-15T01:00:00Z'),
     updatedAt: new Date('2026-09-15T01:00:00Z'),
     organizationId: 'org-1',
-    tenantId: 'tenant-1',
+    residentId: 'resident-1',
     leaseId: 'lease-1',
     unitId: 'unit-1',
     startedByUserId: null,
     resolvedByUserId: null,
-    tenant: { id: 'tenant-1', firstName: 'Ace', lastName: 'Pasiliao' },
+    resident: { id: 'resident-1', firstName: 'Ace', lastName: 'Pasiliao' },
     unit: { id: 'unit-1', unitNo: '106', property: { id: 'prop-1', name: 'Brickstone' } },
     startedBy: null,
     resolvedBy: null,
@@ -65,7 +65,7 @@ describe('MaintenanceRequestsService', () => {
 
   beforeEach(() => jest.resetAllMocks());
 
-  describe('createTenantMaintenanceRequest', () => {
+  describe('createResidentMaintenanceRequest', () => {
     it('files against the lease in force, taking tenant, lease and unit from it', async () => {
       client.lease.findFirst.mockResolvedValue({ id: 'lease-1', unitId: 'unit-1' });
       storage.uploadObject
@@ -73,14 +73,14 @@ describe('MaintenanceRequestsService', () => {
         .mockResolvedValueOnce('maintenance-request-photos/b.jpg');
       client.maintenanceRequest.create.mockResolvedValue(row);
 
-      const result = await service.createTenantMaintenanceRequest('tenant-1', body, [photo, photo]);
+      const result = await service.createResidentMaintenanceRequest('resident-1', body, [photo, photo]);
 
       const [leaseQuery] = client.lease.findFirst.mock.calls[0] as [Prisma.LeaseFindFirstArgs];
-      expect(leaseQuery.where).toMatchObject({ tenantId: 'tenant-1', terminatedAt: null });
+      expect(leaseQuery.where).toMatchObject({ residentId: 'resident-1', terminatedAt: null });
       const [createArgs] = client.maintenanceRequest.create.mock.calls[0] as [Prisma.MaintenanceRequestCreateArgs];
       expect(createArgs.data).toMatchObject({
         organizationId: 'org-1',
-        tenantId: 'tenant-1',
+        residentId: 'resident-1',
         leaseId: 'lease-1',
         unitId: 'unit-1',
         photoKeys: ['maintenance-request-photos/a.jpg', 'maintenance-request-photos/b.jpg'],
@@ -101,7 +101,7 @@ describe('MaintenanceRequestsService', () => {
     it('refuses a tenant with no lease in force before uploading anything', async () => {
       client.lease.findFirst.mockResolvedValue(null);
 
-      await expect(service.createTenantMaintenanceRequest('tenant-1', body, [photo])).rejects.toBeInstanceOf(
+      await expect(service.createResidentMaintenanceRequest('resident-1', body, [photo])).rejects.toBeInstanceOf(
         ConflictException,
       );
       expect(storage.uploadObject).not.toHaveBeenCalled();
@@ -110,7 +110,7 @@ describe('MaintenanceRequestsService', () => {
     it('refuses more photos than the cap', async () => {
       const photos = Array.from({ length: MAX_MAINTENANCE_REQUEST_PHOTOS + 1 }, () => photo);
 
-      await expect(service.createTenantMaintenanceRequest('tenant-1', body, photos)).rejects.toBeInstanceOf(
+      await expect(service.createResidentMaintenanceRequest('resident-1', body, photos)).rejects.toBeInstanceOf(
         BadRequestException,
       );
       expect(storage.uploadObject).not.toHaveBeenCalled();
@@ -121,7 +121,7 @@ describe('MaintenanceRequestsService', () => {
       storage.uploadObject.mockResolvedValue('maintenance-request-photos/a.jpg');
       client.maintenanceRequest.create.mockRejectedValue(new Error('database down'));
 
-      await expect(service.createTenantMaintenanceRequest('tenant-1', body, [photo])).rejects.toThrow(
+      await expect(service.createResidentMaintenanceRequest('resident-1', body, [photo])).rejects.toThrow(
         'database down',
       );
       expect(storage.deleteObject).toHaveBeenCalledWith('maintenance-request-photos/a.jpg');
@@ -133,7 +133,7 @@ describe('MaintenanceRequestsService', () => {
         .mockResolvedValueOnce('maintenance-request-photos/a.jpg')
         .mockRejectedValueOnce(new Error('Image upload failed'));
 
-      await expect(service.createTenantMaintenanceRequest('tenant-1', body, [photo, photo])).rejects.toThrow(
+      await expect(service.createResidentMaintenanceRequest('resident-1', body, [photo, photo])).rejects.toThrow(
         'Image upload failed',
       );
       expect(storage.deleteObject).toHaveBeenCalledWith('maintenance-request-photos/a.jpg');
@@ -143,11 +143,11 @@ describe('MaintenanceRequestsService', () => {
     it('returns the original request for a repeated idempotency key without uploading again', async () => {
       client.maintenanceRequest.findFirst.mockResolvedValue(row);
 
-      const result = await service.createTenantMaintenanceRequest('tenant-1', body, [photo], 'retry-1');
+      const result = await service.createResidentMaintenanceRequest('resident-1', body, [photo], 'retry-1');
 
       expect(result.id).toBe('req-1');
       expect(client.maintenanceRequest.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { tenantId: 'tenant-1', idempotencyKey: 'retry-1' } }),
+        expect.objectContaining({ where: { residentId: 'resident-1', idempotencyKey: 'retry-1' } }),
       );
       expect(storage.uploadObject).not.toHaveBeenCalled();
       expect(client.maintenanceRequest.create).not.toHaveBeenCalled();
@@ -159,7 +159,7 @@ describe('MaintenanceRequestsService', () => {
       storage.uploadObject.mockResolvedValue('maintenance-request-photos/c.jpg');
       client.maintenanceRequest.create.mockRejectedValue(uniqueViolation());
 
-      const result = await service.createTenantMaintenanceRequest('tenant-1', body, [photo], 'retry-1');
+      const result = await service.createResidentMaintenanceRequest('resident-1', body, [photo], 'retry-1');
 
       expect(result.id).toBe('req-1');
       expect(storage.deleteObject).toHaveBeenCalledWith('maintenance-request-photos/c.jpg');
@@ -171,14 +171,14 @@ describe('MaintenanceRequestsService', () => {
       client.maintenanceRequest.findMany.mockResolvedValue([row]);
       client.maintenanceRequest.count.mockResolvedValue(1);
 
-      const result = await service.getTenantMaintenanceRequests('tenant-1', {
+      const result = await service.getResidentMaintenanceRequests('resident-1', {
         page: 1,
         limit: 10,
         status: MaintenanceRequestStatus.OPEN,
       });
 
       expect(client.maintenanceRequest.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { tenantId: 'tenant-1', status: MaintenanceRequestStatus.OPEN } }),
+        expect.objectContaining({ where: { residentId: 'resident-1', status: MaintenanceRequestStatus.OPEN } }),
       );
       expect(result.meta).toEqual({ total: 1, page: 1, limit: 10, lastPage: 1 });
     });
@@ -186,18 +186,18 @@ describe('MaintenanceRequestsService', () => {
     it("reads another tenant's request as not found", async () => {
       client.maintenanceRequest.findFirst.mockResolvedValue(null);
 
-      await expect(service.getTenantMaintenanceRequest('tenant-2', 'req-1')).rejects.toBeInstanceOf(
+      await expect(service.getResidentMaintenanceRequest('resident-2', 'req-1')).rejects.toBeInstanceOf(
         NotFoundException,
       );
       expect(client.maintenanceRequest.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { id: 'req-1', tenantId: 'tenant-2' } }),
+        expect.objectContaining({ where: { id: 'req-1', residentId: 'resident-2' } }),
       );
     });
 
     it('reports a photo index past the last photo as not found', async () => {
       client.maintenanceRequest.findFirst.mockResolvedValue({ photoKeys: ['maintenance-request-photos/a.jpg'] });
 
-      await expect(service.getTenantMaintenanceRequestPhotoKey('tenant-1', 'req-1', 1)).rejects.toBeInstanceOf(
+      await expect(service.getResidentMaintenanceRequestPhotoKey('resident-1', 'req-1', 1)).rejects.toBeInstanceOf(
         NotFoundException,
       );
     });

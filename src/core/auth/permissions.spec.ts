@@ -19,7 +19,7 @@ import {
  * list, so the two cross-check.
  */
 const OWNER_AND_ADMIN_ONLY: Permission[] = [
-  'tenants:manage_access',
+  'residents:manage_access',
   'payments:record',
   'payments:void',
   'payment_submissions:review',
@@ -98,7 +98,7 @@ describe('system roles', () => {
   });
 
   it('gives the dedicated app roles nothing in the organization', () => {
-    for (const role of ['tenant', 'parking_attendant'] as const) {
+    for (const role of ['resident', 'parking_attendant'] as const) {
       expect(permissionsOf(role)).toEqual([]);
       expect(Object.values(ORGANIZATION_ROLES[role].statements).flat()).toEqual([]);
     }
@@ -142,7 +142,7 @@ describe('permissionsOf', () => {
 
   describe('with custom roles', () => {
     const CUSTOM_ROLE_ID = '6f1c2a9e-4b7d-4c1e-9a3f-2d8b5e7c1a40';
-    const leasing: Permission[] = ['tenants:view', 'leases:view', 'leases:manage'];
+    const leasing: Permission[] = ['residents:view', 'leases:view', 'leases:manage'];
     const customRoles = new Map([[CUSTOM_ROLE_ID, customRoleOf(JSON.stringify(toStatement(leasing)))]]);
 
     it('grants exactly the codes the stored statement lists, in catalog order', () => {

@@ -51,7 +51,7 @@ const SERVICE_ONLY_ORGANIZATION_PATHS = [
   '/organization/get-role',
 ];
 
-// Tenants and parking attendants are members too, so Better Auth's default
+// Residents and parking attendants are members too, so Better Auth's default
 // cap of 100 members would block staff invites in an ordinary portfolio.
 const MEMBERSHIP_LIMIT = Number.MAX_SAFE_INTEGER;
 

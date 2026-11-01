@@ -62,7 +62,7 @@ describe('UnitsService', () => {
             endDate: new Date(),
             monthlyRent: 3900,
             dueDay: 5,
-            tenant: { id: 't1', firstName: 'Mark', lastName: 'Bello', email: null, contactNo: '0994' },
+            resident: { id: 't1', firstName: 'Mark', lastName: 'Bello', email: null, contactNo: '0994' },
             bills: [{ id: 'b1', type: 'RENT', amount: 3900, dueDate: new Date('2000-01-01') }],
           },
         ],

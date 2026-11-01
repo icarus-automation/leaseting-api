@@ -11,7 +11,7 @@ const params = z.object({
   from: dateSchema,
   to: dateSchema,
   propertyId: idSchema,
-  tenantId: idSchema,
+  residentId: idSchema,
   method: z.enum(PaymentMethod).optional().catch(undefined),
 });
 
@@ -23,12 +23,12 @@ export const paymentsDataset = defineDataset({
     'and reference number. Use for collection summaries, receipt logs, remittance reports, ' +
     '"what did we collect", "who paid".',
   paramsDoc:
-    'from and to (yyyy-mm-dd, defaults to the last 90 days), propertyId, tenantId, ' +
+    'from and to (yyyy-mm-dd, defaults to the last 90 days), propertyId, residentId, ' +
     `method (${Object.values(PaymentMethod).join(' | ')})`,
   params,
   columns: [
     { id: 'paidOn', header: 'Paid On', kind: 'date' },
-    { id: 'tenantName', header: 'Tenant', kind: 'text' },
+    { id: 'residentName', header: 'Tenant', kind: 'text' },
     { id: 'propertyName', header: 'Property', kind: 'text' },
     { id: 'unitNo', header: 'Unit', kind: 'text' },
     { id: 'billType', header: 'For', kind: 'text' },
@@ -37,7 +37,7 @@ export const paymentsDataset = defineDataset({
     { id: 'referenceNo', header: 'Reference', kind: 'text' },
     { id: 'notes', header: 'Notes', kind: 'text' },
   ],
-  defaultColumns: ['paidOn', 'tenantName', 'unitNo', 'billType', 'amount', 'method'],
+  defaultColumns: ['paidOn', 'residentName', 'unitNo', 'billType', 'amount', 'method'],
 
   describe: (filters) => {
     const to = resolveAsOf(filters.to);
@@ -47,7 +47,7 @@ export const paymentsDataset = defineDataset({
       `${formatValue(from, 'date')} to ${formatValue(to, 'date')}`,
       filters.method ? `${paymentMethodLabel(filters.method)} only` : null,
       filters.propertyId ? 'one property' : null,
-      filters.tenantId ? 'one tenant' : null,
+      filters.residentId ? 'one tenant' : null,
     ].filter((phrase) => phrase !== null);
   },
 
@@ -62,7 +62,7 @@ export const paymentsDataset = defineDataset({
         voidedAt: null,
         ...(filters.method ? { method: filters.method } : {}),
         ...(filters.propertyId ? { bill: { lease: { unit: { propertyId: filters.propertyId } } } } : {}),
-        ...(filters.tenantId ? { bill: { lease: { tenantId: filters.tenantId } } } : {}),
+        ...(filters.residentId ? { bill: { lease: { residentId: filters.residentId } } } : {}),
       }),
       orderBy: { paidOn: 'desc' },
       take: limit,
@@ -77,7 +77,7 @@ export const paymentsDataset = defineDataset({
             type: true,
             lease: {
               select: {
-                tenant: { select: { firstName: true, lastName: true } },
+                resident: { select: { firstName: true, lastName: true } },
                 unit: { select: { unitNo: true, property: { select: { name: true } } } },
               },
             },
@@ -88,7 +88,7 @@ export const paymentsDataset = defineDataset({
 
     return payments.map((payment) => ({
       paidOn: payment.paidOn,
-      tenantName: fullName(payment.bill.lease.tenant),
+      residentName: fullName(payment.bill.lease.resident),
       propertyName: payment.bill.lease.unit.property.name,
       unitNo: payment.bill.lease.unit.unitNo,
       billType: billTypeLabel(payment.bill.type),

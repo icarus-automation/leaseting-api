@@ -164,7 +164,7 @@ describe('MediaDeliveryService', () => {
   });
 
   it('streams the original when v is omitted', async () => {
-    const key = 'tenants/portrait.png';
+    const key = 'residents/portrait.png';
     const original = await png(32, 32);
     storage.put(key, original, 'image/png');
 

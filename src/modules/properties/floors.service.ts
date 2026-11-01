@@ -33,7 +33,7 @@ export interface FloorUnitItem {
   notes: string | null;
   status: UnitOccupancyStatus;
   hasOverdueBills: boolean;
-  activeLease: { id: string; tenantName: string } | null;
+  activeLease: { id: string; residentName: string } | null;
   pricingBasis: PricingBasis;
   floorAreaSqm: number | null;
   ratePerSqmOverride: number | null;
@@ -102,7 +102,7 @@ export class FloorsService {
               take: 1,
               select: {
                 id: true,
-                tenant: { select: { firstName: true, lastName: true } },
+                resident: { select: { firstName: true, lastName: true } },
                 bills: { where: overdueBillFilter(today), take: 1, select: { id: true } },
               },
             },
@@ -131,7 +131,7 @@ export class FloorsService {
         }),
         ...state,
         activeLease: activeLease
-          ? { id: activeLease.id, tenantName: `${activeLease.tenant.firstName} ${activeLease.tenant.lastName}` }
+          ? { id: activeLease.id, residentName: `${activeLease.resident.firstName} ${activeLease.resident.lastName}` }
           : null,
       };
     });

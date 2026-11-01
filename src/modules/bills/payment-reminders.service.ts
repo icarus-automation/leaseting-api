@@ -52,7 +52,7 @@ export type ReminderBill = Prisma.BillGetPayload<{
     payments: typeof CONFIRMED_PAYMENT_AMOUNT_SELECT;
     lease: {
       select: {
-        tenant: { select: { firstName: true; contactNo: true } };
+        resident: { select: { firstName: true; contactNo: true } };
         unit: { select: { unitNo: true } };
       };
     };
@@ -119,7 +119,7 @@ export class PaymentRemindersService {
         payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
         lease: {
           select: {
-            tenant: { select: { firstName: true, contactNo: true } },
+            resident: { select: { firstName: true, contactNo: true } },
             unit: { select: { unitNo: true } },
           },
         },
@@ -134,9 +134,9 @@ export class PaymentRemindersService {
     if (bill.amount.minus(paid).lessThanOrEqualTo(0)) {
       throw new BadRequestException('This bill is already settled, so there is nothing to chase.');
     }
-    if (!normalizePhMobile(bill.lease.tenant.contactNo)) {
+    if (!normalizePhMobile(bill.lease.resident.contactNo)) {
       throw new BadRequestException(
-        `${bill.lease.tenant.contactNo} is not a mobile number an SMS can reach`,
+        `${bill.lease.resident.contactNo} is not a mobile number an SMS can reach`,
       );
     }
 
@@ -148,8 +148,8 @@ export class PaymentRemindersService {
     });
 
     const body = buildReminderBody(bill, organization.name, today);
-    const result = await this.sms.sendSms(bill.lease.tenant.contactNo, body);
-    const recipient = result.recipient ?? bill.lease.tenant.contactNo;
+    const result = await this.sms.sendSms(bill.lease.resident.contactNo, body);
+    const recipient = result.recipient ?? bill.lease.resident.contactNo;
 
     await db.smsLog.create({
       data: {
@@ -187,7 +187,7 @@ export class PaymentRemindersService {
         payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
         lease: {
           select: {
-            tenant: { select: { firstName: true, contactNo: true } },
+            resident: { select: { firstName: true, contactNo: true } },
             unit: { select: { unitNo: true } },
           },
         },
@@ -209,10 +209,10 @@ export class PaymentRemindersService {
     for (const bill of bills) {
       const stage = reminderStage(bill.dueDate, today);
       if (!stage || alreadySent.has(`${bill.id}:${stage}`)) continue;
-      if (!normalizePhMobile(bill.lease.tenant.contactNo)) continue;
+      if (!normalizePhMobile(bill.lease.resident.contactNo)) continue;
 
       const body = buildReminderBody(bill, organizationName, today);
-      const result = await this.sms.sendSms(bill.lease.tenant.contactNo, body);
+      const result = await this.sms.sendSms(bill.lease.resident.contactNo, body);
       if (result.ok) sent += 1;
 
       await db.smsLog.create({
@@ -220,7 +220,7 @@ export class PaymentRemindersService {
           organizationId,
           billId: bill.id,
           reminderStage: stage,
-          recipient: result.recipient ?? bill.lease.tenant.contactNo,
+          recipient: result.recipient ?? bill.lease.resident.contactNo,
           body,
           status: result.ok ? SmsLogStatus.SENT : SmsLogStatus.FAILED,
           providerMessageId: result.providerMessageId,
@@ -239,7 +239,7 @@ export function buildReminderBody(bill: ReminderBill, organizationName: string, 
   const amount = formatMoney(outstanding.lessThan(0) ? new Prisma.Decimal(0) : outstanding);
   const label = billLabel(bill);
   const unit = bill.lease.unit.unitNo;
-  const name = bill.lease.tenant.firstName;
+  const name = bill.lease.resident.firstName;
   const due = formatShortDate(bill.dueDate);
   const daysOverdue = diffDaysUtc(bill.dueDate, today);
 

@@ -4,12 +4,12 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { TenantAccountStatus } from '@prisma/client';
+import { ResidentAccountStatus } from '@prisma/client';
 import { hashPassword } from 'better-auth/crypto';
 
 import { normalizeEmail } from '../../common/utils/email.util';
 import { generateTemporaryPassword } from '../../common/utils/temporary-password.util';
-import { TENANT_ROLE } from '../../core/auth/organization-roles';
+import { RESIDENT_ROLE } from '../../core/auth/organization-roles';
 import { createCredentialUser } from '../../core/auth/provisioning';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
@@ -19,7 +19,7 @@ import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 export type PortalAccessState = 'INACTIVE' | 'ACTIVE' | 'DISABLED' | 'MUST_CHANGE_PASSWORD';
 
 export interface PortalAccessResponse {
-  tenantId: string;
+  residentId: string;
   status: PortalAccessState;
   email: string | null;
   mustChangePassword: boolean;
@@ -27,26 +27,26 @@ export interface PortalAccessResponse {
 }
 
 @Injectable()
-export class TenantAccountsService {
+export class ResidentAccountsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly tenantPrisma: TenantPrismaService,
     private readonly propertyScope: PropertyScopeService,
   ) {}
 
-  async getPortalAccess(tenantId: string): Promise<PortalAccessResponse> {
-    const tenant = await this.requireTenant(tenantId);
-    const account = await this.tenantPrisma.client.tenantAccount.findUnique({ where: { tenantId } });
-    return this.toResponse(tenant.id, tenant.email, account);
+  async getPortalAccess(residentId: string): Promise<PortalAccessResponse> {
+    const resident = await this.requireResident(residentId);
+    const account = await this.tenantPrisma.client.residentAccount.findUnique({ where: { residentId } });
+    return this.toResponse(resident.id, resident.email, account);
   }
 
-  async activateAccess(tenantId: string, email: string): Promise<PortalAccessResponse> {
-    const tenant = await this.requireTenant(tenantId);
-    if (tenant.isArchived) {
+  async activateAccess(residentId: string, email: string): Promise<PortalAccessResponse> {
+    const resident = await this.requireResident(residentId);
+    if (resident.isArchived) {
       throw new UnprocessableEntityException('Cannot activate Residence Care for an archived tenant');
     }
 
-    const existing = await this.tenantPrisma.client.tenantAccount.findUnique({ where: { tenantId } });
+    const existing = await this.tenantPrisma.client.residentAccount.findUnique({ where: { residentId } });
     if (existing) {
       throw new ConflictException('Residence Care access is already provisioned for this tenant');
     }
@@ -56,7 +56,7 @@ export class TenantAccountsService {
 
     await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
       const user = await createCredentialUser(tx, {
-        name: `${tenant.firstName} ${tenant.lastName}`.trim(),
+        name: `${resident.firstName} ${resident.lastName}`.trim(),
         email: normalized,
         password: temporaryPassword,
       });
@@ -65,28 +65,28 @@ export class TenantAccountsService {
         data: {
           userId: user.id,
           organizationId: this.tenantPrisma.organizationId,
-          role: TENANT_ROLE,
+          role: RESIDENT_ROLE,
         },
       });
 
-      await tx.tenantAccount.create({
+      await tx.residentAccount.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
-          tenantId,
+          residentId,
           userId: user.id,
-          status: TenantAccountStatus.ACTIVE,
+          status: ResidentAccountStatus.ACTIVE,
           mustChangePassword: true,
         },
       });
 
-      await tx.tenant.update({
-        where: { id: tenantId },
+      await tx.resident.update({
+        where: { id: residentId },
         data: { email: normalized },
       });
     });
 
     return {
-      tenantId,
+      residentId,
       status: 'MUST_CHANGE_PASSWORD',
       email: normalized,
       mustChangePassword: true,
@@ -94,9 +94,9 @@ export class TenantAccountsService {
     };
   }
 
-  async resetAccess(tenantId: string): Promise<PortalAccessResponse> {
-    const tenant = await this.requireTenant(tenantId);
-    const account = await this.tenantPrisma.client.tenantAccount.findUnique({ where: { tenantId } });
+  async resetAccess(residentId: string): Promise<PortalAccessResponse> {
+    const resident = await this.requireResident(residentId);
+    const account = await this.tenantPrisma.client.residentAccount.findUnique({ where: { residentId } });
     if (!account) throw new NotFoundException('Residence Care access has not been activated');
 
     const temporaryPassword = generateTemporaryPassword();
@@ -107,79 +107,79 @@ export class TenantAccountsService {
         where: { userId: account.userId, providerId: 'credential' },
         data: { password: hashed },
       });
-      await tx.tenantAccount.update({
-        where: { tenantId },
-        data: { mustChangePassword: true, status: TenantAccountStatus.ACTIVE, disabledAt: null },
+      await tx.residentAccount.update({
+        where: { residentId },
+        data: { mustChangePassword: true, status: ResidentAccountStatus.ACTIVE, disabledAt: null },
       });
       await tx.session.deleteMany({ where: { userId: account.userId } });
     });
 
     return {
-      tenantId,
+      residentId,
       status: 'MUST_CHANGE_PASSWORD',
-      email: tenant.email,
+      email: resident.email,
       mustChangePassword: true,
       temporaryPassword,
     };
   }
 
-  async disableAccess(tenantId: string): Promise<PortalAccessResponse> {
-    const tenant = await this.requireTenant(tenantId);
-    const account = await this.tenantPrisma.client.tenantAccount.findUnique({ where: { tenantId } });
+  async disableAccess(residentId: string): Promise<PortalAccessResponse> {
+    const resident = await this.requireResident(residentId);
+    const account = await this.tenantPrisma.client.residentAccount.findUnique({ where: { residentId } });
     if (!account) throw new NotFoundException('Residence Care access has not been activated');
 
     await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
-      await tx.tenantAccount.update({
-        where: { tenantId },
-        data: { status: TenantAccountStatus.DISABLED, disabledAt: new Date() },
+      await tx.residentAccount.update({
+        where: { residentId },
+        data: { status: ResidentAccountStatus.DISABLED, disabledAt: new Date() },
       });
       await tx.session.deleteMany({ where: { userId: account.userId } });
     });
 
     return {
-      tenantId,
+      residentId,
       status: 'DISABLED',
-      email: tenant.email,
+      email: resident.email,
       mustChangePassword: account.mustChangePassword,
     };
   }
 
-  async reactivateAccess(tenantId: string): Promise<PortalAccessResponse> {
-    const tenant = await this.requireTenant(tenantId);
-    const account = await this.tenantPrisma.client.tenantAccount.findUnique({ where: { tenantId } });
+  async reactivateAccess(residentId: string): Promise<PortalAccessResponse> {
+    const resident = await this.requireResident(residentId);
+    const account = await this.tenantPrisma.client.residentAccount.findUnique({ where: { residentId } });
     if (!account) throw new NotFoundException('Residence Care access has not been activated');
-    if (account.status !== TenantAccountStatus.DISABLED) {
+    if (account.status !== ResidentAccountStatus.DISABLED) {
       throw new ConflictException('Residence Care access is not disabled');
     }
 
-    const updated = await this.tenantPrisma.client.tenantAccount.update({
-      where: { tenantId },
-      data: { status: TenantAccountStatus.ACTIVE, disabledAt: null },
+    const updated = await this.tenantPrisma.client.residentAccount.update({
+      where: { residentId },
+      data: { status: ResidentAccountStatus.ACTIVE, disabledAt: null },
     });
 
-    return this.toResponse(tenant.id, tenant.email, updated);
+    return this.toResponse(resident.id, resident.email, updated);
   }
 
-  private async requireTenant(tenantId: string) {
-    const tenant = await this.tenantPrisma.client.tenant.findFirst({ where: { id: tenantId } });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    await this.propertyScope.assertTenant(tenantId);
-    return tenant;
+  private async requireResident(residentId: string) {
+    const resident = await this.tenantPrisma.client.resident.findFirst({ where: { id: residentId } });
+    if (!resident) throw new NotFoundException('Tenant not found');
+    await this.propertyScope.assertResident(residentId);
+    return resident;
   }
 
   private toResponse(
-    tenantId: string,
+    residentId: string,
     email: string | null,
-    account: { status: TenantAccountStatus; mustChangePassword: boolean } | null,
+    account: { status: ResidentAccountStatus; mustChangePassword: boolean } | null,
   ): PortalAccessResponse {
     if (!account) {
-      return { tenantId, status: 'INACTIVE', email, mustChangePassword: false };
+      return { residentId, status: 'INACTIVE', email, mustChangePassword: false };
     }
-    if (account.status === TenantAccountStatus.DISABLED) {
-      return { tenantId, status: 'DISABLED', email, mustChangePassword: account.mustChangePassword };
+    if (account.status === ResidentAccountStatus.DISABLED) {
+      return { residentId, status: 'DISABLED', email, mustChangePassword: account.mustChangePassword };
     }
     return {
-      tenantId,
+      residentId,
       status: account.mustChangePassword ? 'MUST_CHANGE_PASSWORD' : 'ACTIVE',
       email,
       mustChangePassword: account.mustChangePassword,

@@ -11,7 +11,7 @@ const references: GridReferences = {
 };
 
 describe('tenants grammar', () => {
-  const grammar = gridGrammar('tenants');
+  const grammar = gridGrammar('residents');
 
   it('resolves a partial property name to a real id', () => {
     const result = grammar.translate({ property: 'mabini' }, references);

@@ -1,10 +1,14 @@
-import { DEMO_RENT_PATTERNS } from '../../../../prisma/seeds/support';
+import { DEMO_RENT_DUE_OFFSET_DAYS, DEMO_RENT_PATTERNS } from '../../../../prisma/seeds/support';
 import { readConsumptionSignals, readPaymentSignals } from './payment-behaviour.util';
 import { bandPayment } from './risk-band.util';
 
 const today = new Date('2026-08-24T00:00:00.000Z');
 
-const RENT = { juan: 4800, maria: 4500, mark: 4200 };
+const RENT = { ace: 4500, maria: 4500, mark: 4200 };
+const OPEN_RENT_DAYS_OVERDUE = {
+  maria: -DEMO_RENT_DUE_OFFSET_DAYS.mariaOverdue,
+  mark: -DEMO_RENT_DUE_OFFSET_DAYS.markPartPaid,
+} as const;
 
 function rents(lateBy: readonly number[], dueDay: number, unpaidMonths = 0) {
   const total = lateBy.length + unpaidMonths;
@@ -45,15 +49,27 @@ function bandOf(
   );
 }
 
-const juan = () => bandOf(rents(DEMO_RENT_PATTERNS.stable, 5), RENT.juan, 0, 0);
+const ace = () => bandOf(rents([0, 0, 0], 24, 1), RENT.ace, 6_500, 0);
 
-const mark = () => bandOf(rents(DEMO_RENT_PATTERNS.drift, 5, 1), RENT.mark, 2_200, 19);
+const mark = () =>
+  bandOf(
+    rents(DEMO_RENT_PATTERNS.drift, 10, 1),
+    RENT.mark,
+    2_200,
+    OPEN_RENT_DAYS_OVERDUE.mark,
+  );
 
-const maria = () => bandOf(rents(DEMO_RENT_PATTERNS.highRisk, 5, 2), RENT.maria, 10_247, 50);
+const maria = () =>
+  bandOf(
+    rents(DEMO_RENT_PATTERNS.late, 16, 1),
+    RENT.maria,
+    4_500,
+    OPEN_RENT_DAYS_OVERDUE.maria,
+  );
 
 describe('seeded delinquency demo', () => {
-  it('reads 101 Juan as stable', () => {
-    const result = juan();
+  it('reads 106 Ace as stable', () => {
+    const result = ace();
     expect(result.band).toBe('STABLE');
     expect(result.reason).toBe('Pays on or before the due date.');
   });
@@ -64,11 +80,11 @@ describe('seeded delinquency demo', () => {
     expect(result.reason).toContain('later each month');
   });
 
-  it('reads 102 Maria as high default risk', () => {
-    expect(maria().band).toBe('HIGH_DEFAULT_RISK');
+  it('keeps Maria out of a month-plus default-risk state', () => {
+    expect(maria().band).toBe('STABLE');
   });
 
-  it('gives the three tenants three different badges', () => {
-    expect(new Set([juan().band, mark().band, maria().band]).size).toBe(3);
+  it('keeps every open-rent example within two weeks of its due date', () => {
+    expect(Math.max(...Object.values(OPEN_RENT_DAYS_OVERDUE))).toBeLessThanOrEqual(14);
   });
 });

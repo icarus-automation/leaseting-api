@@ -92,7 +92,7 @@ function createFakeDatabase() {
     organizationId: ORG_A,
     description: null,
     isActive: true,
-    permission: JSON.stringify({ tenants: ['view'], leases: ['view', 'manage'] }),
+    permission: JSON.stringify({ residents: ['view'], leases: ['view', 'manage'] }),
     createdAt: new Date(0),
     updatedAt: new Date(0),
     ...fields,
@@ -104,7 +104,7 @@ function createFakeDatabase() {
 
   const withUser = (member: FakeMember) => ({
     ...member,
-    user: { ...Object.values(people).find((person) => person.id === member.userId)!, image: null, banned: false, tenantAccount: null },
+    user: { ...Object.values(people).find((person) => person.id === member.userId)!, image: null, banned: false, residentAccount: null },
   });
   const matches = (member: FakeMember, where: Record<string, unknown>) =>
     Object.entries(where).every(([field, value]) => member[field as keyof FakeMember] === value);

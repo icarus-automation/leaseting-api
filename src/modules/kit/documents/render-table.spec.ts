@@ -48,12 +48,12 @@ describe('parseNumericCell', () => {
 
 describe('fromDataset', () => {
   it('renders the columns the model asked for, in that order', () => {
-    const table = fromDataset(fixtureResult([fixtureRow()]), ['balance', 'tenantName']);
+    const table = fromDataset(fixtureResult([fixtureRow()]), ['balance', 'residentName']);
     expect(table.columns).toEqual(['Balance', 'Tenant']);
   });
 
   it('drops a column id the model invented rather than printing a blank one', () => {
-    const table = fromDataset(fixtureResult([fixtureRow()]), ['tenantName', 'nonsense']);
+    const table = fromDataset(fixtureResult([fixtureRow()]), ['residentName', 'nonsense']);
     expect(table.columns).toEqual(['Tenant']);
   });
 
@@ -76,7 +76,7 @@ describe('fromDataset', () => {
   it('totals the money columns itself and marks the row', () => {
     const table = fromDataset(
       fixtureResult([fixtureRow(), fixtureRow({ balance: 7500 })]),
-      ['tenantName', 'balance'],
+      ['residentName', 'balance'],
     );
     expect(table.emphasizeLastRow).toBe(true);
     expect(table.rows).toHaveLength(3);
@@ -85,7 +85,7 @@ describe('fromDataset', () => {
   });
 
   it('tops a spreadsheet up with every column the dataset has', () => {
-    const table = fromDataset(fixtureResult([fixtureRow()]), ['balance', 'tenantName'], {
+    const table = fromDataset(fixtureResult([fixtureRow()]), ['balance', 'residentName'], {
       allColumns: true,
     });
     expect(table.columns).toEqual([
@@ -105,7 +105,7 @@ describe('fromDataset', () => {
   });
 
   it('never repeats a column that was already chosen', () => {
-    const table = fromDataset(fixtureResult([fixtureRow()]), ['tenantName', 'balance'], {
+    const table = fromDataset(fixtureResult([fixtureRow()]), ['residentName', 'balance'], {
       allColumns: true,
     });
     expect(new Set(table.columns).size).toBe(table.columns.length);
@@ -118,12 +118,12 @@ describe('fromDataset', () => {
   });
 
   it('leaves a page tight, which is the whole reason the flag exists', () => {
-    const table = fromDataset(fixtureResult([fixtureRow()]), ['balance', 'tenantName']);
+    const table = fromDataset(fixtureResult([fixtureRow()]), ['balance', 'residentName']);
     expect(table.columns).toEqual(['Balance', 'Tenant']);
   });
 
   it('leaves a lone row alone — a total under one figure is noise', () => {
-    const table = fromDataset(fixtureResult([fixtureRow()]), ['tenantName', 'balance']);
+    const table = fromDataset(fixtureResult([fixtureRow()]), ['residentName', 'balance']);
     expect(table.emphasizeLastRow).toBe(false);
     expect(table.rows).toHaveLength(1);
   });
@@ -131,7 +131,7 @@ describe('fromDataset', () => {
   it('adds no total when nothing on the row is money', () => {
     const table = fromDataset(
       fixtureResult([fixtureRow(), fixtureRow()]),
-      ['tenantName', 'dueDate'],
+      ['residentName', 'dueDate'],
     );
     expect(table.emphasizeLastRow).toBe(false);
     expect(table.rows).toHaveLength(2);

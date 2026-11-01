@@ -33,7 +33,7 @@ model User {
   invitations        Invitation[]
   dismissedKitEvents KitEvent[]
   kitConversations   KitConversation[]
-  tenantAccount      TenantAccount?
+  residentAccount      ResidentAccount?
   recordedPayments    Payment[]            @relation("PaymentRecordedBy")
   voidedPayments      Payment[]            @relation("PaymentVoidedBy")
   reviewedSubmissions PaymentSubmission[]  @relation("SubmissionReviewedBy")
@@ -131,21 +131,21 @@ model Organization {
   properties       Property[]
   floors           Floor[]
   units            Unit[]
-  tenants          Tenant[]
-  tenantDocuments  TenantDocument[]
+  residents          Resident[]
+  residentDocuments  ResidentDocument[]
   leases           Lease[]
   bills            Bill[]
   lateFeeRule      LateFeeRule?
   payments         Payment[]
   soaStatements    SoaStatement[]
   smsLogs          SmsLog[]
-  onboardings      TenantOnboarding[]
+  onboardings      ResidentOnboarding[]
   kitEvents        KitEvent[]
   kitConversations KitConversation[]
   kitMessages      KitMessage[]
   kitDocuments         KitDocument[]
   kitAiCalls           KitAiCall[]
-  tenantAccounts       TenantAccount[]
+  residentAccounts       ResidentAccount[]
   paymentDestinations  PaymentDestination[]
   paymentSubmissions   PaymentSubmission[]
   maintenanceRequests  MaintenanceRequest[]
@@ -344,7 +344,7 @@ enum ParkingSessionStatus {
   VOID
 }
 
-enum TenantAccountStatus {
+enum ResidentAccountStatus {
   ACTIVE
   DISABLED
 }
@@ -806,7 +806,7 @@ model Unit {
   floor          Floor        @relation(fields: [floorId], references: [id], onDelete: Cascade)
 
   leases      Lease[]
-  onboardings TenantOnboarding[]
+  onboardings ResidentOnboarding[]
   maintenanceRequests MaintenanceRequest[]
 
   @@unique([propertyId, unitNo])
@@ -815,7 +815,7 @@ model Unit {
   @@map("units")
 }
 
-model Tenant {
+model Resident {
   id         String  @id @default(uuid())
   firstName  String  @map("first_name")
   lastName   String  @map("last_name")
@@ -832,17 +832,17 @@ model Tenant {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   leases      Lease[]
-  documents   TenantDocument[]
-  onboardings TenantOnboarding[]
-  account     TenantAccount?
+  documents   ResidentDocument[]
+  onboardings ResidentOnboarding[]
+  account     ResidentAccount?
   submissions PaymentSubmission[]
   maintenanceRequests MaintenanceRequest[]
 
   @@index([organizationId])
-  @@map("tenants")
+  @@map("residents")
 }
 
-model TenantDocument {
+model ResidentDocument {
   id        String  @id @default(uuid())
   fileKey   String  @map("file_key")
   fileName  String  @map("file_name")
@@ -854,12 +854,12 @@ model TenantDocument {
 
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  tenantId       String       @map("tenant_id")
-  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  residentId       String       @map("resident_id")
+  resident         Resident       @relation(fields: [residentId], references: [id], onDelete: Cascade)
 
   @@index([organizationId])
-  @@index([tenantId])
-  @@map("tenant_documents")
+  @@index([residentId])
+  @@map("resident_documents")
 }
 
 model Lease {
@@ -882,18 +882,18 @@ model Lease {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   unitId         String       @map("unit_id")
   unit           Unit         @relation(fields: [unitId], references: [id], onDelete: Restrict)
-  tenantId       String       @map("tenant_id")
-  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  residentId       String       @map("resident_id")
+  resident         Resident       @relation(fields: [residentId], references: [id], onDelete: Restrict)
 
   bills         Bill[]
   soaStatements SoaStatement[]
-  onboardings   TenantOnboarding[]
+  onboardings   ResidentOnboarding[]
   submissions   PaymentSubmission[]
   maintenanceRequests MaintenanceRequest[]
 
   @@index([organizationId])
   @@index([unitId])
-  @@index([tenantId])
+  @@index([residentId])
   @@map("leases")
 }
 
@@ -965,9 +965,9 @@ model Payment {
   @@map("payments")
 }
 
-model TenantAccount {
+model ResidentAccount {
   id                  String              @id @default(uuid())
-  status              TenantAccountStatus @default(ACTIVE)
+  status              ResidentAccountStatus @default(ACTIVE)
   mustChangePassword  Boolean             @default(true) @map("must_change_password")
   activatedAt         DateTime            @default(now()) @map("activated_at")
   disabledAt          DateTime?          @map("disabled_at")
@@ -977,13 +977,13 @@ model TenantAccount {
 
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  tenantId       String       @unique @map("tenant_id")
-  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  residentId       String       @unique @map("resident_id")
+  resident         Resident       @relation(fields: [residentId], references: [id], onDelete: Restrict)
   userId         String       @unique @map("user_id")
   user           User         @relation(fields: [userId], references: [id], onDelete: Restrict)
 
   @@index([organizationId])
-  @@map("tenant_accounts")
+  @@map("resident_accounts")
 }
 
 model PaymentDestination {
@@ -1018,7 +1018,7 @@ model PaymentSubmission {
   amount Decimal                  @db.Decimal(12, 2)
   paidOn DateTime                 @map("paid_on") @db.Date
   referenceNo String?           @map("reference_no")
-  tenantNote  String?           @map("tenant_note")
+  residentNote  String?           @map("resident_note")
   proofKey    String             @map("proof_key")
   proofMime   String             @map("proof_mime")
   proofBytes  Int               @map("proof_bytes")
@@ -1035,8 +1035,8 @@ model PaymentSubmission {
 
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  tenantId       String       @map("tenant_id")
-  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  residentId       String       @map("resident_id")
+  resident         Resident       @relation(fields: [residentId], references: [id], onDelete: Restrict)
   leaseId        String       @map("lease_id")
   lease          Lease        @relation(fields: [leaseId], references: [id], onDelete: Restrict)
   billId         String       @map("bill_id")
@@ -1047,10 +1047,10 @@ model PaymentSubmission {
   reviewedBy     User?       @relation("SubmissionReviewedBy", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
   payment        Payment?
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([residentId, idempotencyKey])
   @@index([organizationId, status])
   @@index([billId, status])
-  @@index([tenantId, createdAt])
+  @@index([residentId, createdAt])
   @@map("payment_submissions")
 }
 
@@ -1071,8 +1071,8 @@ model MaintenanceRequest {
 
   organizationId   String       @map("organization_id")
   organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  tenantId         String       @map("tenant_id")
-  tenant           Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  residentId         String       @map("resident_id")
+  resident           Resident       @relation(fields: [residentId], references: [id], onDelete: Restrict)
   leaseId          String       @map("lease_id")
   lease            Lease        @relation(fields: [leaseId], references: [id], onDelete: Restrict)
   unitId           String       @map("unit_id")
@@ -1082,9 +1082,9 @@ model MaintenanceRequest {
   resolvedByUserId String?      @map("resolved_by_user_id")
   resolvedBy       User?        @relation("MaintenanceRequestResolvedBy", fields: [resolvedByUserId], references: [id], onDelete: SetNull)
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([residentId, idempotencyKey])
   @@index([organizationId, status, createdAt])
-  @@index([tenantId, createdAt])
+  @@index([residentId, createdAt])
   @@index([leaseId])
   @@index([unitId])
   @@index([startedByUserId])
@@ -1125,7 +1125,7 @@ model SoaCounter {
   @@map("soa_counters")
 }
 
-model TenantOnboarding {
+model ResidentOnboarding {
   id             String           @id @default(uuid())
   status         OnboardingStatus @default(IN_PROGRESS)
   currentStepKey String           @default("overview") @map("current_step_key")
@@ -1136,15 +1136,15 @@ model TenantOnboarding {
 
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  tenantId       String?      @map("tenant_id")
-  tenant         Tenant?      @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+  residentId       String?      @map("resident_id")
+  resident         Resident?      @relation(fields: [residentId], references: [id], onDelete: SetNull)
   unitId         String?      @map("unit_id")
   unit           Unit?        @relation(fields: [unitId], references: [id], onDelete: SetNull)
   leaseId        String?      @map("lease_id")
   lease          Lease?       @relation(fields: [leaseId], references: [id], onDelete: SetNull)
 
   @@index([organizationId, status])
-  @@map("tenant_onboardings")
+  @@map("resident_onboardings")
 }
 
 model SmsLog {

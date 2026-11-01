@@ -32,14 +32,14 @@ const secondOwner = member('owner');
 const admin = member('admin');
 const otherAdmin = member('admin');
 const staff = member('member');
-const tenant = member('tenant');
+const resident = member('resident');
 const attendant = member('parking_attendant');
 
 const LEASING_AGENT_ID = '6f1c2a9e-4b7d-4c1e-9a3f-2d8b5e7c1a40';
 const leasingAgent: RoleGrant = {
   id: LEASING_AGENT_ID,
   isActive: true,
-  permissions: ['tenants:view', 'leases:view', 'leases:manage'],
+  permissions: ['residents:view', 'leases:view', 'leases:manage'],
 };
 const agent = member(LEASING_AGENT_ID);
 
@@ -125,7 +125,7 @@ describe('member policy', () => {
       );
     });
 
-    it.each([tenant, attendant])('leaves $role accounts to their own pages', (target) => {
+    it.each([resident, attendant])('leaves $role accounts to their own pages', (target) => {
       expect(() => changeRole(owner, target, 'member', 1)).toThrow(
         new BadRequestException(MEMBER_POLICY_MESSAGES.dedicatedAppTarget),
       );
@@ -201,7 +201,7 @@ describe('member policy', () => {
       );
     });
 
-    it.each([tenant, attendant])('leaves $role accounts to their own pages', (target) => {
+    it.each([resident, attendant])('leaves $role accounts to their own pages', (target) => {
       expect(() => assertCanDeactivate(owner, target, 1)).toThrow(BadRequestException);
     });
   });
@@ -243,7 +243,7 @@ describe('member policy', () => {
     });
 
     it('refuses a custom role with a permission you lack', () => {
-      expect(() => assertCanInviteWithRole(staff, leasingAgent, ['tenants:view'])).toThrow(
+      expect(() => assertCanInviteWithRole(staff, leasingAgent, ['residents:view'])).toThrow(
         new ForbiddenException(MEMBER_POLICY_MESSAGES.roleAboveYourOwn),
       );
     });
@@ -288,7 +288,7 @@ describe('member policy', () => {
     });
 
     it('sends tenants and parking attendants to their own pages', () => {
-      expect(() => assertCanChangeMemberPropertyAccess(owner, PropertyScope.ALL, target('tenant'), [A])).toThrow(
+      expect(() => assertCanChangeMemberPropertyAccess(owner, PropertyScope.ALL, target('resident'), [A])).toThrow(
         new BadRequestException(MEMBER_POLICY_MESSAGES.dedicatedAppTarget),
       );
     });
@@ -343,7 +343,7 @@ describe('member policy', () => {
       expect(() => assertCanTransferOwnership(owner, member('admin', MemberStatus.DEACTIVATED))).toThrow(
         new ConflictException(MEMBER_POLICY_MESSAGES.transferToDeactivated),
       );
-      expect(() => assertCanTransferOwnership(owner, tenant)).toThrow(BadRequestException);
+      expect(() => assertCanTransferOwnership(owner, resident)).toThrow(BadRequestException);
     });
   });
 });

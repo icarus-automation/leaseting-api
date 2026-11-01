@@ -10,27 +10,27 @@ describe('CalendarService', () => {
   const client = {
     lease: { findMany: jest.fn() },
     bill: { findMany: jest.fn() },
-    tenantOnboarding: { findMany: jest.fn() },
+    residentOnboarding: { findMany: jest.fn() },
     property: { findMany: jest.fn() },
   };
   const service = new CalendarService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     propertyScopeServiceFor(),
   );
-  const tenant = { id: 'tenant-1', firstName: 'Mina', lastName: 'Santos' };
+  const resident = { id: 'resident-1', firstName: 'Mina', lastName: 'Santos' };
   const unit = { id: 'unit-1', unitNo: '4B', property: { id: 'property-1', name: 'Mabini Residences' } };
   const range = { start: '2026-09-01', end: '2026-10-01' };
   const lease = {
     id: 'lease-1', startDate: new Date('2026-09-01'), endDate: new Date('2026-09-30'),
-    terminatedAt: null, tenant, unit,
+    terminatedAt: null, resident, unit,
   };
   const bill = {
     id: 'bill-1', type: 'RENT', dueDate: new Date('2026-09-05'), status: 'UNPAID',
     amount: new Prisma.Decimal('8000.25'), payments: [{ amount: new Prisma.Decimal('2000.10') }],
-    leaseId: 'lease-1', lease: { tenant, unit },
+    leaseId: 'lease-1', lease: { resident, unit },
   };
   const onboarding = {
-    id: 'walk-1', tenant, unit,
+    id: 'walk-1', resident, unit,
     stepsState: { overview: { completedAt: '2026-08-25', data: { startDate: '2026-09-10' } } },
   };
 
@@ -39,7 +39,7 @@ describe('CalendarService', () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-09-04T16:30:00Z'));
     client.lease.findMany.mockResolvedValue([]);
     client.bill.findMany.mockResolvedValue([]);
-    client.tenantOnboarding.findMany.mockResolvedValue([]);
+    client.residentOnboarding.findMany.mockResolvedValue([]);
     client.property.findMany.mockResolvedValue([]);
   });
   afterEach(() => jest.useRealTimers());
@@ -47,7 +47,7 @@ describe('CalendarService', () => {
   it('projects dated source records with stable identities and exact source references', async () => {
     client.lease.findMany.mockResolvedValue([lease]);
     client.bill.findMany.mockResolvedValue([bill]);
-    client.tenantOnboarding.findMany.mockResolvedValue([onboarding]);
+    client.residentOnboarding.findMany.mockResolvedValue([onboarding]);
     const result = await service.getEvents(range);
     expect(result.today).toBe('2026-09-05');
     expect(result.timeZone).toBe('Asia/Manila');
@@ -59,7 +59,7 @@ describe('CalendarService', () => {
     ]);
     expect(result.events[1]).toMatchObject({
       sourceId: 'bill-1', leaseId: 'lease-1', amount: '8000.25', balance: '6000.15',
-      tenant: { id: 'tenant-1', name: 'Mina Santos' }, property: unit.property,
+      resident: { id: 'resident-1', name: 'Mina Santos' }, property: unit.property,
     });
   });
 
@@ -80,7 +80,7 @@ describe('CalendarService', () => {
       },
       select: expect.objectContaining({ payments: { where: { voidedAt: null }, select: { amount: true } } }) as unknown,
     }));
-    const [[walkQuery]] = client.tenantOnboarding.findMany.mock.calls as [[{ where: { OR: unknown[] } }]];
+    const [[walkQuery]] = client.residentOnboarding.findMany.mock.calls as [[{ where: { OR: unknown[] } }]];
     expect(walkQuery.where).toMatchObject({
       organizationId: 'org-1', status: 'IN_PROGRESS', leaseId: null,
       unit: { propertyId: 'property-1', isArchived: false, property: { isArchived: false } },
@@ -92,7 +92,7 @@ describe('CalendarService', () => {
 
   it('does not produce a milestone outside the range just because its lease was fetched', async () => {
     client.lease.findMany.mockResolvedValue([{ ...lease, endDate: new Date('2026-10-01') }]);
-    client.tenantOnboarding.findMany.mockResolvedValue([{ ...onboarding,
+    client.residentOnboarding.findMany.mockResolvedValue([{ ...onboarding,
       stepsState: { overview: { data: { startDate: '2026-10-01' } } },
     }]);
     expect((await service.getEvents(range)).events.map((event) => event.type)).toEqual(['LEASE_START']);
@@ -161,21 +161,21 @@ describe('CalendarService', () => {
 
   it('labels future lease dates as scheduled without adding a competing urgency threshold', async () => {
     client.lease.findMany.mockResolvedValue([{ ...lease, startDate: new Date('2026-09-05') }]);
-    client.tenantOnboarding.findMany.mockResolvedValue([onboarding]);
+    client.residentOnboarding.findMany.mockResolvedValue([onboarding]);
     expect((await service.getEvents(range)).events.map((event) => event.statusLabel)).toEqual([
       'Scheduled', 'Planned', 'Scheduled',
     ]);
   });
 
   it('shows a saved move-in even before the tenant is selected, but skips undated or unlinked drafts', async () => {
-    client.tenantOnboarding.findMany.mockResolvedValue([
-      { ...onboarding, tenant: null },
+    client.residentOnboarding.findMany.mockResolvedValue([
+      { ...onboarding, resident: null },
       { ...onboarding, id: 'undated', stepsState: {} },
       { ...onboarding, id: 'unlinked', unit: null },
     ]);
     const events = (await service.getEvents(range)).events;
     expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({ id: 'move-in:walk-1', tenant: null });
+    expect(events[0]).toMatchObject({ id: 'move-in:walk-1', resident: null });
   });
 
   it('refuses oversized results explicitly instead of silently omitting operational dates', async () => {

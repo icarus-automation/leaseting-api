@@ -151,10 +151,18 @@ export async function billRent(
 
 export type RentState = 'auto' | 'unpaid' | { partial: number } | { lateBy: number };
 
+export const DEMO_RENT_DUE_OFFSET_DAYS = {
+  mariaOverdue: -8,
+  laurenPaid: -1,
+  anaDueSoon: 3,
+  markPartPaid: -14,
+  aceDueToday: 0,
+} as const;
+
 export const DEMO_RENT_PATTERNS = {
   stable: [-2, -3, -1, -2, -3],
   drift: [0, 2, 6, 14, 25],
-  highRisk: [1, 3, 8, 15],
+  late: [1, 3, 8, 15],
 } as const;
 
 export async function billMonths(
@@ -296,7 +304,7 @@ export async function seedReminderLadder(
   ctx: SeedContext,
   organizationName: string,
   bill: { id: string; type: BillType; amount: number; dueDate: Date },
-  tenant: { firstName: string; contactNo: string },
+  resident: { firstName: string; contactNo: string },
   unitNo: string,
   paidSoFar: number,
   until: Date,
@@ -318,7 +326,7 @@ export async function seedReminderLadder(
     amount: new Prisma.Decimal(bill.amount),
     dueDate: bill.dueDate,
     payments: paidSoFar > 0 ? [{ amount: new Prisma.Decimal(paidSoFar) }] : [],
-    lease: { tenant, unit: { unitNo } },
+    lease: { resident, unit: { unitNo } },
   };
 
   for (const { stage, at } of stages) {
@@ -329,7 +337,7 @@ export async function seedReminderLadder(
         organizationId: ctx.organizationId,
         billId: bill.id,
         reminderStage: stage,
-        recipient: `63${tenant.contactNo.slice(1)}`,
+        recipient: `63${resident.contactNo.slice(1)}`,
         body: buildReminderBody(reminderBill, organizationName, at),
         status: failed ? SmsLogStatus.FAILED : SmsLogStatus.SENT,
         providerMessageId: failed ? null : `seed-${bill.id.slice(0, 8)}-${stage}`,

@@ -5,7 +5,7 @@ description: Drive the Leaseting NestJS HTTP API at /api/v1 (health, Better Auth
 
 # Verify Leaseting API
 
-Leaseting is a property-management backend. The surface a staff user, tenant app, or parking terminal actually hits is this HTTP API (`leaseting-api`), not a page in this repo. The Angular staff web app (port 4200), Residence Care, and the parking handheld are separate clients. This skill drives the API the way those clients do: JSON (and multipart) over `/api/v1`, with Better Auth bearer tokens.
+Leaseting is a property-management backend. The surface a staff user, resident app, or parking terminal actually hits is this HTTP API (`leaseting-api`), not a page in this repo. The Angular staff web app (port 4200), Residence Care, and the parking handheld are separate clients. This skill drives the API the way those clients do: JSON (and multipart) over `/api/v1`, with Better Auth bearer tokens.
 
 `test/app.e2e-spec.ts` is a stub (`GET /` → Hello World) and does not replace this harness.
 

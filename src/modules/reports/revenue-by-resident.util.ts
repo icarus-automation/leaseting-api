@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 
-import { RevenueBasis } from './dto/revenue-by-tenant-query.dto';
+import { RevenueBasis } from './dto/revenue-by-resident-query.dto';
 
 export interface RevenueRow {
   id: string;
@@ -14,63 +14,63 @@ export interface RevenueRow {
   referenceNo: string | null;
 }
 
-export interface RevenueTenantGroup {
-  tenantId: string;
-  tenantName: string;
+export interface RevenueResidentGroup {
+  residentId: string;
+  residentName: string;
   rows: RevenueRow[];
   subtotal: string;
   subtotalPaid: string | null;
   subtotalBalance: string | null;
 }
 
-export interface RevenueByTenantReport {
+export interface RevenueByResidentReport {
   basis: RevenueBasis;
   from: string;
   to: string;
-  groups: RevenueTenantGroup[];
+  groups: RevenueResidentGroup[];
   total: string;
   totalPaid: string | null;
   totalBalance: string | null;
   rowCount: number;
 }
 
-export interface TenantRow {
-  tenantId: string;
-  tenantName: string;
+export interface ResidentRow {
+  residentId: string;
+  residentName: string;
   row: RevenueRow;
 }
 
-export function groupByTenant(rows: TenantRow[], basis: RevenueBasis): RevenueByTenantReport['groups'] {
+export function groupByResident(rows: ResidentRow[], basis: RevenueBasis): RevenueByResidentReport['groups'] {
   const accrual = basis === RevenueBasis.BILLED;
-  const groups = new Map<string, { tenantName: string; rows: RevenueRow[] }>();
+  const groups = new Map<string, { residentName: string; rows: RevenueRow[] }>();
 
-  for (const { tenantId, tenantName, row } of rows) {
-    const group = groups.get(tenantId) ?? { tenantName, rows: [] };
+  for (const { residentId, residentName, row } of rows) {
+    const group = groups.get(residentId) ?? { residentName, rows: [] };
     group.rows.push(row);
-    groups.set(tenantId, group);
+    groups.set(residentId, group);
   }
 
   return [...groups.entries()]
-    .map(([tenantId, group]) => {
+    .map(([residentId, group]) => {
       const sorted = [...group.rows].sort(compareRows);
       return {
-        tenantId,
-        tenantName: group.tenantName,
+        residentId,
+        residentName: group.residentName,
         rows: sorted,
         subtotal: sumColumn(sorted, 'amount'),
         subtotalPaid: accrual ? sumColumn(sorted, 'paid') : null,
         subtotalBalance: accrual ? sumColumn(sorted, 'balance') : null,
       };
     })
-    .sort((a, b) => a.tenantName.localeCompare(b.tenantName));
+    .sort((a, b) => a.residentName.localeCompare(b.residentName));
 }
 
 export function totalsOf(
-  groups: RevenueByTenantReport['groups'],
+  groups: RevenueByResidentReport['groups'],
   basis: RevenueBasis,
-): Pick<RevenueByTenantReport, 'total' | 'totalPaid' | 'totalBalance' | 'rowCount'> {
+): Pick<RevenueByResidentReport, 'total' | 'totalPaid' | 'totalBalance' | 'rowCount'> {
   const accrual = basis === RevenueBasis.BILLED;
-  const sum = (pick: (group: RevenueTenantGroup) => string | null) =>
+  const sum = (pick: (group: RevenueResidentGroup) => string | null) =>
     groups
       .reduce((acc, group) => acc.plus(new Prisma.Decimal(pick(group) ?? 0)), new Prisma.Decimal(0))
       .toFixed(2);

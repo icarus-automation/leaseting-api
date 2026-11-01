@@ -31,13 +31,13 @@ export interface LeaseResponse {
   terminatedAt: Date | null;
   notes: string | null;
   unitId: string;
-  tenantId: string;
+  residentId: string;
   createdAt: Date;
   updatedAt: Date;
 }
 
 export interface LeaseListItem extends LeaseResponse {
-  tenant: { id: string; firstName: string; lastName: string };
+  resident: { id: string; firstName: string; lastName: string };
   unit: { id: string; unitNo: string; property: { id: string; name: string } };
 }
 
@@ -55,7 +55,7 @@ export interface LeaseDetail extends LeaseListItem {
 }
 
 const leaseRelationsSelect = {
-  tenant: { select: { id: true, firstName: true, lastName: true } },
+  resident: { select: { id: true, firstName: true, lastName: true } },
   unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
 } as const;
 
@@ -112,10 +112,10 @@ function buildLeaseWhere(query: FilterLeasesDTO, today: Date): Prisma.LeaseWhere
 
   return {
     ...(query.unitId && { unitId: query.unitId }),
-    ...(query.tenantId && { tenantId: query.tenantId }),
+    ...(query.residentId && { residentId: query.residentId }),
     ...(query.propertyId && { unit: { propertyId: query.propertyId } }),
     ...(query.q && {
-      tenant: {
+      resident: {
         OR: [
           { firstName: { contains: query.q, mode: 'insensitive' as const } },
           { lastName: { contains: query.q, mode: 'insensitive' as const } },
@@ -140,7 +140,7 @@ export class LeasesService {
     this.validateDateRange(startDate, endDate);
 
     return runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
-      const [unit, tenant] = await Promise.all([
+      const [unit, resident] = await Promise.all([
         tx.unit.findFirst({
           where: { id: body.unitId, isArchived: false },
           select: {
@@ -152,12 +152,12 @@ export class LeasesService {
             property: { select: { defaultRatePerSqm: true } },
           },
         }),
-        tx.tenant.findFirst({ where: { id: body.tenantId, isArchived: false }, select: { id: true } }),
+        tx.resident.findFirst({ where: { id: body.residentId, isArchived: false }, select: { id: true } }),
       ]);
       if (!unit) throw new NotFoundException('Unit not found');
-      if (!tenant) throw new NotFoundException('Tenant not found');
+      if (!resident) throw new NotFoundException('Tenant not found');
       await this.propertyScope.assertProperty(unit.propertyId);
-      await this.propertyScope.assertTenant(body.tenantId);
+      await this.propertyScope.assertResident(body.residentId);
 
       await this.assertNoOverlappingLease(tx, body.unitId, startDate, endDate);
 
@@ -175,7 +175,7 @@ export class LeasesService {
         data: {
           organizationId: this.tenantPrisma.organizationId,
           unitId: body.unitId,
-          tenantId: body.tenantId,
+          residentId: body.residentId,
           startDate,
           endDate,
           dueDay: body.dueDay,

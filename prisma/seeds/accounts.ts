@@ -13,14 +13,10 @@ const OWNER_EMAIL = 'admin@leaseting.com';
 
 const PARKING_ATTENDANTS = [
   { displayName: 'Ana Reyes', email: 'parkingattendant@leaseting.com' },
-  { displayName: 'Rico Delgado', email: 'rico.parking@leaseting.com' },
   { displayName: 'Marites Yap', email: 'marites.parking@leaseting.com' },
 ] as const;
 
 const LEGACY_ATTENDANT_DISPLAY_NAME = 'Parking Attendant';
-
-const OPS_ADMIN_NAME = 'Ops Manager';
-const OPS_ADMIN_EMAIL = 'ops@leaseting.com';
 
 const SUPER_ADMIN_PASSWORD = process.env.SEED_PASSWORD || 'admin123';
 const OWNER_PASSWORD = process.env.SEED_PASSWORD || 'admin123';
@@ -103,27 +99,6 @@ async function seedParkingAttendant(
   console.log(`Parking terminal login: ${email} / ${PARKING_ATTENDANT_PASSWORD}`);
 }
 
-async function seedOpsAdmin(organizationId: string): Promise<void> {
-  const email = OPS_ADMIN_EMAIL.trim().toLowerCase();
-
-  const existing = await prisma.user.findUnique({ where: { email } });
-  if (existing) {
-    console.log(`Ops admin already exists: ${existing.email} (id=${existing.id}). Skipping.`);
-    return;
-  }
-
-  await prisma.$transaction(async (tx) => {
-    const user = await createCredentialUser(tx, {
-      name: OPS_ADMIN_NAME,
-      email,
-      password: OWNER_PASSWORD,
-    });
-    await tx.member.create({ data: { organizationId, userId: user.id, role: 'admin' } });
-  });
-
-  console.log(`Ops admin login: ${email} / ${OWNER_PASSWORD}`);
-}
-
 export async function seedBaseAccounts(): Promise<void> {
   await seedSuperAdmin();
   await seedOrganization();
@@ -133,7 +108,6 @@ export async function seedBaseAccounts(): Promise<void> {
     throw new Error(`Organization "${ORG_SLUG}" not found. Cannot seed its staff.`);
   }
 
-  await seedOpsAdmin(organization.id);
   for (const attendant of PARKING_ATTENDANTS) {
     await seedParkingAttendant(organization.id, attendant);
   }

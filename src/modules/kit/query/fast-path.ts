@@ -16,7 +16,7 @@ const FILLER = new Set([
   'yet', 'you', 'your',
   'account', 'accounts', 'bill', 'bills', 'contract', 'contracts', 'lease',
   'leases', 'occupant', 'occupants', 'payment', 'payments', 'record',
-  'records', 'renter', 'renters', 'tenant', 'tenants', 'unit', 'units',
+  'records', 'renter', 'renters', 'resident', 'residents', 'tenant', 'tenants', 'unit', 'units',
 ]);
 
 const MAX_NAME_WORDS = 2;
@@ -83,7 +83,7 @@ function applyNameFallback(grid: GridId, state: ParseState, residue: string[]): 
 
   if (!looksLikeName) return { raw, residue };
 
-  return { raw: { [grid === 'tenants' ? 'name' : 'tenant']: residue.join(' ') }, residue: [] };
+  return { raw: { [grid === 'residents' ? 'name' : 'resident']: residue.join(' ') }, residue: [] };
 }
 
 function take(state: ParseState, pattern: RegExp): RegExpMatchArray | null {
@@ -146,10 +146,10 @@ function matchAmounts(state: ParseState, grid: GridId): void {
   const min = take(state, MIN_AMOUNT_PATTERN);
   if (min) {
     const amount = readAmount(min);
-    if (amount !== null) state.raw[grid === 'tenants' ? 'balanceMin' : 'amountMin'] = amount;
+    if (amount !== null) state.raw[grid === 'residents' ? 'balanceMin' : 'amountMin'] = amount;
   }
 
-  if (grid === 'tenants') return;
+  if (grid === 'residents') return;
 
   const max = take(state, MAX_AMOUNT_PATTERN);
   if (max) {
@@ -163,7 +163,7 @@ function matchBillType(state: ParseState, grid: GridId): void {
 
   for (const [pattern, type] of BILL_TYPE_WORDS) {
     if (has(state, pattern)) {
-      state.raw[grid === 'tenants' ? 'billType' : 'type'] = type;
+      state.raw[grid === 'residents' ? 'billType' : 'type'] = type;
       return;
     }
   }
@@ -174,7 +174,7 @@ function matchStatus(state: ParseState, grid: GridId): void {
 
   const late = has(state, LATE);
 
-  if (grid === 'tenants') {
+  if (grid === 'residents') {
     const owes = has(state, OWES);
     if (late) state.raw.overdueOnly = true;
     if (late || owes) state.raw.hasBalance = true;
@@ -242,7 +242,7 @@ function takeDatePhrase(state: ParseState): void {
 }
 
 function matchScope(state: ParseState, grid: GridId): void {
-  if (grid === 'tenants') {
+  if (grid === 'residents') {
     if (has(state, ARCHIVED)) state.raw.scope = 'archived';
     return;
   }

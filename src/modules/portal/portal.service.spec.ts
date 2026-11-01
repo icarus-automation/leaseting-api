@@ -30,7 +30,7 @@ describe('PortalService', () => {
   );
   const ctx: PortalAccountContext = {
     userId: 'user-1',
-    tenantId: 'tenant-1',
+    residentId: 'resident-1',
     organizationId: 'org-1',
     mustChangePassword: false,
     email: 'ada@example.com',
@@ -45,7 +45,7 @@ describe('PortalService', () => {
 
     await expect(service.getSubmission(ctx, 'other-sub')).rejects.toBeInstanceOf(NotFoundException);
     expect(client.paymentSubmission.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'other-sub', tenantId: 'tenant-1' } }),
+      expect.objectContaining({ where: { id: 'other-sub', residentId: 'resident-1' } }),
     );
   });
 
@@ -55,7 +55,7 @@ describe('PortalService', () => {
     await expect(service.getPayment(ctx, 'other-pay')).rejects.toBeInstanceOf(NotFoundException);
     expect(client.payment.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'other-pay', bill: { lease: { tenantId: 'tenant-1' } }, voidedAt: null },
+        where: { id: 'other-pay', bill: { lease: { residentId: 'resident-1' } }, voidedAt: null },
       }),
     );
   });
@@ -65,7 +65,7 @@ describe('PortalService', () => {
 
     await expect(service.getBill(ctx, 'other-bill')).rejects.toBeInstanceOf(NotFoundException);
     expect(client.bill.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'other-bill', lease: { tenantId: 'tenant-1' } } }),
+      expect.objectContaining({ where: { id: 'other-bill', lease: { residentId: 'resident-1' } } }),
     );
   });
 
@@ -74,7 +74,7 @@ describe('PortalService', () => {
 
     await expect(service.streamSubmissionProof(ctx, 'other-sub')).rejects.toBeInstanceOf(NotFoundException);
     expect(client.paymentSubmission.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'other-sub', tenantId: 'tenant-1' } }),
+      expect.objectContaining({ where: { id: 'other-sub', residentId: 'resident-1' } }),
     );
   });
 

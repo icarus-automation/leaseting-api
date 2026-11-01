@@ -282,7 +282,7 @@ describe('role parity with the @OrgRoles baseline', () => {
     });
 
     it('reaches a staff route only when it holds every code the route requires', async () => {
-      const codes: Permission[] = ['reports:view', 'payments:view', 'payments:void', 'tenants:view'];
+      const codes: Permission[] = ['reports:view', 'payments:view', 'payments:void', 'residents:view'];
       const expected = routes.filter((route) => {
         const access = readRouteAccess(reflector, route.handler, route.controller);
         if (access.kind === 'permission') return access.permissions.every((code) => codes.includes(code));

@@ -47,7 +47,7 @@ describe('access catalog', () => {
     );
 
     expect(scopable).toMatchObject({
-      'tenants:manage': true,
+      'residents:manage': true,
       'payments:void': true,
       'parking:confirm_shift': true,
       'settings:manage': false,
@@ -66,7 +66,7 @@ describe('access catalog', () => {
       ['owner', 'staff'],
       ['admin', 'staff'],
       ['member', 'staff'],
-      ['tenant', 'tenant'],
+      ['resident', 'resident'],
       ['parking_attendant', 'parking'],
     ]);
   });

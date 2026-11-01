@@ -14,7 +14,7 @@ const params = z.object({
 });
 
 interface PayerState {
-  tenantName: string;
+  residentName: string;
   propertyNames: Set<string>;
   unitNos: Set<string>;
   months: Set<string>;
@@ -34,7 +34,7 @@ export const onTimePayersDataset = defineDataset({
   paramsDoc: 'asOf (yyyy-mm-dd, defaults to today), propertyId',
   params,
   columns: [
-    { id: 'tenantName', header: 'Tenant', kind: 'text' },
+    { id: 'residentName', header: 'Tenant', kind: 'text' },
     { id: 'propertyName', header: 'Property', kind: 'text' },
     { id: 'unitNo', header: 'Unit', kind: 'text' },
     { id: 'periodFrom', header: 'Review From', kind: 'date' },
@@ -45,7 +45,7 @@ export const onTimePayersDataset = defineDataset({
     { id: 'latestPaidOn', header: 'Latest Paid On', kind: 'date' },
   ],
   defaultColumns: [
-    'tenantName',
+    'residentName',
     'propertyName',
     'unitNo',
     'billsReviewed',
@@ -76,7 +76,7 @@ export const onTimePayersDataset = defineDataset({
           terminatedAt: null,
           startDate: { lte: asOf },
           endDate: { gte: asOf },
-          tenant: { isArchived: false },
+          resident: { isArchived: false },
           ...(filters.propertyId ? { unit: { propertyId: filters.propertyId } } : {}),
         },
       }),
@@ -91,18 +91,18 @@ export const onTimePayersDataset = defineDataset({
         },
         lease: {
           select: {
-            tenant: { select: { id: true, firstName: true, lastName: true } },
+            resident: { select: { id: true, firstName: true, lastName: true } },
             unit: { select: { unitNo: true, property: { select: { name: true } } } },
           },
         },
       },
     });
 
-    const byTenant = new Map<string, PayerState>();
+    const byResident = new Map<string, PayerState>();
     for (const bill of bills) {
-      const tenant = bill.lease.tenant;
-      const state = byTenant.get(tenant.id) ?? {
-        tenantName: fullName(tenant),
+      const resident = bill.lease.resident;
+      const state = byResident.get(resident.id) ?? {
+        residentName: fullName(resident),
         propertyNames: new Set<string>(),
         unitNos: new Set<string>(),
         months: new Set<string>(),
@@ -125,19 +125,19 @@ export const onTimePayersDataset = defineDataset({
         state.latestDueDate = bill.dueDate;
         state.latestPaidOn = paidOn;
       }
-      byTenant.set(tenant.id, state);
+      byResident.set(resident.id, state);
     }
 
-    return [...byTenant.values()]
+    return [...byResident.values()]
       .filter(
         (state) =>
           state.allOnTime &&
           expectedMonths.every((month) => state.months.has(month)),
       )
-      .sort((left, right) => left.tenantName.localeCompare(right.tenantName))
+      .sort((left, right) => left.residentName.localeCompare(right.residentName))
       .slice(0, limit)
       .map((state) => ({
-        tenantName: state.tenantName,
+        residentName: state.residentName,
         propertyName: [...state.propertyNames].sort().join(', '),
         unitNo: [...state.unitNos].sort().join(', '),
         periodFrom,

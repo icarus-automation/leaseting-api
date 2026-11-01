@@ -18,5 +18,5 @@ export class FilterMaintenanceRequestsDTO extends PaginationQueryDTO {
 
   @IsOptional()
   @IsUUID()
-  tenantId?: string;
+  residentId?: string;
 }

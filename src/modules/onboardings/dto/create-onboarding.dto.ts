@@ -3,7 +3,7 @@ import { IsOptional, IsUUID } from 'class-validator';
 export class CreateOnboardingDTO {
   @IsOptional()
   @IsUUID()
-  tenantId?: string;
+  residentId?: string;
 
   @IsOptional()
   @IsUUID()

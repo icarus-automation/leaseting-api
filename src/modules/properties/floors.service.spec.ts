@@ -47,7 +47,7 @@ describe('FloorsService', () => {
             monthlyRent: null,
             mapCoordinates: null,
             notes: null,
-            leases: [{ id: 'l1', tenant: { firstName: 'Juan', lastName: 'Dela Cruz' }, bills: [] }],
+            leases: [{ id: 'l1', resident: { firstName: 'Juan', lastName: 'Dela Cruz' }, bills: [] }],
           },
           {
             id: 'u2',
@@ -55,7 +55,7 @@ describe('FloorsService', () => {
             monthlyRent: null,
             mapCoordinates: null,
             notes: null,
-            leases: [{ id: 'l2', tenant: { firstName: 'Ana', lastName: 'Reyes' }, bills: [{ id: 'b1' }] }],
+            leases: [{ id: 'l2', resident: { firstName: 'Ana', lastName: 'Reyes' }, bills: [{ id: 'b1' }] }],
           },
           { id: 'u3', unitNo: '103', monthlyRent: null, mapCoordinates: null, notes: null, leases: [] },
         ],
@@ -68,7 +68,7 @@ describe('FloorsService', () => {
       expect(floor.units[0]).toMatchObject({
         status: 'OCCUPIED',
         hasOverdueBills: false,
-        activeLease: { id: 'l1', tenantName: 'Juan Dela Cruz' },
+        activeLease: { id: 'l1', residentName: 'Juan Dela Cruz' },
       });
       expect(floor.units[1]).toMatchObject({ status: 'OCCUPIED', hasOverdueBills: true });
       expect(floor.units[2]).toMatchObject({ status: 'VACANT', activeLease: null });

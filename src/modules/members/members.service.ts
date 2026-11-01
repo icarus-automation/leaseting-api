@@ -1,11 +1,11 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { AuditAction, MemberStatus, Prisma, TenantAccountStatus } from '@prisma/client';
+import { AuditAction, MemberStatus, Prisma, ResidentAccountStatus } from '@prisma/client';
 import type { IncomingHttpHeaders } from 'node:http';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { CustomRoleReader, findCustomRoles, permissionsInOrganization, roleNameOf } from '../../core/auth/custom-roles';
 import { OrganizationAuthService } from '../../core/auth/organization-auth.service';
-import { DEDICATED_APP_ROLES, PARKING_ATTENDANT_ROLE, TENANT_ROLE } from '../../core/auth/organization-roles';
+import { DEDICATED_APP_ROLES, PARKING_ATTENDANT_ROLE, RESIDENT_ROLE } from '../../core/auth/organization-roles';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -53,7 +53,7 @@ export interface OwnershipTransferResponse {
 // Custom roles are staff roles, so staff is every role but the app-only ones.
 const AUDIENCE_ROLES: Record<MemberAudience, Prisma.StringFilter> = {
   staff: { notIn: DEDICATED_APP_ROLES },
-  tenants: { equals: TENANT_ROLE },
+  residents: { equals: RESIDENT_ROLE },
   attendants: { equals: PARKING_ATTENDANT_ROLE },
 };
 
@@ -65,7 +65,7 @@ const PREVIOUS_OWNER_ROLE = 'admin';
 const DEACTIVATED_MEMBER: Prisma.MemberWhereInput = {
   OR: [
     { status: MemberStatus.DEACTIVATED },
-    { role: TENANT_ROLE, user: { tenantAccount: { is: { status: TenantAccountStatus.DISABLED } } } },
+    { role: RESIDENT_ROLE, user: { residentAccount: { is: { status: ResidentAccountStatus.DISABLED } } } },
     { role: PARKING_ATTENDANT_ROLE, user: { banned: true } },
   ],
 };
@@ -100,7 +100,7 @@ export class MembersService {
       });
     }
 
-    // Through the RLS client: a tenant's access status lives in tenant_accounts.
+    // Through the RLS client: a resident's access status lives in resident_accounts.
     const where: Prisma.MemberWhereInput = { AND: filters };
     const client = this.tenantPrisma.client;
     const [members, total] = await Promise.all([
@@ -118,7 +118,7 @@ export class MembersService {
     return toPaginated(responses, total, query);
   }
 
-  /** Anyone's limits, read with the members:view permission. Owners and tenants always have every property. */
+  /** Anyone's limits, read with the members:view permission. Owners and residents always have every property. */
   async getMemberPropertyAccess(memberId: string): Promise<PropertyAccessResponse> {
     const organizationId = this.tenantPrisma.organizationId;
     const member = await this.tenantPrisma.client.member.findFirst({

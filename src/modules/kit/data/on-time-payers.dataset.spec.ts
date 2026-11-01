@@ -5,17 +5,17 @@ import { PropertyScope } from '../../../core/auth/property-scope';
 import { onTimePayersDataset } from './on-time-payers.dataset';
 
 interface LeaseRef {
-  tenant: { id: string; firstName: string; lastName: string };
+  resident: { id: string; firstName: string; lastName: string };
   unit: { unitNo: string; property: { name: string } };
 }
 
-const tenant = (
+const resident = (
   id: string,
   firstName: string,
   lastName: string,
   unitNo: string,
 ): LeaseRef => ({
-  tenant: { id, firstName, lastName },
+  resident: { id, firstName, lastName },
   unit: { unitNo, property: { name: 'Brickstone Boarding House' } },
 });
 
@@ -35,9 +35,9 @@ const bill = (
 
 describe('onTimePayersDataset', () => {
   it('requires every bill in all three months to be fully settled by its due date', async () => {
-    const juan = tenant('juan', 'Juan', 'Dela Cruz', '101');
-    const maria = tenant('maria', 'Maria', 'Santos', '102');
-    const lauren = tenant('lauren', 'Lauren', 'Tan', '103');
+    const juan = resident('juan', 'Juan', 'Dela Cruz', '101');
+    const maria = resident('maria', 'Maria', 'Santos', '102');
+    const lauren = resident('lauren', 'Lauren', 'Tan', '103');
     const bills = [
       bill(juan, '2026-07-05', [{ amount: 5_000, paidOn: '2026-07-04' }]),
       bill(juan, '2026-08-05', [
@@ -61,7 +61,7 @@ describe('onTimePayersDataset', () => {
 
     expect(read.rows).toEqual([
       expect.objectContaining({
-        tenantName: 'Juan Dela Cruz',
+        residentName: 'Juan Dela Cruz',
         unitNo: '101',
         billsReviewed: 3,
         amountPaid: 15_000,
@@ -72,7 +72,7 @@ describe('onTimePayersDataset', () => {
   });
 
   it('never returns another organization’s payment history', async () => {
-    const juan = tenant('juan', 'Juan', 'Dela Cruz', '101');
+    const juan = resident('juan', 'Juan', 'Dela Cruz', '101');
     const otherOrganizationBills = [
       bill(juan, '2026-07-05', [{ amount: 5_000, paidOn: '2026-07-04' }]),
       bill(juan, '2026-08-05', [{ amount: 5_000, paidOn: '2026-08-04' }]),

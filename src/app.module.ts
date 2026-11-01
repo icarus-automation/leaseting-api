@@ -42,7 +42,7 @@ import { RatePlansModule } from './modules/rate-plans/rate-plans.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { RolesModule } from './modules/roles/roles.module';
 import { SoaModule } from './modules/soa/soa.module';
-import { TenantsModule } from './modules/tenants/tenants.module';
+import { ResidentsModule } from './modules/residents/residents.module';
 import { UsersModule } from './modules/users/users.module';
 import { VehicleTypesModule } from './modules/vehicle-types/vehicle-types.module';
 
@@ -75,7 +75,7 @@ import { VehicleTypesModule } from './modules/vehicle-types/vehicle-types.module
     ParkingOperationsModule,
     ParkingOverviewModule,
     ParkingAttendantsModule,
-    TenantsModule,
+    ResidentsModule,
     LeasesModule,
     BillsModule,
     LateFeesModule,

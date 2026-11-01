@@ -29,7 +29,7 @@ export interface MaintenanceRequestResponse {
   createdAt: Date;
   updatedAt: Date;
   leaseId: string;
-  tenant: { id: string; firstName: string; lastName: string };
+  resident: { id: string; firstName: string; lastName: string };
   unit: { id: string; unitNo: string; property: { id: string; name: string } };
 }
 
@@ -39,7 +39,7 @@ export interface StaffMaintenanceRequestResponse extends MaintenanceRequestRespo
 }
 
 const requestInclude = {
-  tenant: { select: { id: true, firstName: true, lastName: true } },
+  resident: { select: { id: true, firstName: true, lastName: true } },
   unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
 } as const satisfies Prisma.MaintenanceRequestInclude;
 
@@ -89,7 +89,7 @@ function toResponse(row: RequestRow, photoRoute: string): MaintenanceRequestResp
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     leaseId: row.leaseId,
-    tenant: row.tenant,
+    resident: row.resident,
     unit: row.unit,
   };
 }
@@ -118,8 +118,8 @@ export class MaintenanceRequestsService {
     private readonly propertyScope: PropertyScopeService,
   ) {}
 
-  async createTenantMaintenanceRequest(
-    tenantId: string,
+  async createResidentMaintenanceRequest(
+    residentId: string,
     body: CreateMaintenanceRequestDTO,
     photos: Express.Multer.File[],
     idempotencyKey?: string,
@@ -132,11 +132,11 @@ export class MaintenanceRequestsService {
     }
 
     const replayKey = idempotencyKey || null;
-    const replay = replayKey ? await this.findReplay(tenantId, replayKey) : null;
+    const replay = replayKey ? await this.findReplay(residentId, replayKey) : null;
     if (replay) return toPortalResponse(replay);
 
     const lease = await this.tenantPrisma.client.lease.findFirst({
-      where: { tenantId, ...activeLeaseFilter(dateOnlyToday()) },
+      where: { residentId, ...activeLeaseFilter(dateOnlyToday()) },
       orderBy: { startDate: 'desc' },
       select: { id: true, unitId: true },
     });
@@ -147,7 +147,7 @@ export class MaintenanceRequestsService {
       const created = await this.tenantPrisma.client.maintenanceRequest.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
-          tenantId,
+          residentId,
           leaseId: lease.id,
           unitId: lease.unitId,
           title: body.title,
@@ -160,18 +160,18 @@ export class MaintenanceRequestsService {
       return toPortalResponse(created);
     } catch (error) {
       await this.deletePhotos(photoKeys);
-      const winner = replayKey && isUniqueViolation(error) ? await this.findReplay(tenantId, replayKey) : null;
+      const winner = replayKey && isUniqueViolation(error) ? await this.findReplay(residentId, replayKey) : null;
       if (winner) return toPortalResponse(winner);
       throw error;
     }
   }
 
-  async getTenantMaintenanceRequests(
-    tenantId: string,
+  async getResidentMaintenanceRequests(
+    residentId: string,
     query: FilterPortalMaintenanceRequestsDTO,
   ): Promise<PaginatedResponse<MaintenanceRequestResponse>> {
     const where: Prisma.MaintenanceRequestWhereInput = {
-      tenantId,
+      residentId,
       ...(query.status && { status: query.status }),
     };
 
@@ -189,17 +189,17 @@ export class MaintenanceRequestsService {
     return toPaginated(rows.map(toPortalResponse), total, query);
   }
 
-  async getTenantMaintenanceRequest(tenantId: string, id: string): Promise<MaintenanceRequestResponse> {
+  async getResidentMaintenanceRequest(residentId: string, id: string): Promise<MaintenanceRequestResponse> {
     const row = await this.tenantPrisma.client.maintenanceRequest.findFirst({
-      where: { id, tenantId },
+      where: { id, residentId },
       include: requestInclude,
     });
     if (!row) throw new NotFoundException(REQUEST_NOT_FOUND);
     return toPortalResponse(row);
   }
 
-  async getTenantMaintenanceRequestPhotoKey(tenantId: string, id: string, index: number): Promise<string> {
-    return this.findPhotoKey({ id, tenantId }, index);
+  async getResidentMaintenanceRequestPhotoKey(residentId: string, id: string, index: number): Promise<string> {
+    return this.findPhotoKey({ id, residentId }, index);
   }
 
   async getAllMaintenanceRequests(
@@ -209,7 +209,7 @@ export class MaintenanceRequestsService {
     if (query.propertyId) scope.assertIncludes(query.propertyId);
     const where: Prisma.MaintenanceRequestWhereInput = scope.maintenanceRequestWhere({
       ...(query.status && { status: query.status }),
-      ...(query.tenantId && { tenantId: query.tenantId }),
+      ...(query.residentId && { residentId: query.residentId }),
       ...(query.unitId && { unitId: query.unitId }),
       ...(query.propertyId && { unit: { propertyId: query.propertyId } }),
     });
@@ -300,9 +300,9 @@ export class MaintenanceRequestsService {
     throw new ConflictException(conflicts[current.status] ?? STALE_TRANSITION);
   }
 
-  private async findReplay(tenantId: string, idempotencyKey: string): Promise<RequestRow | null> {
+  private async findReplay(residentId: string, idempotencyKey: string): Promise<RequestRow | null> {
     return this.tenantPrisma.client.maintenanceRequest.findFirst({
-      where: { tenantId, idempotencyKey },
+      where: { residentId, idempotencyKey },
       include: requestInclude,
     });
   }

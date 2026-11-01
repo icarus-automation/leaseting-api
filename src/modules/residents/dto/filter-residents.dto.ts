@@ -5,9 +5,9 @@ import { IsBoolean, IsEnum, IsIn, IsNumber, IsOptional, IsString, IsUUID, MaxLen
 import { PaginationQueryDTO } from '../../../common/dto/pagination-query.dto';
 import { toBoolean, toNumber } from '../../../common/dto/query-transforms';
 
-export type TenantScope = 'active' | 'archived' | 'all';
+export type ResidentScope = 'active' | 'archived' | 'all';
 
-export class FilterTenantsDTO extends PaginationQueryDTO {
+export class FilterResidentsDTO extends PaginationQueryDTO {
   @IsOptional()
   @IsString()
   @MaxLength(120)
@@ -15,7 +15,7 @@ export class FilterTenantsDTO extends PaginationQueryDTO {
 
   @IsOptional()
   @IsIn(['active', 'archived', 'all'])
-  scope?: TenantScope;
+  scope?: ResidentScope;
 
   @IsOptional()
   @IsUUID()

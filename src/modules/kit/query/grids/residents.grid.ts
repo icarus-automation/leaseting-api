@@ -13,10 +13,10 @@ import {
 import { applyFilter, createTranslation } from '../grid-translation.util';
 import { applyProperty } from '../property-match.util';
 
-const TENANT_SCOPES = ['active', 'archived', 'all'] as const;
-type TenantScope = (typeof TENANT_SCOPES)[number];
+const RESIDENT_SCOPES = ['active', 'archived', 'all'] as const;
+type ResidentScope = (typeof RESIDENT_SCOPES)[number];
 
-const DEFAULT_SCOPE: TenantScope = 'active';
+const DEFAULT_SCOPE: ResidentScope = 'active';
 
 const schema = z.object({
   name: textFilter,
@@ -25,20 +25,20 @@ const schema = z.object({
   balanceMin: moneyFilter,
   billType: z.enum(BillType).optional().catch(undefined),
   overdueOnly: flagFilter,
-  scope: z.enum(TENANT_SCOPES).optional().catch(undefined),
+  scope: z.enum(RESIDENT_SCOPES).optional().catch(undefined),
 });
 
 type Parsed = z.infer<typeof schema>;
 
-const SCOPE_LABEL: Record<TenantScope, string> = {
+const SCOPE_LABEL: Record<ResidentScope, string> = {
   active: 'Current only',
   archived: 'Archived only',
   all: 'Current and archived',
 };
 
-export const tenantsGrid = defineGrid({
-  id: 'tenants',
-  route: '/tenants',
+export const residentsGrid = defineGrid({
+  id: 'residents',
+  route: '/residents',
   schema,
 
   fieldDocs: [

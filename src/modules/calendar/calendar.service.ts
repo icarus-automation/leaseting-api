@@ -13,12 +13,12 @@ const DAY_MS = 86_400_000;
 const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000;
 const MAX_SOURCE_ROWS = 5000;
 const relations = {
-  tenant: { select: { id: true, firstName: true, lastName: true } },
+  resident: { select: { id: true, firstName: true, lastName: true } },
   unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
 } as const;
 
 type Context = {
-  tenant: { id: string; firstName: string; lastName: string } | null;
+  resident: { id: string; firstName: string; lastName: string } | null;
   unit: { id: string; unitNo: string; property: { id: string; name: string } };
 };
 
@@ -26,8 +26,8 @@ function context(row: Context) {
   return {
     property: row.unit.property,
     unit: { id: row.unit.id, unitNo: row.unit.unitNo },
-    tenant: row.tenant
-      ? { id: row.tenant.id, name: `${row.tenant.firstName} ${row.tenant.lastName}` }
+    resident: row.resident
+      ? { id: row.resident.id, name: `${row.resident.firstName} ${row.resident.lastName}` }
       : null,
   };
 }
@@ -111,7 +111,7 @@ export class CalendarService {
         },
         take: MAX_SOURCE_ROWS + 1,
       }),
-      db.tenantOnboarding.findMany({
+      db.residentOnboarding.findMany({
         where: scope.onboardingWhere({
           organizationId, status: 'IN_PROGRESS', leaseId: null,
           unit: { ...unitFilter, isArchived: false, property: { isArchived: false } },

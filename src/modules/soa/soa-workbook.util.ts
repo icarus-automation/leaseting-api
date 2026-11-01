@@ -44,7 +44,7 @@ export interface SoaWorkbookInput {
   statementDate: string;
   propertyName: string;
   unitNo: string;
-  tenantName: string;
+  residentName: string;
   lines: SoaLine[];
   totalDue: string;
   preparedBy: string;
@@ -106,7 +106,7 @@ function addHeaderBlock(sheet: Worksheet, input: SoaWorkbookInput): void {
     ['Bill Date:', input.statementDate],
     ['Property:', input.propertyName],
     ['Unit:', input.unitNo],
-    ['Tenant:', input.tenantName],
+    ['Tenant:', input.residentName],
   ];
   meta.forEach(([label, value], index) => {
     const rowNo = 7 + index;

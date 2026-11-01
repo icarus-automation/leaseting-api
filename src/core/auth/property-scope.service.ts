@@ -58,15 +58,15 @@ export class PropertyScopeService {
   }
 
   /**
-   * 403 unless the tenant is within the caller's properties (see
-   * {@link PropertyScope.tenantWhere}). Call it after the tenant was found,
-   * so a missing tenant still answers 404.
+   * 403 unless the resident is within the caller's properties (see
+   * {@link PropertyScope.residentWhere}). Call it after the resident was found,
+   * so a missing resident still answers 404.
    */
-  async assertTenant(tenantId: string): Promise<PropertyScope> {
+  async assertResident(residentId: string): Promise<PropertyScope> {
     const scope = await this.resolve();
     if (!scope.isLimited) return scope;
 
-    const visible = await this.tenantPrisma.client.tenant.count({ where: scope.tenantWhere({ id: tenantId }) });
+    const visible = await this.tenantPrisma.client.resident.count({ where: scope.residentWhere({ id: residentId }) });
     if (visible === 0) throw propertyAccessDenied();
     return scope;
   }

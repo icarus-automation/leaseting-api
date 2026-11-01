@@ -57,8 +57,8 @@ describe('UtilityRunsService.createRun', () => {
       client: {
         lease: {
           findMany: jest.fn().mockResolvedValue([
-            { id: LEASE_A, dueDay: 15, unit: { unitNo: '103' }, tenant: { firstName: 'Mark', lastName: 'Bello' } },
-            { id: LEASE_B, dueDay: 5, unit: { unitNo: '1A' }, tenant: { firstName: 'Felix', lastName: 'Dela Cruz' } },
+            { id: LEASE_A, dueDay: 15, unit: { unitNo: '103' }, resident: { firstName: 'Mark', lastName: 'Bello' } },
+            { id: LEASE_B, dueDay: 5, unit: { unitNo: '1A' }, resident: { firstName: 'Felix', lastName: 'Dela Cruz' } },
           ]),
         },
       },

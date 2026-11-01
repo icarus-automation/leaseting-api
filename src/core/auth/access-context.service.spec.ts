@@ -41,7 +41,7 @@ describe('AccessContextService', () => {
       name: 'Leasing agent',
       description: null,
       isActive: true,
-      permission: JSON.stringify({ tenants: ['view'], leases: ['view', 'manage'] }),
+      permission: JSON.stringify({ residents: ['view'], leases: ['view', 'manage'] }),
       createdAt: new Date(0),
       updatedAt: new Date(0),
     };
@@ -58,7 +58,7 @@ describe('AccessContextService', () => {
         role: LEASING_AGENT_ID,
         roleName: 'Leasing agent',
         audience: 'staff',
-        permissions: ['tenants:view', 'leases:view', 'leases:manage'],
+        permissions: ['residents:view', 'leases:view', 'leases:manage'],
         propertyScope: PropertyScope.ALL,
       });
       expect(prisma.organizationRole.findMany).toHaveBeenCalledWith(
@@ -70,7 +70,7 @@ describe('AccessContextService', () => {
       prisma.organizationRole.findMany.mockResolvedValue([{ ...leasingAgent, isActive: false }]);
 
       await expect(service.resolve(requestFor('org-1') as never)).resolves.toMatchObject({
-        permissions: ['tenants:view', 'leases:view', 'leases:manage'],
+        permissions: ['residents:view', 'leases:view', 'leases:manage'],
       });
     });
 

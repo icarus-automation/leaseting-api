@@ -3,8 +3,8 @@ import { onTimePayersDataset } from './on-time-payers.dataset';
 import { outstandingBalanceDataset } from './outstanding-balance.dataset';
 import { paymentsDataset } from './payments.dataset';
 import { propertiesDataset } from './properties.dataset';
-import { tenantsDataset } from './tenants.dataset';
-import { tenantAccountDataset } from './tenant-account.dataset';
+import { residentsDataset } from './residents.dataset';
+import { residentAccountDataset } from './resident-account.dataset';
 import { unitsDataset } from './units.dataset';
 import { unpaidBillsDataset } from './unpaid-bills.dataset';
 
@@ -13,9 +13,9 @@ describe('describeFilters', () => {
     unpaidBillsDataset,
     outstandingBalanceDataset,
     onTimePayersDataset,
-    tenantAccountDataset,
+    residentAccountDataset,
     paymentsDataset,
-    tenantsDataset,
+    residentsDataset,
     leasesDataset,
     unitsDataset,
     propertiesDataset,
@@ -36,32 +36,32 @@ describe('describeFilters', () => {
     }
   });
 
-  describe('tenants', () => {
+  describe('residents', () => {
     it('claims the balance filter only when it was applied', () => {
-      expect(tenantsDataset.describeFilters({ hasBalance: true })).toContain(
+      expect(residentsDataset.describeFilters({ hasBalance: true })).toContain(
         'tenants carrying a balance',
       );
-      expect(tenantsDataset.describeFilters({})).toContain('all tenants');
+      expect(residentsDataset.describeFilters({})).toContain('all tenants');
     });
 
     it('does not claim it when the planner sent something unusable', () => {
-      expect(tenantsDataset.describeFilters({ hasBalance: 'maybe' })).toContain('all tenants');
-      expect(tenantsDataset.describeFilters({ hasBalance: 'false' })).toContain('all tenants');
+      expect(residentsDataset.describeFilters({ hasBalance: 'maybe' })).toContain('all tenants');
+      expect(residentsDataset.describeFilters({ hasBalance: 'false' })).toContain('all tenants');
     });
 
     it('quotes the name it actually searched on', () => {
-      expect(tenantsDataset.describeFilters({ search: 'Maria Santos' })).toContain(
+      expect(residentsDataset.describeFilters({ search: 'Maria Santos' })).toContain(
         'name matching "Maria Santos"',
       );
     });
 
     it('says nothing about a property when the id was invented', () => {
-      const applied = tenantsDataset.describeFilters({ propertyId: 'the-sunrise-property' });
+      const applied = residentsDataset.describeFilters({ propertyId: 'the-sunrise-property' });
       expect(applied).not.toContain('one property');
     });
 
     it('says so when it read archived records', () => {
-      expect(tenantsDataset.describeFilters({ scope: 'archived' })).toContain(
+      expect(residentsDataset.describeFilters({ scope: 'archived' })).toContain(
         'archived records only',
       );
     });

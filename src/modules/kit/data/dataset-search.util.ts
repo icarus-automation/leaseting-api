@@ -9,7 +9,7 @@ function terms(search: string): string[] {
   return search.split(/\s+/).filter(Boolean).slice(0, MAX_TERMS);
 }
 
-export function nameWhere(search: string | undefined): Prisma.TenantWhereInput {
+export function nameWhere(search: string | undefined): Prisma.ResidentWhereInput {
   if (!search) return {};
   return {
     AND: terms(search).map((term) => ({

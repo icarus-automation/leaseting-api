@@ -7,8 +7,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const MINUTE_MS = 60_000;
 
 export const HISTORY_DAYS = 60;
+export const MAX_IN_PARK_VEHICLES = 3;
 
 const AWAITING_CONFIRM_DAYS = 2;
+const LIVE_SHIFT_MIN_AGE_MINUTES = 3 * 60;
+const LIVE_SHIFT_MAX_AGE_MINUTES = 7 * 60;
 
 const CLOSURE = { fromDayOffset: 28, days: 3 };
 
@@ -197,9 +200,9 @@ function liveShift(
     key: 'live-basement',
     terminal: 'basement',
     attendantIndex: attendantTurn % options.attendantCount,
-    openedAt: new Date(now.getTime() - between(rng, 3, 7) * 60 * 60 * 1000),
+    openedAt: liveShiftOpenedAt(rng, now),
     closedAt: null,
-    entries: between(rng, 5, 10),
+    entries: between(rng, 5, 7),
     status: ParkingShiftStatus.OPEN,
     declaredAt: null,
     confirmedAt: null,
@@ -207,6 +210,18 @@ function liveShift(
     varianceAmount: 0,
     note: null,
   };
+}
+
+function liveShiftOpenedAt(rng: () => number, now: Date): Date {
+  const todayStartedAt = manilaInstant(now, 0, 0, 0);
+  const elapsedMinutes = Math.max(
+    0,
+    Math.floor((now.getTime() - todayStartedAt.getTime()) / MINUTE_MS),
+  );
+  const oldestMinutes = Math.min(LIVE_SHIFT_MAX_AGE_MINUTES, elapsedMinutes);
+  const newestMinutes = Math.min(LIVE_SHIFT_MIN_AGE_MINUTES, oldestMinutes);
+  const minutesAgo = oldestMinutes === 0 ? 0 : between(rng, newestMinutes, oldestMinutes);
+  return new Date(now.getTime() - minutesAgo * MINUTE_MS);
 }
 
 function closingState(
@@ -283,8 +298,12 @@ function planStays(
   let adminTurn = 0;
 
   for (const shift of shifts) {
+    const availableVehicles = [...FLEET];
     for (let index = 0; index < shift.entries; index += 1) {
-      const vehicle = pick(rng, FLEET);
+      const vehicle = availableVehicles.splice(
+        Math.floor(rng() * availableVehicles.length),
+        1,
+      )[0];
       const entryAt = instantWithin(rng, now, shift);
 
       if (index === 0 && rng() < 0.085) {
@@ -305,7 +324,14 @@ function planStays(
       }
 
       const leftAt = new Date(entryAt.getTime() + stayMinutes(rng) * MINUTE_MS);
-      const exit = resolveExit(rng, now, byTerminal.get(shift.terminal) ?? [], leftAt);
+      const keepInPark =
+        shift.closedAt === null && index >= shift.entries - MAX_IN_PARK_VEHICLES;
+      let exit = keepInPark
+        ? null
+        : resolveExit(rng, now, byTerminal.get(shift.terminal) ?? [], leftAt);
+      if (!keepInPark && !exit) {
+        exit = forceExit(rng, now, shift, entryAt);
+      }
 
       stays.push({
         plateNumber: vehicle.plate,
@@ -324,6 +350,19 @@ function planStays(
   }
 
   return stays;
+}
+
+function forceExit(
+  rng: () => number,
+  now: Date,
+  shift: PlannedShift,
+  entryAt: Date,
+): { at: Date; shift: PlannedShift } {
+  const latestAt = shift.closedAt ?? now;
+  const preferredAt = new Date(latestAt.getTime() - between(rng, 5, 35) * MINUTE_MS);
+  const earliestAt = new Date(entryAt.getTime() + MINUTE_MS);
+  const at = earliestAt >= latestAt ? latestAt : preferredAt > earliestAt ? preferredAt : earliestAt;
+  return { at, shift };
 }
 
 function resolveExit(
@@ -347,7 +386,8 @@ function resolveExit(
 
 function instantWithin(rng: () => number, now: Date, shift: PlannedShift): Date {
   const closed = shift.closedAt?.getTime() ?? now.getTime();
-  const window = Math.max(MINUTE_MS, closed - shift.openedAt.getTime());
+  const window = Math.max(0, closed - shift.openedAt.getTime());
+  if (window === 0) return shift.openedAt;
   const bias = rng() * rng();
   return new Date(shift.openedAt.getTime() + Math.floor(bias * window));
 }

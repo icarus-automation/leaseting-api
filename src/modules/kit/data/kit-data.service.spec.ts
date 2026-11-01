@@ -58,7 +58,7 @@ describe('KitDataService.read', () => {
   it('carries the document shape through, since it is what fixes the format', async () => {
     const { service } = build({
       plan: { topic: 'in_scope', shape: 'list', dataset: 'unpaid_bills', params: {} },
-      rows: [{ tenantName: 'J. Santos' }],
+      rows: [{ residentName: 'J. Santos' }],
     });
 
     const outcome = await service.read(request);
@@ -79,7 +79,7 @@ describe('KitDataService.read', () => {
   it('normalises an absent shape to null so callers have one empty case', async () => {
     const { service } = build({
       plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: {} },
-      rows: [{ tenantName: 'J. Santos' }],
+      rows: [{ residentName: 'J. Santos' }],
     });
 
     const outcome = await service.read(request);
@@ -96,7 +96,7 @@ describe('KitDataService.read', () => {
     };
     const { service, object, run } = build({
       plan: { topic: 'off_topic', dataset: null, params: null },
-      rows: [{ tenantName: 'J. Santos' }],
+      rows: [{ residentName: 'J. Santos' }],
     });
 
     const outcome = await service.read({ ...request, plan });
@@ -109,7 +109,7 @@ describe('KitDataService.read', () => {
   it('reports records when the router picks a dataset that returns rows', async () => {
     const { service } = build({
       plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: {} },
-      rows: [{ tenantName: 'J. Santos' }],
+      rows: [{ residentName: 'J. Santos' }],
     });
 
     const outcome = await service.read(request);

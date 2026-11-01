@@ -1,5 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
-import { TenantAccountStatus } from '@prisma/client';
+import { ResidentAccountStatus } from '@prisma/client';
 
 import { STAFF_MOBILE_REJECTION } from '../../core/auth/organization-roles';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -7,7 +7,7 @@ import { PASSWORD_CHANGE_REQUIRED, PortalSessionService } from './portal-session
 
 jest.mock('../../core/database/tenant-context', () => ({
   withTenantContext: () => ({
-    tenantAccount: { findUnique: (args: unknown) => mockFindUnique(args) as Promise<unknown> },
+    residentAccount: { findUnique: (args: unknown) => mockFindUnique(args) as Promise<unknown> },
   }),
 }));
 
@@ -31,19 +31,19 @@ describe('PortalSessionService', () => {
   });
 
   it('blocks portal use until the temporary password is changed', async () => {
-    prisma.member.findFirst.mockResolvedValue({ organizationId: 'org-1', role: 'tenant' });
+    prisma.member.findFirst.mockResolvedValue({ organizationId: 'org-1', role: 'resident' });
     mockFindUnique.mockResolvedValue({
-      tenantId: 'tenant-1',
+      residentId: 'resident-1',
       organizationId: 'org-1',
-      status: TenantAccountStatus.ACTIVE,
+      status: ResidentAccountStatus.ACTIVE,
       mustChangePassword: true,
-      tenant: { firstName: 'Ada', lastName: 'Lovelace', isArchived: false },
+      resident: { firstName: 'Ada', lastName: 'Lovelace', isArchived: false },
       user: { email: 'ada@example.com' },
     });
 
     await expect(service.requireAccount()).rejects.toThrow(PASSWORD_CHANGE_REQUIRED);
     await expect(service.requireAccount({ allowPasswordPending: true })).resolves.toMatchObject({
-      tenantId: 'tenant-1',
+      residentId: 'resident-1',
       mustChangePassword: true,
     });
   });

@@ -11,8 +11,8 @@ export interface OutstandingBillsFilter {
   organizationId?: string;
   asOf: Date;
   propertyId?: string;
-  tenantId?: string;
-  tenantIds?: string[];
+  residentId?: string;
+  residentIds?: string[];
   /** The caller's property limits. Left out: every property. */
   propertyScope?: PropertyScope;
 }
@@ -21,12 +21,12 @@ export async function fetchOutstandingBills(
   client: TenantClient,
   filter: OutstandingBillsFilter,
 ): Promise<OutstandingBill[]> {
-  const { organizationId, asOf, propertyId, tenantId, tenantIds, propertyScope = PropertyScope.ALL } = filter;
+  const { organizationId, asOf, propertyId, residentId, residentIds, propertyScope = PropertyScope.ALL } = filter;
 
   const lease: Prisma.LeaseWhereInput = {
     ...(propertyId ? { unit: { propertyId } } : {}),
-    ...(tenantId ? { tenantId } : {}),
-    ...(tenantIds ? { tenantId: { in: tenantIds } } : {}),
+    ...(residentId ? { residentId } : {}),
+    ...(residentIds ? { residentId: { in: residentIds } } : {}),
   };
 
   const bills = await client.bill.findMany({
@@ -47,7 +47,7 @@ export async function fetchOutstandingBills(
       lease: {
         select: {
           id: true,
-          tenant: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
+          resident: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
           unit: { select: { id: true, unitNo: true, property: { select: { name: true } } } },
         },
       },
@@ -57,9 +57,9 @@ export async function fetchOutstandingBills(
   return bills
     .map((bill) => ({
       billId: bill.id,
-      tenantId: bill.lease.tenant.id,
-      tenantName: fullName(bill.lease.tenant),
-      contactNo: bill.lease.tenant.contactNo,
+      residentId: bill.lease.resident.id,
+      residentName: fullName(bill.lease.resident),
+      contactNo: bill.lease.resident.contactNo,
       leaseId: bill.lease.id,
       unitId: bill.lease.unit.id,
       unitNo: bill.lease.unit.unitNo,

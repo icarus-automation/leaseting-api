@@ -1,7 +1,7 @@
 import { KitEventType, Prisma } from '@prisma/client';
 
-export function rentOverdueKey(tenantId: string): string {
-  return `${KitEventType.RENT_OVERDUE}:tenant:${tenantId}`;
+export function rentOverdueKey(residentId: string): string {
+  return `${KitEventType.RENT_OVERDUE}:resident:${residentId}`;
 }
 
 export function leaseExpiringKey(leaseId: string, stageDays: number): string {
@@ -13,8 +13,8 @@ export function unitVacantKey(unitId: string): string {
 }
 
 export interface OverdueRentBill {
-  tenantId: string;
-  tenantName: string;
+  residentId: string;
+  residentName: string;
   unitNo: string;
   propertyId: string;
   daysOverdue: number;
@@ -23,30 +23,30 @@ export interface OverdueRentBill {
 
 export interface OverdueRentGroup {
   dedupeKey: string;
-  tenantId: string;
-  tenantName: string;
+  residentId: string;
+  residentName: string;
   unitNo: string;
-  /** Every property the tenant owes rent at, sorted. */
+  /** Every property the resident owes rent at, sorted. */
   propertyIds: string[];
   daysOverdue: number;
   outstanding: Prisma.Decimal;
 }
 
-export function groupOverdueRentByTenant(bills: readonly OverdueRentBill[]): OverdueRentGroup[] {
-  const byTenant = new Map<string, OverdueRentBill[]>();
+export function groupOverdueRentByResident(bills: readonly OverdueRentBill[]): OverdueRentGroup[] {
+  const byResident = new Map<string, OverdueRentBill[]>();
   for (const bill of bills) {
-    const group = byTenant.get(bill.tenantId);
+    const group = byResident.get(bill.residentId);
     if (group) group.push(bill);
-    else byTenant.set(bill.tenantId, [bill]);
+    else byResident.set(bill.residentId, [bill]);
   }
 
-  return [...byTenant.entries()].map(([tenantId, group]) => {
+  return [...byResident.entries()].map(([residentId, group]) => {
     const worst = group.reduce((oldest, bill) => (bill.daysOverdue > oldest.daysOverdue ? bill : oldest));
     const outstanding = group.reduce((sum, bill) => sum.plus(bill.outstanding), new Prisma.Decimal(0));
     return {
-      dedupeKey: rentOverdueKey(tenantId),
-      tenantId,
-      tenantName: worst.tenantName,
+      dedupeKey: rentOverdueKey(residentId),
+      residentId,
+      residentName: worst.residentName,
       unitNo: worst.unitNo,
       propertyIds: [...new Set(group.map((bill) => bill.propertyId))].sort(),
       daysOverdue: worst.daysOverdue,

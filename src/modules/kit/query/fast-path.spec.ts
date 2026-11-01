@@ -12,13 +12,13 @@ const references: GridReferences = {
 
 const today = new Date('2026-08-24T00:00:00.000Z');
 
-function parse(grid: 'tenants' | 'bills' | 'leases', text: string) {
+function parse(grid: 'residents' | 'bills' | 'leases', text: string) {
   return fastParse(grid, text, references, today);
 }
 
 describe('fastParse — tenants', () => {
   it('reads the whole worked example without a model call', () => {
-    const result = parse('tenants', 'Show me tenants in Mabini with unpaid water bills over ₱1,000');
+    const result = parse('residents', 'Show me tenants in Mabini with unpaid water bills over ₱1,000');
     expect(result.residue).toEqual([]);
     expect(result.raw).toEqual({
       property: 'mabini',
@@ -29,38 +29,38 @@ describe('fastParse — tenants', () => {
   });
 
   it('separates lateness from merely unpaid', () => {
-    expect(parse('tenants', 'who is overdue').raw).toEqual({
+    expect(parse('residents', 'who is overdue').raw).toEqual({
       overdueOnly: true,
       hasBalance: true,
     });
-    expect(parse('tenants', 'who has an unpaid balance').raw).toEqual({ hasBalance: true });
+    expect(parse('residents', 'who has an unpaid balance').raw).toEqual({ hasBalance: true });
   });
 
   it('matches a city as well as a property name', () => {
-    expect(parse('tenants', 'tenants in Quezon City').raw).toEqual({ property: 'Quezon City' });
+    expect(parse('residents', 'tenants in Quezon City').raw).toEqual({ property: 'Quezon City' });
   });
 
   it('reads archived scope from the words people use for it', () => {
-    expect(parse('tenants', 'former tenants').raw).toEqual({ scope: 'archived' });
+    expect(parse('residents', 'former tenants').raw).toEqual({ scope: 'archived' });
   });
 
   it('leaves a ceiling it cannot express in the residue', () => {
-    const result = parse('tenants', 'tenants owing less than 500');
+    const result = parse('residents', 'tenants owing less than 500');
     expect(result.residue.length).toBeGreaterThan(0);
   });
 
   it('refuses a sentence it only half understood', () => {
-    const result = parse('tenants', 'tenants who keep complaining loudly about the noise');
+    const result = parse('residents', 'tenants who keep complaining loudly about the noise');
     expect(result.residue).toContain('complaining');
   });
 
   it('reads a bare surname as a name search', () => {
-    expect(parse('tenants', 'santos').raw).toEqual({ name: 'santos' });
-    expect(parse('tenants', 'dela cruz').raw).toEqual({ name: 'dela cruz' });
+    expect(parse('residents', 'santos').raw).toEqual({ name: 'santos' });
+    expect(parse('residents', 'dela cruz').raw).toEqual({ name: 'dela cruz' });
   });
 
   it('does not read leftover words as a name when a real filter was found', () => {
-    const result = parse('tenants', 'overdue tenants complaining loudly about noise');
+    const result = parse('residents', 'overdue tenants complaining loudly about noise');
     expect(result.raw).toEqual({ overdueOnly: true, hasBalance: true });
     expect(result.residue.length).toBeGreaterThan(0);
   });

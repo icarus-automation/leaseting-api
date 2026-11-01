@@ -11,7 +11,7 @@ import { withTenantContext } from '../../../core/database/tenant-context';
 import { dateOnlyToday } from '../../../common/utils/date.util';
 import { addDaysUtc, diffDaysUtc } from '../../bills/billing-period.util';
 import {
-  groupOverdueRentByTenant, leaseExpiringKey, unitVacantKey,
+  groupOverdueRentByResident, leaseExpiringKey, unitVacantKey,
   type OverdueRentBill,
 } from './kit-event.util';
 import { leaseExpiringMessage, rentOverdueMessage, unitVacantMessage } from './kit-message.util';
@@ -167,7 +167,7 @@ export class KitRulesService implements OnApplicationBootstrap {
         payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
         lease: {
           select: {
-            tenant: { select: { id: true, firstName: true, lastName: true } },
+            resident: { select: { id: true, firstName: true, lastName: true } },
             unit: { select: { unitNo: true, propertyId: true } },
           },
         },
@@ -180,8 +180,8 @@ export class KitRulesService implements OnApplicationBootstrap {
       if (outstanding.lessThanOrEqualTo(0)) return [];
 
       return [{
-        tenantId: bill.lease.tenant.id,
-        tenantName: `${bill.lease.tenant.firstName} ${bill.lease.tenant.lastName}`.trim(),
+        residentId: bill.lease.resident.id,
+        residentName: `${bill.lease.resident.firstName} ${bill.lease.resident.lastName}`.trim(),
         unitNo: bill.lease.unit.unitNo,
         propertyId: bill.lease.unit.propertyId,
         daysOverdue: diffDaysUtc(bill.dueDate, today),
@@ -189,15 +189,15 @@ export class KitRulesService implements OnApplicationBootstrap {
       }];
     });
 
-    return groupOverdueRentByTenant(facts).map((group) => ({
+    return groupOverdueRentByResident(facts).map((group) => ({
       dedupeKey: group.dedupeKey,
       type: KitEventType.RENT_OVERDUE,
       severity: KitSeverity.URGENT,
-      entityType: 'Tenant',
-      entityId: group.tenantId,
+      entityType: 'Resident',
+      entityId: group.residentId,
       message: rentOverdueMessage(
         {
-          tenantName: group.tenantName,
+          residentName: group.residentName,
           unitNo: group.unitNo,
           daysOverdue: group.daysOverdue,
           outstanding: group.outstanding.toNumber(),
@@ -216,7 +216,7 @@ export class KitRulesService implements OnApplicationBootstrap {
       select: {
         id: true,
         endDate: true,
-        tenant: { select: { id: true, firstName: true, lastName: true } },
+        resident: { select: { id: true, firstName: true, lastName: true } },
         unit: { select: { unitNo: true, propertyId: true } },
       },
     });
@@ -233,11 +233,11 @@ export class KitRulesService implements OnApplicationBootstrap {
           dedupeKey,
           type: KitEventType.LEASE_EXPIRING,
           severity,
-          entityType: 'Tenant',
-          entityId: lease.tenant.id,
+          entityType: 'Resident',
+          entityId: lease.resident.id,
           message: leaseExpiringMessage(
             {
-              tenantName: `${lease.tenant.firstName} ${lease.tenant.lastName}`.trim(),
+              residentName: `${lease.resident.firstName} ${lease.resident.lastName}`.trim(),
               unitNo: lease.unit.unitNo,
               daysLeft,
               endDate: lease.endDate,

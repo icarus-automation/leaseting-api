@@ -110,7 +110,7 @@ const CASES: DocCase[] = [
 
 function rows(count: number): DatasetRow[] {
   return Array.from({ length: count }, (_, index) => ({
-    tenantName: index === 0 ? 'Maria Santos' : `Tenant ${index + 1}`,
+    residentName: index === 0 ? 'Maria Santos' : `Tenant ${index + 1}`,
     contactNo: `0918234${String(5678 + index)}`,
     propertyName: 'Mabini Court Apartments',
     unitNo: `10${index % 6}`,

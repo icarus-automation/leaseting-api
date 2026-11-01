@@ -41,7 +41,7 @@ export interface SoaResponse {
   lines: SoaLine[];
   lease: {
     id: string;
-    tenant: { id: string; firstName: string; lastName: string };
+    resident: { id: string; firstName: string; lastName: string };
     unit: { id: string; unitNo: string; property: { id: string; name: string } };
   };
 }
@@ -50,7 +50,7 @@ const soaLeaseSelect = {
   lease: {
     select: {
       id: true,
-      tenant: { select: { id: true, firstName: true, lastName: true } },
+      resident: { select: { id: true, firstName: true, lastName: true } },
       unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
     },
   },
@@ -90,7 +90,7 @@ export class SoaService {
     const lease = await this.tenantPrisma.client.lease.findFirst({
       where: { id: leaseId },
       include: {
-        tenant: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
+        resident: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
         unit: { select: { unitNo: true, propertyId: true, property: { select: { name: true } } } },
       },
     });
@@ -175,7 +175,7 @@ export class SoaService {
       statementDate: formatDate(statementDate),
       propertyName: lease.unit.property.name,
       unitNo: lease.unit.unitNo,
-      tenantName: `${lease.tenant.firstName} ${lease.tenant.lastName}`,
+      residentName: `${lease.resident.firstName} ${lease.resident.lastName}`,
       lines,
       totalDue: totalDue.toFixed(2),
       preparedBy,
@@ -211,7 +211,7 @@ export class SoaService {
     }
 
     if (body.sendSms) {
-      const smsStatus = await this.sendSummarySms(statement, lease.tenant.contactNo, {
+      const smsStatus = await this.sendSummarySms(statement, lease.resident.contactNo, {
         unitNo: lease.unit.unitNo,
         organizationName: organization?.name ?? 'Property Management',
         dueDate: earliestDueDate(bills.map((bill) => bill.dueDate)),
@@ -226,7 +226,7 @@ export class SoaService {
     const scope = await this.propertyScope.resolve();
     const where: Prisma.SoaStatementWhereInput = scope.soaStatementWhere({
       ...(query.leaseId && { leaseId: query.leaseId }),
-      ...(query.tenantId && { lease: { tenantId: query.tenantId } }),
+      ...(query.residentId && { lease: { residentId: query.residentId } }),
     });
 
     const [statements, total] = await Promise.all([
@@ -264,7 +264,7 @@ export class SoaService {
         lease: {
           select: {
             ...soaLeaseSelect.lease.select,
-            tenant: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
+            resident: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
           },
         },
       },
@@ -277,7 +277,7 @@ export class SoaService {
       select: { name: true },
     });
 
-    const smsStatus = await this.sendSummarySms(statement, statement.lease.tenant.contactNo, {
+    const smsStatus = await this.sendSummarySms(statement, statement.lease.resident.contactNo, {
       unitNo: statement.lease.unit.unitNo,
       organizationName: organization?.name ?? 'Property Management',
       dueDate: null,

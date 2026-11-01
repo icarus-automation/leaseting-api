@@ -158,7 +158,7 @@ describe('BillsService', () => {
           rentPricingBasis: PricingBasis.PER_SQM,
           rentFloorAreaSqm: new Prisma.Decimal(25),
           rentRatePerSqm: new Prisma.Decimal(200),
-          tenant: { id: 'tenant-1', firstName: 'Ana', lastName: 'Reyes' },
+          resident: { id: 'resident-1', firstName: 'Ana', lastName: 'Reyes' },
           unit: { id: 'unit-1', unitNo: '104', property: { id: 'property-1', name: 'Brickstone' } },
         },
       });

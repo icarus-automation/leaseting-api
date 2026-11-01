@@ -49,7 +49,7 @@ export interface UnitActiveLease {
   rentFloorAreaSqm: number | null;
   rentRatePerSqm: number | null;
   dueDay: number;
-  tenant: {
+  resident: {
     id: string;
     firstName: string;
     lastName: string;
@@ -179,7 +179,7 @@ export class UnitsService {
           where: activeLeaseFilter(today),
           take: 1,
           include: {
-            tenant: { select: { id: true, firstName: true, lastName: true, email: true, contactNo: true } },
+            resident: { select: { id: true, firstName: true, lastName: true, email: true, contactNo: true } },
             bills: {
               where: { status: BillStatus.UNPAID },
               orderBy: { dueDate: 'asc' },
@@ -207,7 +207,7 @@ export class UnitsService {
             monthlyRent: lease.monthlyRent,
             rentCharges: toRentCharges(lease.rentCharges),
             dueDay: lease.dueDay,
-            tenant: lease.tenant,
+            resident: lease.resident,
             outstandingBills,
             ...toLeaseRentWire({
               rentPricingBasis: lease.rentPricingBasis ?? PricingBasis.FIXED,

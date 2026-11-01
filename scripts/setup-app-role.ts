@@ -4,7 +4,7 @@ import { prisma } from '../src/core/database/prisma.client';
 
 // Restricted, non-superuser role for exercising RLS locally (which superusers
 // and table owners always bypass) — `SET ROLE app_user` in psql, then check a
-// tenant table with and without app.current_org_id set. Production does not use
+// resident table with and without app.current_org_id set. Production does not use
 // this: there the app connects as the owner role scripts/ensure-owner-role.ts
 // creates, which is NOBYPASSRLS against FORCE-RLS tables.
 const APP_ROLE = 'app_user';

@@ -12,7 +12,7 @@ import { applyDateWindow, applyFilter, createTranslation } from '../grid-transla
 import { applyProperty } from '../property-match.util';
 
 const schema = z.object({
-  tenant: textFilter,
+  resident: textFilter,
   property: textFilter,
   active: flagFilter,
   expiringInDays: dayCountFilter,
@@ -37,7 +37,7 @@ export const leasesGrid = defineGrid({
   schema,
 
   fieldDocs: [
-    'tenant — part of the tenant\'s name',
+    'resident — part of the tenant\'s name',
     'property — the property or city, as the user said it',
     'active — true for leases in force now, false for past, ended or future ones',
     'expiringInDays — the renewal horizon in days, at most 365 ("ending in 2 months" -> 60)',
@@ -54,7 +54,7 @@ export const leasesGrid = defineGrid({
   translate(parsed, references): GridTranslation {
     const translation = createTranslation();
 
-    if (parsed.tenant) applyFilter(translation, 'q', parsed.tenant, 'Tenant');
+    if (parsed.resident) applyFilter(translation, 'q', parsed.resident, 'Tenant');
     applyProperty(translation, parsed.property, references);
 
     if (parsed.expiringInDays !== undefined) {

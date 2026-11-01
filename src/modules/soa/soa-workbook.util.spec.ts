@@ -8,7 +8,7 @@ const baseInput: Omit<SoaWorkbookInput, 'lines'> = {
   statementDate: '2026-08-22',
   propertyName: 'Sunset Residences',
   unitNo: 'B2',
-  tenantName: 'Mina Santos',
+  residentName: 'Mina Santos',
   totalDue: '7000.00',
   preparedBy: 'Ada Lovelace',
 };

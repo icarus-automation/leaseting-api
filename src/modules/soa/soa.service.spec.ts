@@ -53,7 +53,7 @@ describe('SoaService.generateSoa', () => {
       organizationId: 'org-1',
       lease: {
         id: 'lease-1',
-        tenant: { id: 'tenant-1', firstName: 'Mina', lastName: 'Santos' },
+        resident: { id: 'resident-1', firstName: 'Mina', lastName: 'Santos' },
         unit: {
           id: 'unit-1',
           unitNo: 'B2',
@@ -112,8 +112,8 @@ function leaseRow(rentCharges: Prisma.JsonValue | null) {
   return {
     id: 'lease-1',
     rentCharges,
-    tenant: {
-      id: 'tenant-1',
+    resident: {
+      id: 'resident-1',
       firstName: 'Mina',
       lastName: 'Santos',
       contactNo: '09171234567',

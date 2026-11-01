@@ -172,7 +172,7 @@ export class PaymentDestinationsService {
 
   /**
    * Changing a destination takes its property; an organization-wide one
-   * (`propertyId` null) reaches every property's tenants, so it takes all of them.
+   * (`propertyId` null) reaches every property's residents, so it takes all of them.
    */
   private async assertCanPlaceAt(propertyId: string | null): Promise<void> {
     if (propertyId) await this.propertyScope.assertProperty(propertyId);

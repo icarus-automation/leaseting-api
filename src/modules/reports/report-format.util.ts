@@ -56,8 +56,8 @@ export function unitLabel(unitNo: string, propertyName: string): string {
   return `Unit ${unitNo} · ${propertyName}`;
 }
 
-export function fullName(tenant: { firstName: string; lastName: string }): string {
-  return `${tenant.firstName} ${tenant.lastName}`;
+export function fullName(resident: { firstName: string; lastName: string }): string {
+  return `${resident.firstName} ${resident.lastName}`;
 }
 
 export function manilaTimestampLabel(at: Date): string {

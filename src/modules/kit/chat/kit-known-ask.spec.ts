@@ -27,8 +27,11 @@ describe('known Ask Kit questions', () => {
   it.each([
     ['Who has due or overdue bills?', 'unpaid_bills', { minDaysOverdue: 0 }],
     ['Who pays on time?', 'on_time_payers', {}],
+    ['Which tenants pay on time?', 'on_time_payers', {}],
+    ['Which units walang tenant?', 'units', { scope: 'active', occupancy: 'vacant' }],
+    ['What is the balance for tenant Maria Santos?', 'resident_account', { search: 'Maria Santos' }],
     ['What is our total outstanding balance?', 'outstanding_balance', {}],
-    ["What is Maria Santos's balance and payment history?", 'tenant_account', { search: 'Maria Santos' }],
+    ["What is Maria Santos's balance and payment history?", 'resident_account', { search: 'Maria Santos' }],
     ['Which leases expire in the next 30 days?', 'leases', { status: 'active', withinDays: 30 }],
     ['Which units are vacant?', 'units', { scope: 'active', occupancy: 'vacant' }],
   ])('routes %s to live %s records', (question, dataset, params) => {
@@ -65,7 +68,7 @@ describe('known Ask Kit questions', () => {
       { kind: 'on_time_payers' },
       result('on_time_payers', [
         {
-          tenantName: 'Juan Dela Cruz',
+          residentName: 'Juan Dela Cruz',
           unitNo: '101',
           billsReviewed: 4,
           amountPaid: 18_500,
@@ -85,7 +88,7 @@ describe('known Ask Kit questions', () => {
 
   it('names every tenant with a due bill instead of spending the list on one tenant’s bills', () => {
     const mariaBills = Array.from({ length: 5 }, (_, index) => ({
-      tenantName: 'Maria Santos',
+      residentName: 'Maria Santos',
       unitNo: '102',
       billType: 'Rent',
       balance: 1_000,
@@ -97,7 +100,7 @@ describe('known Ask Kit questions', () => {
       result('unpaid_bills', [
         ...mariaBills,
         {
-          tenantName: 'Ana Reyes',
+          residentName: 'Ana Reyes',
           unitNo: '104',
           billType: 'Rent',
           balance: 5_000,

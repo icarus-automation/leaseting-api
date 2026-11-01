@@ -39,10 +39,10 @@ class ProbeController {
     return 'platform';
   }
 
-  @Get('tenant-role')
-  @OrgRoles(['tenant'])
-  getTenantRole(): string {
-    return 'tenant-role';
+  @Get('resident-role')
+  @OrgRoles(['resident'])
+  getResidentRole(): string {
+    return 'resident-role';
   }
 
   @Get('staff-role')
@@ -113,14 +113,14 @@ describe('PermissionGuard', () => {
   });
 
   it('denies dedicated app roles and non-members on permission routes', async () => {
-    for (const role of ['tenant', 'parking_attendant', null]) {
+    for (const role of ['resident', 'parking_attendant', null]) {
       actAs(role);
       await expect(guard.canActivate(contextFor('getReports'))).rejects.toBeInstanceOf(ForbiddenException);
     }
   });
 
   it('lets public, platform and dedicated app routes through without a lookup', async () => {
-    for (const handler of ['getPublic', 'getTerminal', 'getPlatform', 'getTenantRole'] as const) {
+    for (const handler of ['getPublic', 'getTerminal', 'getPlatform', 'getResidentRole'] as const) {
       await expect(guard.canActivate(contextFor(handler))).resolves.toBe(true);
     }
     expect(prisma.member.findFirst).not.toHaveBeenCalled();

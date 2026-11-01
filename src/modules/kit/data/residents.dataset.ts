@@ -25,8 +25,8 @@ const params = z.object({
 
 const LEASE_LOOKBACK = 5;
 
-export const tenantsDataset = defineDataset({
-  id: 'tenants',
+export const residentsDataset = defineDataset({
+  id: 'residents',
   title: 'Tenants',
   summary:
     'The people renting: contact details, the unit and lease they are on, their rent, and ' +
@@ -37,7 +37,7 @@ export const tenantsDataset = defineDataset({
     'hasBalance (true to keep only tenants who currently owe something)',
   params,
   columns: [
-    { id: 'tenantName', header: 'Tenant', kind: 'text' },
+    { id: 'residentName', header: 'Tenant', kind: 'text' },
     { id: 'contactNo', header: 'Contact', kind: 'text' },
     { id: 'email', header: 'Email', kind: 'text' },
     { id: 'propertyName', header: 'Property', kind: 'text' },
@@ -49,7 +49,7 @@ export const tenantsDataset = defineDataset({
     { id: 'balance', header: 'Balance', kind: 'money', hint: 'currently outstanding' },
     { id: 'status', header: 'Status', kind: 'text', hint: 'Active, Archived, or No lease' },
   ],
-  defaultColumns: ['tenantName', 'contactNo', 'unitNo', 'leaseEnd', 'monthlyRent', 'balance'],
+  defaultColumns: ['residentName', 'contactNo', 'unitNo', 'leaseEnd', 'monthlyRent', 'balance'],
 
   describe: (filters) =>
     [
@@ -62,10 +62,10 @@ export const tenantsDataset = defineDataset({
   async fetch({ client, organizationId, propertyScope }, filters, limit) {
     const today = dateOnlyToday();
 
-    const balances = await balancesByTenant(client, organizationId, today, propertyScope, filters.propertyId);
+    const balances = await balancesByResident(client, organizationId, today, propertyScope, filters.propertyId);
 
-    const tenants = await client.tenant.findMany({
-      where: propertyScope.tenantWhere({
+    const residents = await client.resident.findMany({
+      where: propertyScope.residentWhere({
         organizationId,
         ...archivedFilter(filters.scope),
         ...(filters.propertyId ? { leases: { some: { unit: { propertyId: filters.propertyId } } } } : {}),
@@ -97,33 +97,33 @@ export const tenantsDataset = defineDataset({
       },
     });
 
-    return tenants.map((tenant) => {
+    return residents.map((resident) => {
       const lease =
-        tenant.leases.find(
+        resident.leases.find(
           (candidate) =>
             candidate.terminatedAt === null &&
             candidate.startDate <= today &&
             candidate.endDate >= today,
-        ) ?? tenant.leases[0];
+        ) ?? resident.leases[0];
 
       return {
-        tenantName: fullName(tenant),
-        contactNo: tenant.contactNo,
-        email: tenant.email,
+        residentName: fullName(resident),
+        contactNo: resident.contactNo,
+        email: resident.email,
         propertyName: lease?.unit.property.name ?? null,
         unitNo: lease?.unit.unitNo ?? null,
         leaseStart: lease?.startDate ?? null,
         leaseEnd: lease?.endDate ?? null,
         monthlyRent: toNumber(lease?.monthlyRent),
         dueDay: lease?.dueDay ?? null,
-        balance: balances.get(tenant.id) ?? 0,
-        status: tenantStatus(tenant.isArchived, Boolean(lease), lease?.endDate ?? null, today),
+        balance: balances.get(resident.id) ?? 0,
+        status: residentStatus(resident.isArchived, Boolean(lease), lease?.endDate ?? null, today),
       };
     });
   },
 });
 
-async function balancesByTenant(
+async function balancesByResident(
   client: TenantClient,
   organizationId: string,
   asOf: Date,
@@ -135,12 +135,12 @@ async function balancesByTenant(
 
   for (const bill of bills) {
     const balance = bill.amount.minus(bill.paid).toNumber();
-    balances.set(bill.tenantId, (balances.get(bill.tenantId) ?? 0) + balance);
+    balances.set(bill.residentId, (balances.get(bill.residentId) ?? 0) + balance);
   }
   return balances;
 }
 
-function tenantStatus(
+function residentStatus(
   isArchived: boolean,
   hasLease: boolean,
   endDate: Date | null,

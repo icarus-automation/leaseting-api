@@ -5,7 +5,7 @@ export enum RevenueBasis {
   COLLECTED = 'COLLECTED',
 }
 
-export class RevenueByTenantQueryDTO {
+export class RevenueByResidentQueryDTO {
   @IsOptional()
   @IsDateString()
   from?: string;

@@ -1,6 +1,6 @@
 import { IsEmail } from 'class-validator';
 
-export class ActivateTenantAccessDTO {
+export class ActivateResidentAccessDTO {
   @IsEmail()
   email!: string;
 }

@@ -1,6 +1,6 @@
 # Leaseting Property Management
 
-Leaseting manages residences, leases, charges, and collections for property organizations. Residence Care gives tenants a restricted view of their own residence and financial records.
+Leaseting manages residences, leases, charges, and collections for property organizations. Residence Care gives residents a restricted view of their own residence and financial records.
 
 ## People and access
 
@@ -10,23 +10,23 @@ _Avoid_: Company account, tenant
 
 **Staff Member**:
 An organization user who operates the administrative web application. Owners and admins may manage collections; ordinary members may view financial records but do not approve, record, or void payments.
-_Avoid_: Tenant, resident
+_Avoid_: Resident, tenant
 
-**Tenant**:
+**Resident**:
 A person recorded as renting a residence under a lease, whether or not that person has portal access.
-_Avoid_: User, account, member
+_Avoid_: User, account, member, tenant
 
-**Tenant Account**:
-The authenticated identity linked to exactly one tenant and intended for Residence Care. A co-tenant has a separate tenant account.
-_Avoid_: Tenant, staff account, organization member
+**Resident Account**:
+The authenticated identity linked to exactly one resident and intended for Residence Care. A co-resident has a separate resident account.
+_Avoid_: Resident, staff account, organization member
 
 **Residence**:
-The unit a tenant occupies through a lease and experiences as their home in Residence Care.
+The unit a resident occupies through a lease and experiences as their home in Residence Care.
 _Avoid_: Property, organization
 
 **Lease**:
-The agreement connecting one tenant to one unit for a defined term and setting the recurring rent obligation.
-_Avoid_: Residence, tenant account
+The agreement connecting one resident to one unit for a defined term and setting the recurring rent obligation.
+_Avoid_: Residence, resident account
 
 ## Billing and collections
 
@@ -35,11 +35,11 @@ A dated amount owed under one lease for rent, utilities, dues, or another charge
 _Avoid_: Payment, invoice, submission
 
 **Payment Destination**:
-An organization-configured account or wallet, such as GCash or a bank account, to which a tenant is instructed to send money.
+An organization-configured account or wallet, such as GCash or a bank account, to which a resident is instructed to send money.
 _Avoid_: Payment method, payment
 
 **Payment Submission**:
-A tenant's claim that money was sent for one bill, including the entered details and proof, while it awaits a staff decision.
+A resident's claim that money was sent for one bill, including the entered details and proof, while it awaits a staff decision.
 _Avoid_: Payment, receipt
 
 **Proof of Payment**:
@@ -51,7 +51,7 @@ The staff decision that a payment submission is valid and can become a confirmed
 _Avoid_: Mark paid, settlement
 
 **Rejection**:
-The staff decision that a payment submission cannot be confirmed, accompanied by a reason visible to the tenant.
+The staff decision that a payment submission cannot be confirmed, accompanied by a reason visible to the resident.
 _Avoid_: Deletion, void
 
 **Payment**:
@@ -63,7 +63,7 @@ A confirmed payment that reduces a bill's balance without fully settling it.
 _Avoid_: Deposit, pending payment
 
 **Collection Memo**:
-A staff-written account of how a directly collected payment was received when the tenant did not submit it through Residence Care.
+A staff-written account of how a directly collected payment was received when the resident did not submit it through Residence Care.
 _Avoid_: Proof of payment, rejection reason
 
 **Void**:
@@ -71,5 +71,5 @@ An auditable reversal that excludes a previously confirmed payment from balances
 _Avoid_: Delete, reject
 
 **Official Receipt**:
-A formal acknowledgement issued after money is confirmed received; it is distinct from the tenant's proof of payment.
+A formal acknowledgement issued after money is confirmed received; it is distinct from the resident's proof of payment.
 _Avoid_: Proof of payment, payment submission

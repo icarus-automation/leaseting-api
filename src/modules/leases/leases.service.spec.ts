@@ -11,7 +11,7 @@ import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture'
 describe('LeasesService', () => {
   const client = {
     unit: { findFirst: jest.fn() },
-    tenant: { findFirst: jest.fn() },
+    resident: { findFirst: jest.fn() },
     lease: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn(), count: jest.fn() },
   };
   const prisma = {
@@ -40,7 +40,7 @@ describe('LeasesService', () => {
 
   const createBody: CreateLeaseDTO = {
     unitId: 'unit-1',
-    tenantId: 'tenant-1',
+    residentId: 'resident-1',
     startDate: '2026-01-01',
     endDate: '2031-01-01',
     monthlyRent: 3900,
@@ -58,14 +58,14 @@ describe('LeasesService', () => {
 
     it('throws NotFound when the unit does not exist', async () => {
       client.unit.findFirst.mockResolvedValue(null);
-      client.tenant.findFirst.mockResolvedValue({ id: 'tenant-1' });
+      client.resident.findFirst.mockResolvedValue({ id: 'resident-1' });
 
       await expect(service.createLease(createBody)).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('rejects overlapping leases on the same unit', async () => {
       client.unit.findFirst.mockResolvedValue({ id: 'unit-1' });
-      client.tenant.findFirst.mockResolvedValue({ id: 'tenant-1' });
+      client.resident.findFirst.mockResolvedValue({ id: 'resident-1' });
       client.lease.findFirst.mockResolvedValue({ id: 'existing-lease' });
 
       await expect(service.createLease(createBody)).rejects.toBeInstanceOf(ConflictException);
@@ -83,7 +83,7 @@ describe('LeasesService', () => {
         property: { defaultRatePerSqm: null },
         ...unit,
       });
-      client.tenant.findFirst.mockResolvedValue({ id: 'tenant-1' });
+      client.resident.findFirst.mockResolvedValue({ id: 'resident-1' });
       client.lease.findFirst.mockResolvedValue(null);
       client.lease.create.mockImplementation(({ data }: { data: Record<string, unknown> }) => Promise.resolve({
         id: 'lease-1',
@@ -91,10 +91,10 @@ describe('LeasesService', () => {
         terminatedAt: null,
         notes: null,
         unitId: 'unit-1',
-        tenantId: 'tenant-1',
+        residentId: 'resident-1',
         createdAt: new Date(),
         updatedAt: new Date(),
-        tenant: { id: 'tenant-1', firstName: 'Mina', lastName: 'Santos' },
+        resident: { id: 'resident-1', firstName: 'Mina', lastName: 'Santos' },
         unit: { id: 'unit-1', unitNo: '108', property: { id: 'property-1', name: 'Brickstone' } },
         ...data,
       }));
@@ -190,10 +190,10 @@ describe('LeasesService', () => {
       terminatedAt: null,
       notes: null,
       unitId: 'unit-1',
-      tenantId: 'tenant-1',
+      residentId: 'resident-1',
       createdAt: new Date(),
       updatedAt: new Date(),
-      tenant: { id: 'tenant-1', firstName: 'Mina', lastName: 'Santos' },
+      resident: { id: 'resident-1', firstName: 'Mina', lastName: 'Santos' },
       unit: { id: 'unit-1', unitNo: 'B2', property: { id: 'property-1', name: 'Sunset Residences' } },
       bills: [],
     };
@@ -243,7 +243,7 @@ describe('LeasesService', () => {
       rentCharges: null,
       dueDay: 5,
       notes: null,
-      tenantId: 'tenant-1',
+      residentId: 'resident-1',
       createdAt: new Date(),
       updatedAt: new Date(),
     };
@@ -263,7 +263,7 @@ describe('LeasesService', () => {
         ...signed,
         notes: data.notes,
         dueDay: data.dueDay,
-        tenant: { id: 'tenant-1', firstName: 'Mina', lastName: 'Santos' },
+        resident: { id: 'resident-1', firstName: 'Mina', lastName: 'Santos' },
         unit: { id: 'unit-1', unitNo: '108', property: { id: 'property-1', name: 'Brickstone' } },
       }));
 
@@ -294,7 +294,7 @@ describe('LeasesService', () => {
         rentFloorAreaSqm: null,
         rentRatePerSqm: null,
         ...data,
-        tenant: { id: 'tenant-1', firstName: 'Mina', lastName: 'Santos' },
+        resident: { id: 'resident-1', firstName: 'Mina', lastName: 'Santos' },
         unit: { id: 'unit-1', unitNo: '101', property: { id: 'property-1', name: 'Brickstone' } },
       }));
 

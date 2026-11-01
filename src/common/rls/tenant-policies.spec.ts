@@ -5,7 +5,7 @@ describe('tenant RLS policies', () => {
   const sql = readFileSync(join(__dirname, '../../../prisma/rls/tenant-policies.sql'), 'utf8');
 
   it.each([
-    'tenant_accounts',
+    'resident_accounts',
     'payment_destinations',
     'payment_submissions',
     'vehicle_types',

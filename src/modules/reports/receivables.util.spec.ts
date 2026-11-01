@@ -11,8 +11,8 @@ const bill = (overrides: Partial<OutstandingBill> = {}): OutstandingBill => {
   sequence += 1;
   return {
     billId: `bill-${sequence}`,
-    tenantId: 't1',
-    tenantName: 'Ana Reyes',
+    residentId: 't1',
+    residentName: 'Ana Reyes',
     contactNo: '09171234567',
     leaseId: 'lease-1',
     unitId: 'unit-1',
@@ -115,26 +115,26 @@ describe('receivables.util', () => {
     it('orders tenants by overdue exposure so the worst debt leads the worklist', () => {
       const report = buildAgingDetail(
         [
-          bill({ tenantId: 't1', tenantName: 'Ana Reyes', amount: new Prisma.Decimal('1000') }),
-          bill({ tenantId: 't2', tenantName: 'Ben Cruz', amount: new Prisma.Decimal('9000') }),
-          bill({ tenantId: 't3', tenantName: 'Cy Dela Cruz', amount: new Prisma.Decimal('5000') }),
+          bill({ residentId: 't1', residentName: 'Ana Reyes', amount: new Prisma.Decimal('1000') }),
+          bill({ residentId: 't2', residentName: 'Ben Cruz', amount: new Prisma.Decimal('9000') }),
+          bill({ residentId: 't3', residentName: 'Cy Dela Cruz', amount: new Prisma.Decimal('5000') }),
         ],
         ASOF,
       );
 
-      expect(report.groups.map((group) => group.tenantName)).toEqual(['Ben Cruz', 'Cy Dela Cruz', 'Ana Reyes']);
+      expect(report.groups.map((group) => group.residentName)).toEqual(['Ben Cruz', 'Cy Dela Cruz', 'Ana Reyes']);
     });
 
     it('does not let a large not-yet-due balance outrank real arrears', () => {
       const report = buildAgingDetail(
         [
-          bill({ tenantId: 't1', tenantName: 'Big But Current', dueDate: utc('2026-12-20'), amount: new Prisma.Decimal('90000') }),
-          bill({ tenantId: 't2', tenantName: 'Small But Late', dueDate: utc('2026-08-01'), amount: new Prisma.Decimal('1200') }),
+          bill({ residentId: 't1', residentName: 'Big But Current', dueDate: utc('2026-12-20'), amount: new Prisma.Decimal('90000') }),
+          bill({ residentId: 't2', residentName: 'Small But Late', dueDate: utc('2026-08-01'), amount: new Prisma.Decimal('1200') }),
         ],
         ASOF,
       );
 
-      expect(report.groups[0].tenantName).toBe('Small But Late');
+      expect(report.groups[0].residentName).toBe('Small But Late');
       expect(report.groups[1].overdue).toBe('0.00');
       expect(report.groups[1].oldestDaysOverdue).toBe(0);
     });
@@ -154,11 +154,11 @@ describe('receivables.util', () => {
 
     it('counts tenants and bills for the report header', () => {
       const report = buildAgingDetail(
-        [bill({ tenantId: 't1', tenantName: 'Ana' }), bill({ tenantId: 't1', tenantName: 'Ana' }), bill({ tenantId: 't2', tenantName: 'Ben' })],
+        [bill({ residentId: 't1', residentName: 'Ana' }), bill({ residentId: 't1', residentName: 'Ana' }), bill({ residentId: 't2', residentName: 'Ben' })],
         ASOF,
       );
 
-      expect(report.tenantCount).toBe(2);
+      expect(report.residentCount).toBe(2);
       expect(report.billCount).toBe(3);
     });
 
@@ -173,16 +173,16 @@ describe('receivables.util', () => {
       expect(report.total).toBe('0.00');
       expect(report.overdue).toBe('0.00');
       expect(report.buckets['90+']).toBe('0.00');
-      expect(report.tenantCount).toBe(0);
+      expect(report.residentCount).toBe(0);
     });
   });
 
   describe('buildAgingSummary', () => {
     it('agrees with the detail it summarises', () => {
       const bills = [
-        bill({ tenantId: 't1', tenantName: 'Ana Reyes', dueDate: utc('2026-10-01'), amount: new Prisma.Decimal('7500.25') }),
-        bill({ tenantId: 't2', tenantName: 'Ben Cruz', dueDate: utc('2026-12-10'), amount: new Prisma.Decimal('3000') }),
-        bill({ tenantId: 't2', tenantName: 'Ben Cruz', dueDate: utc('2026-06-01'), amount: new Prisma.Decimal('900.75') }),
+        bill({ residentId: 't1', residentName: 'Ana Reyes', dueDate: utc('2026-10-01'), amount: new Prisma.Decimal('7500.25') }),
+        bill({ residentId: 't2', residentName: 'Ben Cruz', dueDate: utc('2026-12-10'), amount: new Prisma.Decimal('3000') }),
+        bill({ residentId: 't2', residentName: 'Ben Cruz', dueDate: utc('2026-06-01'), amount: new Prisma.Decimal('900.75') }),
       ];
 
       const summary = buildAgingSummary(bills, ASOF);
@@ -191,12 +191,12 @@ describe('receivables.util', () => {
       expect(summary.total).toBe(detail.total);
       expect(summary.overdue).toBe(detail.overdue);
       expect(summary.buckets).toEqual(detail.buckets);
-      expect(summary.groups.map((group) => group.tenantName)).toEqual(
-        detail.groups.map((group) => group.tenantName),
+      expect(summary.groups.map((group) => group.residentName)).toEqual(
+        detail.groups.map((group) => group.residentName),
       );
     });
 
-    it('drops the individual bills but keeps the per-tenant columns', () => {
+    it('drops the individual bills but keeps the per-resident columns', () => {
       const summary = buildAgingSummary([bill()], ASOF);
 
       expect(summary.groups[0]).not.toHaveProperty('rows');

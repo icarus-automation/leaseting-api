@@ -16,8 +16,8 @@ const params = z.object({
   search: searchSchema,
 });
 
-export const tenantAccountDataset = defineDataset({
-  id: 'tenant_account',
+export const residentAccountDataset = defineDataset({
+  id: 'resident_account',
   title: 'Tenant Balance and Payment History',
   summary:
     'One named tenant\'s exact current balance and recent confirmed payment history, including ' +
@@ -25,7 +25,7 @@ export const tenantAccountDataset = defineDataset({
   paramsDoc: 'search (tenant name, required), asOf (yyyy-mm-dd, defaults to today)',
   params,
   columns: [
-    { id: 'tenantName', header: 'Tenant', kind: 'text' },
+    { id: 'residentName', header: 'Tenant', kind: 'text' },
     { id: 'propertyName', header: 'Property', kind: 'text' },
     { id: 'unitNo', header: 'Unit', kind: 'text' },
     { id: 'balanceAsOf', header: 'Balance As Of', kind: 'date' },
@@ -38,7 +38,7 @@ export const tenantAccountDataset = defineDataset({
     { id: 'referenceNo', header: 'Reference', kind: 'text' },
   ],
   defaultColumns: [
-    'tenantName',
+    'residentName',
     'unitNo',
     'currentBalance',
     'paidOn',
@@ -58,8 +58,8 @@ export const tenantAccountDataset = defineDataset({
     if (!filters.search) return [];
 
     const asOf = resolveAsOf(filters.asOf);
-    const candidates = await client.tenant.findMany({
-      where: propertyScope.tenantWhere({ organizationId, ...nameWhere(filters.search) }),
+    const candidates = await client.resident.findMany({
+      where: propertyScope.residentWhere({ organizationId, ...nameWhere(filters.search) }),
       orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
       take: 10,
       select: {
@@ -79,17 +79,17 @@ export const tenantAccountDataset = defineDataset({
         },
       },
     });
-    const tenant = pickTenant(candidates, filters.search);
-    if (!tenant) return [];
+    const resident = pickResident(candidates, filters.search);
+    if (!resident) return [];
 
     const [outstanding, payments] = await Promise.all([
-      fetchOutstandingBills(client, { organizationId, asOf, tenantId: tenant.id, propertyScope }),
+      fetchOutstandingBills(client, { organizationId, asOf, residentId: resident.id, propertyScope }),
       client.payment.findMany({
         where: propertyScope.paymentWhere({
           organizationId,
           paidOn: { lte: asOf },
           ...CONFIRMED_PAYMENT_WHERE,
-          bill: { lease: { tenantId: tenant.id } },
+          bill: { lease: { residentId: resident.id } },
         }),
         orderBy: [{ paidOn: 'desc' }, { createdAt: 'desc' }],
         take: limit,
@@ -108,14 +108,14 @@ export const tenantAccountDataset = defineDataset({
       0,
     );
     const lease =
-      tenant.leases.find(
+      resident.leases.find(
         (candidate) =>
           candidate.terminatedAt === null &&
           candidate.startDate <= asOf &&
           candidate.endDate >= asOf,
-      ) ?? tenant.leases[0];
+      ) ?? resident.leases[0];
     const identity = {
-      tenantName: fullName(tenant),
+      residentName: fullName(resident),
       propertyName: lease?.unit.property.name ?? null,
       unitNo: lease?.unit.unitNo ?? null,
     };
@@ -150,7 +150,7 @@ export const tenantAccountDataset = defineDataset({
   },
 });
 
-function pickTenant<
+function pickResident<
   T extends { firstName: string; lastName: string },
 >(candidates: T[], search: string): T | null {
   const wanted = normalizeName(search);

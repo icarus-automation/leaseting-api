@@ -42,7 +42,7 @@ describe('PaymentSubmissionsService', () => {
     amount: new Prisma.Decimal(40),
     paidOn: new Date('2026-08-01'),
     referenceNo: null,
-    tenantNote: null,
+    residentNote: null,
     destinationName: 'GCash',
     accountName: 'Ada',
     accountNumber: '0917',
@@ -53,13 +53,13 @@ describe('PaymentSubmissionsService', () => {
     cancelledAt: null,
     billId: 'bill-1',
     leaseId: 'lease-1',
-    tenantId: 'tenant-1',
+    residentId: 'resident-1',
     proofKey: 'payment-proofs/a.png',
     proofMime: 'image/png',
     proofBytes: 12,
     createdAt: new Date(),
     updatedAt: new Date(),
-    tenant: { id: 'tenant-1', firstName: 'Ada', lastName: 'Lovelace' },
+    resident: { id: 'resident-1', firstName: 'Ada', lastName: 'Lovelace' },
     bill: {
       id: 'bill-1',
       type: 'RENT',
@@ -76,7 +76,7 @@ describe('PaymentSubmissionsService', () => {
   it('rejects cancellation by a different tenant', async () => {
     client.paymentSubmission.findFirst.mockResolvedValue(submission);
 
-    await expect(service.cancelTenantSubmission('other-tenant', 'sub-1')).rejects.toBeInstanceOf(
+    await expect(service.cancelResidentSubmission('other-resident', 'sub-1')).rejects.toBeInstanceOf(
       ForbiddenException,
     );
   });
@@ -89,7 +89,7 @@ describe('PaymentSubmissionsService', () => {
       cancelledAt: new Date(),
     });
 
-    const result = await service.cancelTenantSubmission('tenant-1', 'sub-1');
+    const result = await service.cancelResidentSubmission('resident-1', 'sub-1');
 
     expect(result.status).toBe(PaymentSubmissionStatus.CANCELLED);
     expect(storage.deleteObject).not.toHaveBeenCalled();
@@ -122,8 +122,8 @@ describe('PaymentSubmissionsService', () => {
     tx.paymentSubmission.create.mockRejectedValue(unique);
 
     await expect(
-      service.createTenantSubmission(
-        'tenant-1',
+      service.createResidentSubmission(
+        'resident-1',
         {
           billId: 'bill-1',
           destinationId: 'dest-1',
@@ -150,8 +150,8 @@ describe('PaymentSubmissionsService', () => {
     tx.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(0) } });
     tx.paymentSubmission.create.mockResolvedValue(submission);
 
-    await service.createTenantSubmission(
-      'tenant-1',
+    await service.createResidentSubmission(
+      'resident-1',
       { billId: 'bill-1', destinationId: 'dest-1', amount: 40, paidOn: '2026-08-01' },
       { mimetype: 'image/png', size: 12 } as Express.Multer.File,
     );
@@ -259,7 +259,7 @@ describe('PaymentSubmissionsService', () => {
       id: 'bill-1',
       amount: new Prisma.Decimal(100),
       status: 'UNPAID',
-      lease: { tenantId: 'tenant-1' },
+      lease: { residentId: 'resident-1' },
     });
     tx.bill.count.mockResolvedValue(0);
     tx.payment.aggregate

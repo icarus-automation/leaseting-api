@@ -2,7 +2,7 @@ import { createAccessControl } from 'better-auth/plugins/access';
 import type { Role } from 'better-auth/plugins/access';
 import { adminAc, defaultStatements, memberAc, ownerAc } from 'better-auth/plugins/organization/access';
 
-import { OrganizationMemberRole, PARKING_ATTENDANT_ROLE, TENANT_ROLE } from './organization-roles';
+import { OrganizationMemberRole, PARKING_ATTENDANT_ROLE, RESIDENT_ROLE } from './organization-roles';
 
 /**
  * Every staff permission, as `area: actions`. A permission code is
@@ -14,7 +14,7 @@ import { OrganizationMemberRole, PARKING_ATTENDANT_ROLE, TENANT_ROLE } from './o
 export const PERMISSION_STATEMENT = {
   properties: ['view', 'manage'],
   units: ['view', 'manage'],
-  tenants: ['view', 'manage', 'manage_access'],
+  residents: ['view', 'manage', 'manage_access'],
   leases: ['view', 'manage'],
   bills: ['view', 'manage'],
   soa: ['view', 'manage'],
@@ -53,7 +53,7 @@ export function isPermission(code: string): code is Permission {
 /** UI sections, in display order. */
 export const PERMISSION_GROUPS = [
   { id: 'properties', label: 'Properties' },
-  { id: 'tenants', label: 'Tenants and leases' },
+  { id: 'residents', label: 'Tenants and leases' },
   { id: 'billing', label: 'Billing' },
   { id: 'payments', label: 'Payments' },
   { id: 'maintenance', label: 'Maintenance' },
@@ -113,36 +113,36 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
     scopable: true,
     grantable: true,
   },
-  'tenants:view': {
-    group: 'tenants',
+  'residents:view': {
+    group: 'residents',
     label: 'View tenants',
     description: 'See tenant profiles, payment risk, and Residence Care access.',
     scopable: true,
     grantable: true,
   },
-  'tenants:manage': {
-    group: 'tenants',
+  'residents:manage': {
+    group: 'residents',
     label: 'Manage tenants',
     description: 'Add, edit, and archive tenants, and upload or delete their documents.',
     scopable: true,
     grantable: true,
   },
-  'tenants:manage_access': {
-    group: 'tenants',
+  'residents:manage_access': {
+    group: 'residents',
     label: 'Manage Residence Care access',
     description: "Turn on, reset, disable, or restore a tenant's Residence Care login.",
     scopable: true,
     grantable: true,
   },
   'leases:view': {
-    group: 'tenants',
+    group: 'residents',
     label: 'View leases',
     description: 'See leases and move-in onboardings.',
     scopable: true,
     grantable: true,
   },
   'leases:manage': {
-    group: 'tenants',
+    group: 'residents',
     label: 'Manage leases',
     description:
       'Create, edit, and terminate leases, and run move-in onboardings. Finishing an onboarding posts the opening bills and move-in payments.',
@@ -365,8 +365,8 @@ const MEMBER_PERMISSIONS: readonly Permission[] = [
   'properties:manage',
   'units:view',
   'units:manage',
-  'tenants:view',
-  'tenants:manage',
+  'residents:view',
+  'residents:manage',
   'leases:view',
   'leases:manage',
   'bills:view',
@@ -433,7 +433,7 @@ const NO_ORGANIZATION_PERMISSIONS = {
 } as const;
 
 // Audience roles: Residence Care and the parking terminal. Never staff.
-export const tenantRole = organizationAc.newRole({ ...NO_ORGANIZATION_PERMISSIONS });
+export const residentRole = organizationAc.newRole({ ...NO_ORGANIZATION_PERMISSIONS });
 
 export const parkingAttendantRole = organizationAc.newRole({ ...NO_ORGANIZATION_PERMISSIONS });
 
@@ -441,7 +441,7 @@ export const ORGANIZATION_ROLES = {
   owner: ownerRole,
   admin: adminRole,
   member: memberRole,
-  [TENANT_ROLE]: tenantRole,
+  [RESIDENT_ROLE]: residentRole,
   [PARKING_ATTENDANT_ROLE]: parkingAttendantRole,
 } satisfies Record<OrganizationMemberRole, Role>;
 
@@ -453,7 +453,7 @@ export const ROLE_METADATA: Record<OrganizationMemberRole, { label: string; desc
     description:
       'Day-to-day work. Recording, approving, and voiding payments, payment destinations, parking voids and shift confirmations, app logins, the team, and the organization profile stay with owners and admins.',
   },
-  [TENANT_ROLE]: { label: 'Tenant', description: 'Residence Care app only. Cannot be given to staff.' },
+  [RESIDENT_ROLE]: { label: 'Resident', description: 'Residence Care app only. Cannot be given to staff.' },
   [PARKING_ATTENDANT_ROLE]: {
     label: 'Parking attendant',
     description: 'Parking terminal app only. Cannot be given to staff.',

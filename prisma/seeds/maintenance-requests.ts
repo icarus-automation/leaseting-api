@@ -11,50 +11,60 @@ interface DemoRequest {
   title: string;
   notes: string;
   filedHoursAgo: number;
-  startedHoursAgo?: number;
+  startedHoursAgo: number;
+  resolvedHoursAgo: number;
+  resolveNote: string;
 }
 
-type SampleOutcome = 'added' | 'already there' | 'skipped, no active lease';
+type SampleOutcome = 'added' | 'refreshed' | 'skipped, no active lease';
 
 const DEMO_REQUESTS: DemoRequest[] = [
   {
     unitNo: '106',
     title: 'Bathroom faucet keeps dripping',
     notes: 'The cold tap in the bathroom drips all night even when it is closed tight. Started two days ago.',
-    filedHoursAgo: 20,
+    filedHoursAgo: 54,
+    startedHoursAgo: 30,
+    resolvedHoursAgo: 26,
+    resolveNote: 'Replaced the worn cartridge and O-ring, then tested both taps for 10 minutes. No drip found.',
   },
   {
-    unitNo: '101',
+    unitNo: '104',
     title: 'Aircon leaking water inside the room',
     notes: 'Water drips from the bottom of the window aircon onto the floor after about an hour of use.',
-    filedHoursAgo: 72,
-    startedHoursAgo: 50,
+    filedHoursAgo: 110,
+    startedHoursAgo: 82,
+    resolvedHoursAgo: 76,
+    resolveNote: 'Cleared the condensate drain, cleaned the drip pan, and test-ran the unit for 45 minutes with no leak.',
   },
 ];
 
 function buildRequest(
   request: DemoRequest,
   organizationId: string,
-  lease: { id: string; unitId: string; tenantId: string },
+  lease: { id: string; unitId: string; residentId: string },
   staffUserId: string | null,
 ): Prisma.MaintenanceRequestUncheckedCreateInput {
   const now = Date.now();
   const filedAt = new Date(now - request.filedHoursAgo * HOUR_MS);
-  const startedAt =
-    request.startedHoursAgo === undefined ? null : new Date(now - request.startedHoursAgo * HOUR_MS);
+  const startedAt = new Date(now - request.startedHoursAgo * HOUR_MS);
+  const resolvedAt = new Date(now - request.resolvedHoursAgo * HOUR_MS);
 
   return {
     organizationId,
-    tenantId: lease.tenantId,
+    residentId: lease.residentId,
     leaseId: lease.id,
     unitId: lease.unitId,
     title: request.title,
     notes: request.notes,
-    status: startedAt ? MaintenanceRequestStatus.IN_PROGRESS : MaintenanceRequestStatus.OPEN,
+    status: MaintenanceRequestStatus.RESOLVED,
+    resolveNote: request.resolveNote,
     startedAt,
-    startedByUserId: startedAt ? staffUserId : null,
+    startedByUserId: staffUserId,
+    resolvedAt,
+    resolvedByUserId: staffUserId,
     createdAt: filedAt,
-    updatedAt: startedAt ?? filedAt,
+    updatedAt: resolvedAt,
   };
 }
 
@@ -71,17 +81,21 @@ async function ensureDemoRequest(
       unit: { unitNo: request.unitNo, property: { name: propertyName } },
       ...activeLeaseFilter(dateOnly(new Date())),
     },
-    select: { id: true, unitId: true, tenantId: true },
+    select: { id: true, unitId: true, residentId: true },
   });
   if (!lease) return 'skipped, no active lease';
 
   const existing = await tx.maintenanceRequest.findFirst({
-    where: { organizationId, unitId: lease.unitId, title: request.title },
+    where: { organizationId, title: request.title },
     select: { id: true },
   });
-  if (existing) return 'already there';
+  const data = buildRequest(request, organizationId, lease, staffUserId);
+  if (existing) {
+    await tx.maintenanceRequest.update({ where: { id: existing.id }, data });
+    return 'refreshed';
+  }
 
-  await tx.maintenanceRequest.create({ data: buildRequest(request, organizationId, lease, staffUserId) });
+  await tx.maintenanceRequest.create({ data });
   return 'added';
 }
 
@@ -97,7 +111,8 @@ export async function seedMaintenanceRequestDemo(organizationSlug: string, prope
   const outcomes = await prisma.$transaction(async (tx) => {
     await useOrganizationContext({ tx, organizationId: organization.id });
     const staff = await tx.member.findFirst({
-      where: { organizationId: organization.id, role: 'admin' },
+      where: { organizationId: organization.id, role: { in: ['owner', 'admin'] } },
+      orderBy: { createdAt: 'asc' },
       select: { userId: true },
     });
 
@@ -109,5 +124,5 @@ export async function seedMaintenanceRequestDemo(organizationSlug: string, prope
     return results;
   });
 
-  console.log(`Maintenance request samples (106 open, 101 in progress): ${outcomes.join(' · ')}.`);
+  console.log(`Maintenance request samples (106 and 104 resolved): ${outcomes.join(' · ')}.`);
 }

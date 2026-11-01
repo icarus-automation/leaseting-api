@@ -7,7 +7,7 @@ import { ArAgingQueryDTO } from './dto/ar-aging-query.dto';
 import { CollectionsQueryDTO } from './dto/collections-query.dto';
 import { DelinquencyQueryDTO } from './dto/delinquency-query.dto';
 import { ParkingReportQueryDTO } from './dto/parking-report-query.dto';
-import { RevenueByTenantQueryDTO } from './dto/revenue-by-tenant-query.dto';
+import { RevenueByResidentQueryDTO } from './dto/revenue-by-resident-query.dto';
 import { ParkingReportsService } from './parking-reports.service';
 import {
   ParkingRevenueReport,
@@ -17,7 +17,7 @@ import {
 import { ReceivablesService } from './receivables.service';
 import { ArAgingDetail, ArAgingSummary } from './receivables.util';
 import { AgingBucket, CollectionsMonth, PropertyOccupancy, ReportsService } from './reports.service';
-import { RevenueByTenantReport } from './revenue-by-tenant.util';
+import { RevenueByResidentReport } from './revenue-by-resident.util';
 
 @Controller('reports')
 export class ReportsController {
@@ -46,10 +46,10 @@ export class ReportsController {
     return this.reportsService.getOccupancy();
   }
 
-  @Get('revenue-by-tenant')
+  @Get('revenue-by-resident')
   @RequirePermission('reports:view')
-  async getRevenueByTenant(@Query() query: RevenueByTenantQueryDTO): Promise<RevenueByTenantReport> {
-    return this.reportsService.getRevenueByTenant(query);
+  async getRevenueByResident(@Query() query: RevenueByResidentQueryDTO): Promise<RevenueByResidentReport> {
+    return this.reportsService.getRevenueByResident(query);
   }
 
   @Get('ar-aging/summary')

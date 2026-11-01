@@ -5,35 +5,35 @@ import type { PropertyScope } from '../../core/auth/property-scope';
 import type { TenantClient } from '../../core/database/tenant-context';
 import { fetchOutstandingBills } from './receivables.query';
 
-export interface TenantArrearsFilter {
+export interface ResidentArrearsFilter {
   asOf: Date;
   billType?: BillType;
   overdueOnly?: boolean;
   propertyId?: string;
-  tenantIds?: string[];
+  residentIds?: string[];
   /** Only bills at the caller's properties. Left out: every property. */
   propertyScope?: PropertyScope;
 }
 
-export interface TenantArrears {
-  tenantId: string;
+export interface ResidentArrears {
+  residentId: string;
   balance: Prisma.Decimal;
   billCount: number;
   maxDaysOverdue: number;
 }
 
-export async function fetchTenantArrears(
+export async function fetchResidentArrears(
   client: TenantClient,
-  filter: TenantArrearsFilter,
-): Promise<Map<string, TenantArrears>> {
+  filter: ResidentArrearsFilter,
+): Promise<Map<string, ResidentArrears>> {
   const bills = await fetchOutstandingBills(client, {
     asOf: filter.asOf,
     propertyId: filter.propertyId,
-    tenantIds: filter.tenantIds,
+    residentIds: filter.residentIds,
     propertyScope: filter.propertyScope,
   });
 
-  const arrears = new Map<string, TenantArrears>();
+  const arrears = new Map<string, ResidentArrears>();
 
   for (const bill of bills) {
     if (filter.billType && bill.type !== filter.billType) continue;
@@ -41,12 +41,12 @@ export async function fetchTenantArrears(
     const daysOverdue = daysBetweenUtc(bill.dueDate, filter.asOf);
     if (filter.overdueOnly && daysOverdue <= 0) continue;
 
-    const existing = arrears.get(bill.tenantId);
+    const existing = arrears.get(bill.residentId);
     const balance = bill.amount.minus(bill.paid);
 
     if (!existing) {
-      arrears.set(bill.tenantId, {
-        tenantId: bill.tenantId,
+      arrears.set(bill.residentId, {
+        residentId: bill.residentId,
         balance,
         billCount: 1,
         maxDaysOverdue: Math.max(daysOverdue, 0),
@@ -62,12 +62,12 @@ export async function fetchTenantArrears(
   return arrears;
 }
 
-export function tenantIdsOwingAtLeast(
-  arrears: Map<string, TenantArrears>,
+export function residentIdsOwingAtLeast(
+  arrears: Map<string, ResidentArrears>,
   minBalance: number,
 ): string[] {
   const floor = new Prisma.Decimal(minBalance);
   return [...arrears.values()]
     .filter((entry) => entry.balance.greaterThanOrEqualTo(floor))
-    .map((entry) => entry.tenantId);
+    .map((entry) => entry.residentId);
 }

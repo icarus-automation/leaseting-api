@@ -4,7 +4,7 @@ import { Reflector } from '@nestjs/core';
 import { PrismaService } from '../database/prisma.service';
 import { ALLOWED_AUDIENCES_KEY } from './allow-audience.decorator';
 import { AudienceGuard } from './audience.guard';
-import { AUDIENCE_REJECTION, PARKING_ATTENDANT_ROLE, TENANT_ROLE } from './organization-roles';
+import { AUDIENCE_REJECTION, PARKING_ATTENDANT_ROLE, RESIDENT_ROLE } from './organization-roles';
 
 describe('AudienceGuard', () => {
   const reflector = { getAllAndOverride: jest.fn() };
@@ -45,10 +45,10 @@ describe('AudienceGuard', () => {
 
   it('denies tenant sessions on staff endpoints', async () => {
     routeMetadata({});
-    prisma.member.findFirst.mockResolvedValue({ role: TENANT_ROLE });
+    prisma.member.findFirst.mockResolvedValue({ role: RESIDENT_ROLE });
 
     await expect(guard.canActivate(context as never)).rejects.toBeInstanceOf(ForbiddenException);
-    await expect(guard.canActivate(context as never)).rejects.toThrow(AUDIENCE_REJECTION.tenant);
+    await expect(guard.canActivate(context as never)).rejects.toThrow(AUDIENCE_REJECTION.resident);
   });
 
   it('denies parking attendant sessions on staff endpoints', async () => {
@@ -60,14 +60,14 @@ describe('AudienceGuard', () => {
   });
 
   it('allows an audience the route opted into', async () => {
-    routeMetadata({ [ALLOWED_AUDIENCES_KEY]: ['tenant', 'parking'] });
+    routeMetadata({ [ALLOWED_AUDIENCES_KEY]: ['resident', 'parking'] });
     prisma.member.findFirst.mockResolvedValue({ role: PARKING_ATTENDANT_ROLE });
 
     await expect(guard.canActivate(context as never)).resolves.toBe(true);
   });
 
   it('does not let one dedicated app opt-in cover another', async () => {
-    routeMetadata({ [ALLOWED_AUDIENCES_KEY]: ['tenant'] });
+    routeMetadata({ [ALLOWED_AUDIENCES_KEY]: ['resident'] });
     prisma.member.findFirst.mockResolvedValue({ role: PARKING_ATTENDANT_ROLE });
 
     await expect(guard.canActivate(context as never)).rejects.toThrow(AUDIENCE_REJECTION.parking);

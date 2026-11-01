@@ -21,7 +21,7 @@ export const outstandingBalanceDataset = defineDataset({
   params,
   columns: [
     { id: 'asOf', header: 'As Of', kind: 'date' },
-    { id: 'tenantCount', header: 'Tenants', kind: 'number' },
+    { id: 'residentCount', header: 'Tenants', kind: 'number' },
     { id: 'billCount', header: 'Open Bills', kind: 'number' },
     { id: 'balance', header: 'Outstanding Balance', kind: 'money' },
     { id: 'oldestDueDate', header: 'Oldest Due Date', kind: 'date' },
@@ -29,7 +29,7 @@ export const outstandingBalanceDataset = defineDataset({
   ],
   defaultColumns: [
     'asOf',
-    'tenantCount',
+    'residentCount',
     'billCount',
     'balance',
     'oldestDueDate',
@@ -53,18 +53,18 @@ export const outstandingBalanceDataset = defineDataset({
 
     let balance = new Prisma.Decimal(0);
     let oldestDueDate: Date | null = null;
-    const tenantIds = new Set<string>();
+    const residentIds = new Set<string>();
 
     for (const bill of bills) {
       balance = balance.plus(bill.amount.minus(bill.paid));
-      tenantIds.add(bill.tenantId);
+      residentIds.add(bill.residentId);
       if (oldestDueDate === null || bill.dueDate < oldestDueDate) oldestDueDate = bill.dueDate;
     }
 
     return [
       {
         asOf,
-        tenantCount: tenantIds.size,
+        residentCount: residentIds.size,
         billCount: bills.length,
         balance: balance.toNumber(),
         oldestDueDate,

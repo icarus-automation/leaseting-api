@@ -26,7 +26,7 @@ export class FilterBillsDTO extends PaginationQueryDTO {
 
   @IsOptional()
   @IsUUID()
-  tenantId?: string;
+  residentId?: string;
 
   @IsOptional()
   @IsUUID()

@@ -132,7 +132,7 @@ export function planPrompt(today: string): string {
     '- Only use filters listed for the dataset you picked. Omit anything you are unsure of.',
     '- When the request names a person, put that name in `search` exactly as the user wrote',
     '  it. Do not correct spelling and do not guess at a different person.',
-    '- Never invent a propertyId or tenantId. You have not been shown any; leave them out and',
+    '- Never invent a propertyId or residentId. You have not been shown any; leave them out and',
     '  the request stays unfiltered, which is recoverable. A wrong one silently returns nothing.',
     '- Dates are yyyy-mm-dd.',
     '- The user asking for archived, former, past, terminated or expired records is a filter,',

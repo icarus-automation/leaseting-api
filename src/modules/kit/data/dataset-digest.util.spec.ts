@@ -40,7 +40,7 @@ describe('buildDigest', () => {
   });
 
   it('clips a runaway cell so one long note cannot crowd out the rows', () => {
-    const digest = buildDigest(fixtureResult([fixtureRow({ tenantName: 'x'.repeat(200) })]));
+    const digest = buildDigest(fixtureResult([fixtureRow({ residentName: 'x'.repeat(200) })]));
     expect(digest).toContain('…');
     expect(digest.split('\n').every((line) => line.length < 200)).toBe(true);
   });

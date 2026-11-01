@@ -15,7 +15,7 @@ import { applyDateWindow, applyFilter, createTranslation } from '../grid-transla
 import { applyProperty } from '../property-match.util';
 
 const schema = z.object({
-  tenant: textFilter,
+  resident: textFilter,
   property: textFilter,
   status: z.enum(BillStatus).optional().catch(undefined),
   type: z.enum(BillType).optional().catch(undefined),
@@ -44,7 +44,7 @@ export const billsGrid = defineGrid({
   schema,
 
   fieldDocs: [
-    'tenant — part of the billed tenant\'s name',
+    'resident — part of the billed tenant\'s name',
     'property — the property or city the unit is in, as the user said it',
     'status — UNPAID | PAID',
     `type — ${Object.values(BillType).join(' | ')}`,
@@ -60,13 +60,13 @@ export const billsGrid = defineGrid({
     '"electric bills due this August" (today 2026-08-24)',
     '  -> {"type":"ELECTRICITY","dueFrom":"2026-08-01","dueTo":"2026-08-31"}',
     '"what is late" -> {"overdue":true}',
-    '"rent under 5k for santos" -> {"type":"RENT","amountMax":5000,"tenant":"santos"}',
+    '"rent under 5k for santos" -> {"type":"RENT","amountMax":5000,"resident":"santos"}',
   ].join('\n'),
 
   translate(parsed, references): GridTranslation {
     const translation = createTranslation();
 
-    if (parsed.tenant) applyFilter(translation, 'q', parsed.tenant, 'Tenant');
+    if (parsed.resident) applyFilter(translation, 'q', parsed.resident, 'Tenant');
     applyProperty(translation, parsed.property, references);
 
     if (parsed.type) {

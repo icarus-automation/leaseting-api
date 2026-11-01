@@ -77,7 +77,7 @@ const cases: { name: string; facts: GoogleSignInFacts; expected: GoogleSignInDec
   {
     name: 'tenant email refuses not a staff account',
     facts: facts({
-      memberships: [membership({ role: 'tenant', status: MemberStatus.ACTIVE })],
+      memberships: [membership({ role: 'resident', status: MemberStatus.ACTIVE })],
       token: tokenFor(invited),
     }),
     expected: { kind: 'refuse', message: GOOGLE_SIGN_IN_ERROR.notStaff },
@@ -163,7 +163,7 @@ const cases: { name: string; facts: GoogleSignInFacts; expected: GoogleSignInDec
   },
   {
     name: 'a dedicated-app invitation role is not a staff account',
-    facts: facts({ token: tokenFor(invitation({ status: 'pending', role: 'tenant' })) }),
+    facts: facts({ token: tokenFor(invitation({ status: 'pending', role: 'resident' })) }),
     expected: { kind: 'refuse', message: GOOGLE_SIGN_IN_ERROR.notStaff },
   },
   {

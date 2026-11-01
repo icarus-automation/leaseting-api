@@ -36,23 +36,23 @@ export class DelinquencyService {
     const logs = await this.reminderLogs(bills);
 
     const matured = bills.filter((bill) => bill.dueDate <= asOf);
-    const tenants = buildProfiles(matured, logs, asOf);
+    const residents = buildProfiles(matured, logs, asOf);
 
     return {
       asOf: toDateOnly(asOf),
       windowFrom: toDateOnly(windowFrom),
       months: query.months,
-      tenants,
+      residents,
       effectiveness: buildEffectiveness(bills, logs),
       effectivenessWindowDays: REMINDER_ATTRIBUTION_DAYS,
       totals: {
-        tenantCount: tenants.length,
-        chronicCount: tenants.filter((tenant) => tenant.tier === 'chronic').length,
-        criticalCount: tenants.filter((tenant) => tenant.tier === 'critical').length,
-        openOverdue: tenants
-          .reduce((sum, tenant) => sum.plus(tenant.openOverdueAmount), new Prisma.Decimal(0))
+        residentCount: residents.length,
+        chronicCount: residents.filter((resident) => resident.tier === 'chronic').length,
+        criticalCount: residents.filter((resident) => resident.tier === 'critical').length,
+        openOverdue: residents
+          .reduce((sum, resident) => sum.plus(resident.openOverdueAmount), new Prisma.Decimal(0))
           .toFixed(2),
-        remindersSent: tenants.reduce((count, tenant) => count + tenant.remindersSent, 0),
+        remindersSent: residents.reduce((count, resident) => count + resident.remindersSent, 0),
       },
       smsEnabled: this.sms.isConfigured,
     };
@@ -74,7 +74,7 @@ export class DelinquencyService {
         payments: { where: CONFIRMED_PAYMENT_WHERE, select: { amount: true, paidOn: true } },
         lease: {
           select: {
-            tenant: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
+            resident: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
             unit: { select: { unitNo: true, property: { select: { name: true } } } },
           },
         },
@@ -83,9 +83,9 @@ export class DelinquencyService {
 
     return bills.map((bill) => ({
       billId: bill.id,
-      tenantId: bill.lease.tenant.id,
-      tenantName: fullName(bill.lease.tenant),
-      contactNo: bill.lease.tenant.contactNo,
+      residentId: bill.lease.resident.id,
+      residentName: fullName(bill.lease.resident),
+      contactNo: bill.lease.resident.contactNo,
       unitLabel: unitLabel(bill.lease.unit.unitNo, bill.lease.unit.property.name),
       billLabel: billMemo(bill.type, bill.billingPeriod, bill.notes),
       dueDate: bill.dueDate,
@@ -115,7 +115,7 @@ export class DelinquencyService {
       return {
         id: log.id,
         billId: log.billId,
-        tenantId: bill?.tenantId ?? null,
+        residentId: bill?.residentId ?? null,
         stage: log.reminderStage ?? 'DUE',
         status: log.status,
         origin: log.origin,

@@ -62,9 +62,9 @@ describe('UsersController', () => {
   });
 
   it('labels a tenant membership as the tenant audience', async () => {
-    await expect(getCurrentUser({ role: 'tenant' })).resolves.toMatchObject({
-      audience: 'tenant',
-      organizationRole: 'tenant',
+    await expect(getCurrentUser({ role: 'resident' })).resolves.toMatchObject({
+      audience: 'resident',
+      organizationRole: 'resident',
     });
   });
 
@@ -104,7 +104,7 @@ describe('UsersController', () => {
       expect(me.permissions).not.toEqual(expect.arrayContaining(['payments:void']));
     });
 
-    it.each(['tenant', 'parking_attendant'])('gives the %s app account no permissions', async (role) => {
+    it.each(['resident', 'parking_attendant'])('gives the %s app account no permissions', async (role) => {
       await expect(getCurrentUser({ role })).resolves.toMatchObject({ permissions: [] });
     });
 

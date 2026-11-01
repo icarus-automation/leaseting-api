@@ -145,7 +145,7 @@ describe('google sign-in guards', () => {
     expect(calls.linked).toHaveLength(0);
   });
 
-  it.each(['tenant', 'parking_attendant'])('rejects a %s email and does not keep a Google account', async (role) => {
+  it.each(['resident', 'parking_attendant'])('rejects a %s email and does not keep a Google account', async (role) => {
     const ada = person({
       memberships: [
         {

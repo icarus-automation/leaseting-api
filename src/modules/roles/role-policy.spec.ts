@@ -32,8 +32,8 @@ function refusalOf(check: () => unknown): Record<string, unknown> {
 describe('role policy', () => {
   describe('permission codes', () => {
     it('keeps known, grantable codes once each, in catalog order', () => {
-      expect(toGrantablePermissions(['leases:view', 'bills:view', 'leases:view', 'tenants:view'])).toEqual([
-        'tenants:view',
+      expect(toGrantablePermissions(['leases:view', 'bills:view', 'leases:view', 'residents:view'])).toEqual([
+        'residents:view',
         'leases:view',
         'bills:view',
       ]);
@@ -94,7 +94,7 @@ describe('role policy', () => {
   });
 
   describe('locked and app roles', () => {
-    it.each(['owner', 'admin', 'member', 'tenant', 'parking_attendant'])('locks the %s system role', (roleId) => {
+    it.each(['owner', 'admin', 'member', 'resident', 'parking_attendant'])('locks the %s system role', (roleId) => {
       expect(refusalOf(() => assertCustomRoleId(roleId))).toMatchObject({ status: 403, code: ROLE_ERROR_CODES.locked });
     });
 
@@ -103,7 +103,7 @@ describe('role policy', () => {
     });
 
     it('copies staff roles only', () => {
-      for (const roleId of ['tenant', 'parking_attendant']) {
+      for (const roleId of ['resident', 'parking_attendant']) {
         expect(refusalOf(() => assertCopyableRole(roleId))).toMatchObject({ code: ROLE_ERROR_CODES.notCopyable });
       }
       for (const roleId of ['owner', 'admin', 'member', '6f1c2a9e-4b7d-4c1e-9a3f-2d8b5e7c1a40']) {
@@ -144,7 +144,7 @@ describe('role policy', () => {
     });
 
     it("refuses a system role's id or label, whatever the case", () => {
-      for (const name of ['Admin', 'OWNER', 'parking attendant', 'Parking_Attendant', 'tenant']) {
+      for (const name of ['Admin', 'OWNER', 'parking attendant', 'Parking_Attendant', 'resident']) {
         expect(refusalOf(() => assertNameIsNotSystemRole(roleNameKey(name)))).toMatchObject({
           status: 409,
           code: ROLE_ERROR_CODES.nameTaken,

@@ -9,7 +9,7 @@ import { PaymentDestinationsService } from '../../modules/payment-destinations/p
 import { PropertiesService } from '../../modules/properties/properties.service';
 import { UnitsService } from '../../modules/properties/units.service';
 import { ReportsService } from '../../modules/reports/reports.service';
-import { TenantsService } from '../../modules/tenants/tenants.service';
+import { ResidentsService } from '../../modules/residents/residents.service';
 import { PROPERTY_SCOPE_ERROR_CODES, PropertyScope } from './property-scope';
 import { limitedTo, propertyScopeServiceFor } from './property-scope.fixture';
 
@@ -86,7 +86,7 @@ function delegate(rows: () => Row[]) {
   };
 }
 
-/** Two properties, a tenant at each, one tenant not placed anywhere yet, and their records. */
+/** Two properties, a resident at each, one resident not placed anywhere yet, and their records. */
 function portfolio() {
   const propertyType = { id: 'type-1', name: 'Apartment' };
   const property = (id: string, name: string) => ({
@@ -128,7 +128,7 @@ function portfolio() {
   properties[0].units.push(units[0]);
   properties[1].units.push(units[1]);
 
-  const tenant = (id: string, firstName: string) => ({
+  const resident = (id: string, firstName: string) => ({
     id,
     firstName,
     lastName: 'Reyes',
@@ -144,16 +144,16 @@ function portfolio() {
     createdAt: today,
     updatedAt: today,
   });
-  const tenants = [tenant('tenant-a', 'Ana'), tenant('tenant-b', 'Ben'), tenant('tenant-new', 'Cora')];
+  const residents = [resident('resident-a', 'Ana'), resident('resident-b', 'Ben'), resident('resident-new', 'Cora')];
 
   const leases = units.map((unitRow, index) => {
-    const tenantRow = tenants[index];
+    const residentRow = residents[index];
     const lease = {
       id: `lease-${index === 0 ? 'a' : 'b'}`,
       unitId: unitRow.id,
       unit: { ...unitRow, property: { id: unitRow.propertyId, name: (unitRow.property).name } },
-      tenantId: tenantRow.id,
-      tenant: tenantRow,
+      residentId: residentRow.id,
+      resident: residentRow,
       startDate: longAgo,
       endDate: later,
       terminatedAt: null,
@@ -170,7 +170,7 @@ function portfolio() {
       updatedAt: today,
     };
     unitRow.leases.push(lease);
-    tenantRow.leases.push(lease);
+    residentRow.leases.push(lease);
     return lease;
   });
 
@@ -211,7 +211,7 @@ function portfolio() {
     id: `request-${lease.id.slice(-1)}`,
     unitId: lease.unitId,
     unit: lease.unit,
-    tenant: lease.tenant,
+    resident: lease.resident,
     leaseId: lease.id,
     title: 'Leak',
     notes: 'Kitchen sink',
@@ -246,7 +246,7 @@ function portfolio() {
   const client = {
     property: delegate(() => properties),
     unit: delegate(() => units),
-    tenant: delegate(() => tenants),
+    resident: delegate(() => residents),
     lease: delegate(() => leases),
     bill: delegate(() => bills),
     parkingTerminal: delegate(() => terminals),
@@ -272,7 +272,7 @@ function servicesFor(scope: PropertyScope) {
     units: new UnitsService(tenantPrisma, propertyScope),
     leases: new LeasesService(tenantPrisma, {} as never, propertyScope),
     bills: new BillsService(tenantPrisma, storage as never, propertyScope),
-    tenants: new TenantsService(tenantPrisma, storage as never, propertyScope),
+    residents: new ResidentsService(tenantPrisma, storage as never, propertyScope),
     terminals: new ParkingTerminalsService(tenantPrisma, propertyScope),
     maintenance: new MaintenanceRequestsService(tenantPrisma, storage as never, propertyScope),
     reports: new ReportsService(tenantPrisma, propertyScope),
@@ -310,7 +310,7 @@ describe('property limits', () => {
     });
 
     it('lists the tenants of that property and the ones not placed anywhere yet, not the other property', async () => {
-      expect(ids((await limited().tenants.getAllTenants(page)).data)).toEqual(['tenant-a', 'tenant-new']);
+      expect(ids((await limited().residents.getAllResidents(page)).data)).toEqual(['resident-a', 'resident-new']);
     });
 
     it('keeps the organization-wide payment destinations next to that property', async () => {
@@ -325,7 +325,7 @@ describe('property limits', () => {
       await expect(refusalCode(services.units.getUnit('unit-b'))).resolves.toBe(denied);
       await expect(refusalCode(services.leases.getLease('lease-b'))).resolves.toBe(denied);
       await expect(refusalCode(services.bills.getBill('bill-b'))).resolves.toBe(denied);
-      await expect(refusalCode(services.tenants.getTenant('tenant-b'))).resolves.toBe(denied);
+      await expect(refusalCode(services.residents.getResident('resident-b'))).resolves.toBe(denied);
       await expect(refusalCode(services.maintenance.getMaintenanceRequest('request-b'))).resolves.toBe(denied);
     });
 
@@ -348,7 +348,7 @@ describe('property limits', () => {
 
       await expect(services.properties.getProperty(A)).resolves.toMatchObject({ id: A });
       await expect(services.leases.getLease('lease-a')).resolves.toMatchObject({ id: 'lease-a' });
-      await expect(services.tenants.getTenant('tenant-new')).resolves.toMatchObject({ id: 'tenant-new' });
+      await expect(services.residents.getResident('resident-new')).resolves.toMatchObject({ id: 'resident-new' });
     });
 
     it('cannot add a property or an organization-wide destination', async () => {
@@ -386,7 +386,7 @@ describe('property limits', () => {
       expect(ids(await services.units.getAllUnits({}))).toEqual(['unit-a', 'unit-b']);
       expect(ids((await services.leases.getAllLeases(page)).data)).toEqual(['lease-a', 'lease-b']);
       expect(ids((await services.bills.getAllBills(page)).data)).toEqual(['bill-a', 'bill-b']);
-      expect(ids((await services.tenants.getAllTenants(page)).data)).toEqual(['tenant-a', 'tenant-b', 'tenant-new']);
+      expect(ids((await services.residents.getAllResidents(page)).data)).toEqual(['resident-a', 'resident-b', 'resident-new']);
       expect(ids(await services.destinations.getAllDestinations())).toHaveLength(3);
     });
 
@@ -395,7 +395,7 @@ describe('property limits', () => {
 
       await expect(services.properties.getProperty(B)).resolves.toMatchObject({ id: B });
       await expect(services.bills.getBill('bill-b')).resolves.toMatchObject({ id: 'bill-b' });
-      await expect(services.tenants.getTenant('tenant-b')).resolves.toMatchObject({ id: 'tenant-b' });
+      await expect(services.residents.getResident('resident-b')).resolves.toMatchObject({ id: 'resident-b' });
       await expect(services.maintenance.getMaintenanceRequest('request-b')).resolves.toMatchObject({ id: 'request-b' });
     });
   });

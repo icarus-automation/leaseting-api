@@ -64,7 +64,7 @@ function setup({ actorRole = 'admin', actorPropertyIds = [] as string[] } = {}) 
     name,
     description: null,
     isActive,
-    permission: JSON.stringify({ tenants: ['view'], leases: ['view', 'manage'] }),
+    permission: JSON.stringify({ residents: ['view'], leases: ['view', 'manage'] }),
     createdAt: new Date(0),
     updatedAt: new Date(0),
   });
@@ -78,7 +78,7 @@ function setup({ actorRole = 'admin', actorPropertyIds = [] as string[] } = {}) 
   };
   const users: FakeUser[] = [];
   const accounts: { userId: string; providerId: string; password: string }[] = [];
-  const tenants: { organizationId: string; email: string }[] = [];
+  const residents: { organizationId: string; email: string }[] = [];
 
   const invitationMatches = (invitation: FakeInvitation, where: Record<string, unknown>) =>
     Object.entries(where).every(([field, value]) => invitation[field as keyof FakeInvitation] === value);
@@ -117,7 +117,7 @@ function setup({ actorRole = 'admin', actorPropertyIds = [] as string[] } = {}) 
                 role: actorRole,
                 status: 'ACTIVE',
                 propertyIds: actorPropertyIds,
-                user: { ...admin, image: null, banned: false, tenantAccount: null },
+                user: { ...admin, image: null, banned: false, residentAccount: null },
               }
             : null,
         ),
@@ -155,13 +155,13 @@ function setup({ actorRole = 'admin', actorPropertyIds = [] as string[] } = {}) 
         return Promise.resolve(data);
       }),
     },
-    tenant: {
+    resident: {
       findFirst: jest.fn(({ where }: { where: { organizationId: string; email: { equals: string } } }) =>
         Promise.resolve(
-          tenants.find(
-            (tenant) =>
-              tenant.organizationId === where.organizationId &&
-              tenant.email.toLowerCase() === where.email.equals.toLowerCase(),
+          residents.find(
+            (resident) =>
+              resident.organizationId === where.organizationId &&
+              resident.email.toLowerCase() === where.email.equals.toLowerCase(),
           ) ?? null,
         ),
       ),
@@ -243,7 +243,7 @@ function setup({ actorRole = 'admin', actorPropertyIds = [] as string[] } = {}) 
     return user;
   };
 
-  return { tx, organizationAuth, auditEvents, sendInvitationEmail, service, invitations, users, accounts, tenants, addInvitation, addUser };
+  return { tx, organizationAuth, auditEvents, sendInvitationEmail, service, invitations, users, accounts, residents, addInvitation, addUser };
 }
 
 describe('InvitationsService', () => {
@@ -391,7 +391,7 @@ describe('InvitationsService', () => {
       });
     });
 
-    it.each(['tenant', 'parking_attendant'])(
+    it.each(['resident', 'parking_attendant'])(
       'refuses an email that belongs to a %s account, in any organization',
       async (role) => {
         const { organizationAuth, auditEvents, service, addUser } = setup();
@@ -406,12 +406,12 @@ describe('InvitationsService', () => {
     );
 
     it('refuses the email of a tenant recorded in this organization', async () => {
-      const { organizationAuth, service, tenants } = setup();
-      tenants.push({ organizationId: ORG, email: 'Ana@Example.com' });
+      const { organizationAuth, service, residents } = setup();
+      residents.push({ organizationId: ORG, email: 'Ana@Example.com' });
 
       await expect(
         service.createInvitation(admin, { email: 'ana@example.com', role: 'member' }, headers),
-      ).rejects.toThrow(new ConflictException(STAFF_EMAIL_MESSAGES.tenantRecord));
+      ).rejects.toThrow(new ConflictException(STAFF_EMAIL_MESSAGES.residentRecord));
       expect(organizationAuth.createInvitation).not.toHaveBeenCalled();
     });
 
@@ -640,7 +640,7 @@ describe('InvitationsService', () => {
 
     it('refuses an email that became a tenant or parking attendant account after the invite', async () => {
       const { organizationAuth, service, addInvitation, addUser } = setup();
-      addUser('new.hire@example.com', [{ organizationId: ORG, role: 'tenant', status: 'ACTIVE' }]);
+      addUser('new.hire@example.com', [{ organizationId: ORG, role: 'resident', status: 'ACTIVE' }]);
       const { token } = addInvitation();
 
       await expect(service.acceptInvitation({ token, password: 'existing-password' })).rejects.toThrow(

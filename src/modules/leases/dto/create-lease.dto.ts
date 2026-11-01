@@ -6,7 +6,7 @@ export class CreateLeaseDTO {
   unitId!: string;
 
   @IsUUID()
-  tenantId!: string;
+  residentId!: string;
 
   @IsDateString()
   startDate!: string;

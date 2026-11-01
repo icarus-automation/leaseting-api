@@ -9,13 +9,13 @@ import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture'
 
 describe('OnboardingsService', () => {
   const client = {
-    tenant: { findFirst: jest.fn() },
+    resident: { findFirst: jest.fn() },
     unit: { findFirst: jest.fn() },
     lease: { findFirst: jest.fn(), create: jest.fn() },
     bill: { create: jest.fn() },
     payment: { create: jest.fn() },
-    tenantDocument: { findFirst: jest.fn() },
-    tenantOnboarding: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn() },
+    residentDocument: { findFirst: jest.fn() },
+    residentOnboarding: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn() },
   };
   const prisma = {
     $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
@@ -30,7 +30,7 @@ describe('OnboardingsService', () => {
   );
 
   const UNIT_ID = 'b3b5b111-1111-4111-8111-111111111111';
-  const TENANT_ID = 'a1a5a111-1111-4111-8111-111111111111';
+  const RESIDENT_ID = 'a1a5a111-1111-4111-8111-111111111111';
 
   const overviewData = { unitId: UNIT_ID, startDate: '2026-08-01', endDate: '2027-08-01' };
   const termsData = {
@@ -46,7 +46,7 @@ describe('OnboardingsService', () => {
   const at = '2026-07-13T00:00:00Z';
   const completedState = {
     overview: { completedAt: at, data: overviewData },
-    tenant: { completedAt: at, data: { tenantId: TENANT_ID } },
+    resident: { completedAt: at, data: { residentId: RESIDENT_ID } },
     requirements: { completedAt: at, data: { validId: true } },
     'lease-terms': { completedAt: at, data: termsData },
     deposit: { completedAt: at, data: depositData },
@@ -60,7 +60,7 @@ describe('OnboardingsService', () => {
     status: OnboardingStatus.IN_PROGRESS,
     currentStepKey: 'turnover',
     stepsState: completedState,
-    tenantId: TENANT_ID,
+    residentId: RESIDENT_ID,
     unitId: UNIT_ID,
     leaseId: null,
     createdAt: new Date(),
@@ -75,18 +75,18 @@ describe('OnboardingsService', () => {
       ratePerSqmOverride: null,
       property: { defaultRatePerSqm: null },
     });
-    client.tenant.findFirst.mockResolvedValue({ id: TENANT_ID });
-    client.tenantDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
+    client.resident.findFirst.mockResolvedValue({ id: RESIDENT_ID });
+    client.residentDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
     client.lease.findFirst.mockResolvedValue(null);
     client.lease.create.mockResolvedValue({ id: 'lease-1' });
     client.bill.create.mockImplementation(({ data }: { data: { notes: string } }) =>
       Promise.resolve({ id: `bill-${data.notes}` }),
     );
-    client.tenantOnboarding.update.mockResolvedValue({
+    client.residentOnboarding.update.mockResolvedValue({
       ...inProgressRow,
       status: OnboardingStatus.COMPLETED,
       leaseId: 'lease-1',
-      tenant: null,
+      resident: null,
       unit: null,
     });
   };
@@ -102,7 +102,7 @@ describe('OnboardingsService', () => {
     });
 
     it('rejects steps on a completed onboarding', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, status: OnboardingStatus.COMPLETED });
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, status: OnboardingStatus.COMPLETED });
 
       await expect(
         service.updateOnboardingStep('ob-1', 'turnover', completedState.turnover.data),
@@ -110,7 +110,7 @@ describe('OnboardingsService', () => {
     });
 
     it('rejects step data that fails its DTO (requirements without a valid ID)', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: {} });
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: {} });
 
       await expect(service.updateOnboardingStep('ob-1', 'requirements', { validId: false })).rejects.toBeInstanceOf(
         BadRequestException,
@@ -118,25 +118,25 @@ describe('OnboardingsService', () => {
     });
 
     it('rejects the requirements step when no government ID file is on the tenant', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({
+      client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
-        stepsState: { overview: completedState.overview, tenant: completedState.tenant },
+        stepsState: { overview: completedState.overview, resident: completedState.resident },
       });
-      client.tenantDocument.findFirst.mockResolvedValue(null);
+      client.residentDocument.findFirst.mockResolvedValue(null);
 
       await expect(service.updateOnboardingStep('ob-1', 'requirements', { validId: true })).rejects.toThrow(
         'A valid government ID file is required',
       );
-      expect(client.tenantOnboarding.update).not.toHaveBeenCalled();
+      expect(client.residentOnboarding.update).not.toHaveBeenCalled();
     });
 
     it('accepts the requirements step when only the required ID file is present', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({
+      client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
-        stepsState: { overview: completedState.overview, tenant: completedState.tenant },
+        stepsState: { overview: completedState.overview, resident: completedState.resident },
       });
-      client.tenantDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
-      client.tenantOnboarding.update.mockResolvedValue({ ...inProgressRow, tenant: null, unit: null });
+      client.residentDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
+      client.residentOnboarding.update.mockResolvedValue({ ...inProgressRow, resident: null, unit: null });
 
       await service.updateOnboardingStep('ob-1', 'requirements', {
         validId: true,
@@ -144,16 +144,16 @@ describe('OnboardingsService', () => {
         priorAddress: false,
       });
 
-      expect(client.tenantDocument.findFirst).toHaveBeenCalledTimes(1);
-      expect(client.tenantDocument.findFirst).toHaveBeenCalledWith({
-        where: { tenantId: TENANT_ID, label: ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL },
+      expect(client.residentDocument.findFirst).toHaveBeenCalledTimes(1);
+      expect(client.residentDocument.findFirst).toHaveBeenCalledWith({
+        where: { residentId: RESIDENT_ID, label: ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL },
         select: { id: true },
       });
-      expect(client.tenantOnboarding.update).toHaveBeenCalled();
+      expect(client.residentOnboarding.update).toHaveBeenCalled();
     });
 
     it('rejects lease terms with no charge lines', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
 
       await expect(
         service.updateOnboardingStep('ob-1', 'lease-terms', { dueDay: 5, charges: [] }),
@@ -161,7 +161,7 @@ describe('OnboardingsService', () => {
     });
 
     it('rejects lease terms whose charges add up to zero', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
       client.unit.findFirst.mockResolvedValue({
         pricingBasis: PricingBasis.FIXED,
         floorAreaSqm: null,
@@ -178,7 +178,7 @@ describe('OnboardingsService', () => {
     });
 
     it('rejects lease terms before a unit is chosen', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: {} });
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: {} });
 
       await expect(
         service.updateOnboardingStep('ob-1', 'lease-terms', {
@@ -189,7 +189,7 @@ describe('OnboardingsService', () => {
     });
 
     it('returns NotFound when the lease-terms unit is gone', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({
+      client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
         stepsState: { overview: completedState.overview },
       });
@@ -204,7 +204,7 @@ describe('OnboardingsService', () => {
     });
 
     it('replaces the single per-sqm rent line and keeps the other charges', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({
+      client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
         stepsState: { overview: completedState.overview },
       });
@@ -214,7 +214,7 @@ describe('OnboardingsService', () => {
         ratePerSqmOverride: null,
         property: { defaultRatePerSqm: new Prisma.Decimal(200) },
       });
-      client.tenantOnboarding.update.mockResolvedValue({ ...inProgressRow, tenant: null, unit: null });
+      client.residentOnboarding.update.mockResolvedValue({ ...inProgressRow, resident: null, unit: null });
 
       await service.updateOnboardingStep('ob-1', 'lease-terms', {
         dueDay: 5,
@@ -224,7 +224,7 @@ describe('OnboardingsService', () => {
         ],
       });
 
-      const [[update]] = client.tenantOnboarding.update.mock.calls as [
+      const [[update]] = client.residentOnboarding.update.mock.calls as [
         [{ data: { stepsState: Record<string, { data: { charges: unknown[] } }> } }],
       ];
       const saved = update.data.stepsState['lease-terms'].data.charges;
@@ -235,7 +235,7 @@ describe('OnboardingsService', () => {
     });
 
     it('rejects two rent lines on a per-sqm unit', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({
+      client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
         stepsState: { overview: completedState.overview },
       });
@@ -255,11 +255,11 @@ describe('OnboardingsService', () => {
           ],
         }),
       ).rejects.toThrow('A per-sqm unit has one rent charge.');
-      expect(client.tenantOnboarding.update).not.toHaveBeenCalled();
+      expect(client.residentOnboarding.update).not.toHaveBeenCalled();
     });
 
     it('rejects "yes, advance" with zero months', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
 
       await expect(
         service.updateOnboardingStep('ob-1', 'deposit', {
@@ -272,7 +272,7 @@ describe('OnboardingsService', () => {
     });
 
     it('rejects "yes, deposit" with zero months', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
 
       await expect(
         service.updateOnboardingStep('ob-1', 'deposit', {
@@ -285,8 +285,8 @@ describe('OnboardingsService', () => {
     });
 
     it('accepts "no" to both', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
-      client.tenantOnboarding.update.mockResolvedValue({ ...inProgressRow, tenant: null, unit: null });
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.update.mockResolvedValue({ ...inProgressRow, resident: null, unit: null });
 
       await expect(
         service.updateOnboardingStep('ob-1', 'deposit', {
@@ -299,13 +299,13 @@ describe('OnboardingsService', () => {
     });
 
     it('rejects a contract step with neither document nor deferral', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
 
       await expect(service.updateOnboardingStep('ob-1', 'contract', {})).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('rejects a move-in payment above the billed amounts', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
 
       await expect(
         service.updateOnboardingStep('ob-1', 'move-in-payment', { ...moveInData, depositAmount: 16000.01 }),
@@ -313,7 +313,7 @@ describe('OnboardingsService', () => {
     });
 
     it('rejects an overview whose unit already has an overlapping lease', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: {} });
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: {} });
       client.unit.findFirst.mockResolvedValue({ id: UNIT_ID });
       client.lease.findFirst.mockResolvedValue({ id: 'existing-lease' });
 
@@ -323,17 +323,17 @@ describe('OnboardingsService', () => {
     });
 
     it('advances currentStepKey to the first unfinished step', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({
+      client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
-        stepsState: { overview: completedState.overview, tenant: completedState.tenant },
+        stepsState: { overview: completedState.overview, resident: completedState.resident },
       });
-      client.tenant.findFirst.mockResolvedValue({ id: TENANT_ID });
-      client.tenantDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
-      client.tenantOnboarding.update.mockResolvedValue({ ...inProgressRow, tenant: null, unit: null });
+      client.resident.findFirst.mockResolvedValue({ id: RESIDENT_ID });
+      client.residentDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
+      client.residentOnboarding.update.mockResolvedValue({ ...inProgressRow, resident: null, unit: null });
 
       await service.updateOnboardingStep('ob-1', 'requirements', { validId: true });
 
-      expect(client.tenantOnboarding.update).toHaveBeenCalledWith(
+      expect(client.residentOnboarding.update).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ currentStepKey: 'lease-terms' }) as object }),
       );
     });
@@ -341,9 +341,9 @@ describe('OnboardingsService', () => {
 
   describe('completeOnboarding', () => {
     it('refuses while steps are missing', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({
+      client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
-        stepsState: { tenant: completedState.tenant },
+        stepsState: { resident: completedState.resident },
       });
 
       await expect(service.completeOnboarding('ob-1')).rejects.toBeInstanceOf(ConflictException);
@@ -351,18 +351,18 @@ describe('OnboardingsService', () => {
     });
 
     it('refuses when the required government ID file is missing', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
-      client.tenantDocument.findFirst.mockResolvedValue(null);
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentDocument.findFirst.mockResolvedValue(null);
 
       await expect(service.completeOnboarding('ob-1')).rejects.toThrow('A valid government ID file is required');
       expect(client.lease.create).not.toHaveBeenCalled();
     });
 
     it('refuses when the unit gained an overlapping lease since the overview step', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
       client.unit.findFirst.mockResolvedValue({ id: UNIT_ID });
-      client.tenant.findFirst.mockResolvedValue({ id: TENANT_ID });
-      client.tenantDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
+      client.resident.findFirst.mockResolvedValue({ id: RESIDENT_ID });
+      client.residentDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
       client.lease.findFirst.mockResolvedValue({ id: 'existing-lease' });
 
       await expect(service.completeOnboarding('ob-1')).rejects.toBeInstanceOf(ConflictException);
@@ -370,7 +370,7 @@ describe('OnboardingsService', () => {
     });
 
     it('writes monthlyRent as the sum of the rent charges, keeping the breakdown', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
       mockCompletionLookups();
 
       await service.completeOnboarding('ob-1');
@@ -393,14 +393,14 @@ describe('OnboardingsService', () => {
       expect(data.rentPricingBasis).toBe(PricingBasis.FIXED);
       expect(data.rentFloorAreaSqm).toBeNull();
       expect(data.rentRatePerSqm).toBeNull();
-      expect(client.tenantDocument.findFirst).toHaveBeenCalledWith({
-        where: { tenantId: TENANT_ID, label: ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL },
+      expect(client.residentDocument.findFirst).toHaveBeenCalledWith({
+        where: { residentId: RESIDENT_ID, label: ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL },
         select: { id: true },
       });
     });
 
     it('posts the advance and deposit bills, then marks COMPLETED', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
       mockCompletionLookups();
 
       const result = await service.completeOnboarding('ob-1');
@@ -415,7 +415,7 @@ describe('OnboardingsService', () => {
           data: expect.objectContaining({ source: 'ONBOARDING' }) as object,
         }),
       );
-      expect(client.tenantOnboarding.update).toHaveBeenCalledWith(
+      expect(client.residentOnboarding.update).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({ status: OnboardingStatus.COMPLETED, leaseId: 'lease-1' }) as object,
         }),
@@ -423,7 +423,7 @@ describe('OnboardingsService', () => {
     });
 
     it('leaves a partially paid deposit bill UNPAID', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({
+      client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
         stepsState: {
           ...completedState,
@@ -438,7 +438,7 @@ describe('OnboardingsService', () => {
     });
 
     it('skips the advance bill entirely when no advance is collected', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({
+      client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
         stepsState: {
           ...completedState,
@@ -454,10 +454,10 @@ describe('OnboardingsService', () => {
     });
 
     it('keeps the conflict when the chosen unit is gone', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
       client.unit.findFirst.mockResolvedValue(null);
-      client.tenant.findFirst.mockResolvedValue({ id: TENANT_ID });
-      client.tenantDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
+      client.resident.findFirst.mockResolvedValue({ id: RESIDENT_ID });
+      client.residentDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
 
       await expect(service.completeOnboarding('ob-1')).rejects.toThrow(
         'The chosen unit no longer exists. Redo the overview step.',
@@ -470,7 +470,7 @@ describe('OnboardingsService', () => {
         { name: 'Monthly Rent', billType: 'RENT', amount: 5000 },
         { name: 'Parking', billType: 'OTHER', description: 'Slot B2', amount: 1500 },
       ];
-      client.tenantOnboarding.findFirst.mockResolvedValue({
+      client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
         stepsState: {
           ...completedState,
@@ -504,7 +504,7 @@ describe('OnboardingsService', () => {
     });
 
     it('conflicts and writes nothing when the per-sqm rate changed after lease terms', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
       mockCompletionLookups();
       client.unit.findFirst.mockResolvedValue({
         id: UNIT_ID,
@@ -521,7 +521,7 @@ describe('OnboardingsService', () => {
     });
 
     it('posts no deposit bill when the landlord holds none', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({
+      client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
         stepsState: {
           ...completedState,
@@ -539,7 +539,7 @@ describe('OnboardingsService', () => {
 
   describe('legacy stepsState', () => {
     const legacyState = {
-      tenant: { completedAt: at, data: { tenantId: TENANT_ID } },
+      resident: { completedAt: at, data: { residentId: RESIDENT_ID } },
       requirements: { completedAt: at, data: { validId: true } },
       'lease-terms': {
         completedAt: at,
@@ -559,11 +559,11 @@ describe('OnboardingsService', () => {
     };
 
     it('reports the translated steps as complete', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({
+      client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
         currentStepKey: 'turnover',
         stepsState: legacyState,
-        tenant: null,
+        resident: null,
         unit: null,
       });
 
@@ -571,7 +571,7 @@ describe('OnboardingsService', () => {
 
       expect(detail.completedSteps).toEqual([
         'overview',
-        'tenant',
+        'resident',
         'requirements',
         'lease-terms',
         'deposit',
@@ -587,7 +587,7 @@ describe('OnboardingsService', () => {
     });
 
     it('completes into the same lease and bills the new flow would produce', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: legacyState });
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: legacyState });
       mockCompletionLookups();
 
       await service.completeOnboarding('ob-1');
@@ -600,11 +600,11 @@ describe('OnboardingsService', () => {
 
   describe('cancelOnboarding', () => {
     it('cancels an in-progress onboarding', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue(inProgressRow);
-      client.tenantOnboarding.update.mockResolvedValue({
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.update.mockResolvedValue({
         ...inProgressRow,
         status: OnboardingStatus.CANCELLED,
-        tenant: null,
+        resident: null,
         unit: null,
       });
 
@@ -613,7 +613,7 @@ describe('OnboardingsService', () => {
     });
 
     it('rejects cancelling twice', async () => {
-      client.tenantOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, status: OnboardingStatus.CANCELLED });
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, status: OnboardingStatus.CANCELLED });
 
       await expect(service.cancelOnboarding('ob-1')).rejects.toBeInstanceOf(ConflictException);
     });

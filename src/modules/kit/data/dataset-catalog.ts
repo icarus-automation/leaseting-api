@@ -4,8 +4,8 @@ import { onTimePayersDataset } from './on-time-payers.dataset';
 import { outstandingBalanceDataset } from './outstanding-balance.dataset';
 import { paymentsDataset } from './payments.dataset';
 import { propertiesDataset } from './properties.dataset';
-import { tenantsDataset } from './tenants.dataset';
-import { tenantAccountDataset } from './tenant-account.dataset';
+import { residentsDataset } from './residents.dataset';
+import { residentAccountDataset } from './resident-account.dataset';
 import { unitsDataset } from './units.dataset';
 import { unpaidBillsDataset } from './unpaid-bills.dataset';
 
@@ -13,9 +13,9 @@ const DATASETS: readonly KitDataset[] = [
   unpaidBillsDataset,
   outstandingBalanceDataset,
   onTimePayersDataset,
-  tenantAccountDataset,
+  residentAccountDataset,
   paymentsDataset,
-  tenantsDataset,
+  residentsDataset,
   leasesDataset,
   unitsDataset,
   propertiesDataset,

@@ -43,7 +43,7 @@ describe('PaymentRemindersService.runForAllOrganizations', () => {
     dueDate: utc('2026-07-15'),
     payments: [],
     lease: {
-      tenant: { firstName: 'Juan', contactNo: '09171234567' },
+      resident: { firstName: 'Juan', contactNo: '09171234567' },
       unit: { unitNo: '2B' },
     },
     ...overrides,
@@ -168,7 +168,7 @@ describe('PaymentRemindersService.runForAllOrganizations', () => {
   it('skips tenants without a valid PH mobile number, silently', async () => {
     const { service, sendSms, smsLogCreate } = setup({
       today: '2026-07-15',
-      bills: [bill({ lease: { tenant: { firstName: 'Juan', contactNo: '123' }, unit: { unitNo: '2B' } } })],
+      bills: [bill({ lease: { resident: { firstName: 'Juan', contactNo: '123' }, unit: { unitNo: '2B' } } })],
     });
     await service.runForAllOrganizations();
 
@@ -185,7 +185,7 @@ describe('PaymentRemindersService.sendManualReminder', () => {
     dueDate: utc('2026-07-15'),
     payments: [],
     lease: {
-      tenant: { firstName: 'Juan', contactNo: '09171234567' },
+      resident: { firstName: 'Juan', contactNo: '09171234567' },
       unit: { unitNo: '2B' },
     },
     ...overrides,
@@ -287,7 +287,7 @@ describe('PaymentRemindersService.sendManualReminder', () => {
   it('refuses a number no SMS can reach, and says which', async () => {
     const { service, sendSms } = setup({
       today: '2026-07-15',
-      bill: bill({ lease: { tenant: { firstName: 'Juan', contactNo: '123' }, unit: { unitNo: '2B' } } }),
+      bill: bill({ lease: { resident: { firstName: 'Juan', contactNo: '123' }, unit: { unitNo: '2B' } } }),
     });
 
     await expect(service.sendManualReminder('org-1', 'bill-1')).rejects.toThrow(/123/);

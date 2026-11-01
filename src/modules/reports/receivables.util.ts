@@ -26,8 +26,8 @@ export type AgingBucketTotals = Record<AgingBucketKey, string>;
 
 export interface OutstandingBill {
   billId: string;
-  tenantId: string;
-  tenantName: string;
+  residentId: string;
+  residentName: string;
   contactNo: string;
   leaseId: string;
   unitId: string;
@@ -57,8 +57,8 @@ export interface AgingBillRow {
 }
 
 interface AgingGroupBase {
-  tenantId: string;
-  tenantName: string;
+  residentId: string;
+  residentName: string;
   contactNo: string;
   buckets: AgingBucketTotals;
   total: string;
@@ -79,7 +79,7 @@ interface AgingReportBase {
   total: string;
   overdue: string;
   billCount: number;
-  tenantCount: number;
+  residentCount: number;
 }
 
 export interface ArAgingSummary extends AgingReportBase {
@@ -104,7 +104,7 @@ export function buildAgingDetail(bills: OutstandingBill[], asOf: Date): ArAgingD
 
   for (const bill of bills) {
     const daysOverdue = daysBetweenUtc(bill.dueDate, asOf);
-    const group = groups.get(bill.tenantId) ?? { bill, rows: [] };
+    const group = groups.get(bill.residentId) ?? { bill, rows: [] };
     group.rows.push({
       billId: bill.billId,
       leaseId: bill.leaseId,
@@ -119,16 +119,16 @@ export function buildAgingDetail(bills: OutstandingBill[], asOf: Date): ArAgingD
       paid: bill.paid.toFixed(2),
       balance: bill.amount.minus(bill.paid).toFixed(2),
     });
-    groups.set(bill.tenantId, group);
+    groups.set(bill.residentId, group);
   }
 
   const shaped = [...groups.entries()]
-    .map(([tenantId, group]) => {
+    .map(([residentId, group]) => {
       const rows = [...group.rows].sort(compareRows);
       const buckets = sumBuckets(rows);
       return {
-        tenantId,
-        tenantName: group.bill.tenantName,
+        residentId,
+        residentName: group.bill.residentName,
         contactNo: group.bill.contactNo,
         rows,
         buckets: fixBuckets(buckets),
@@ -148,8 +148,8 @@ export function buildAgingSummary(bills: OutstandingBill[], asOf: Date): ArAging
   return {
     ...detail,
     groups: detail.groups.map((group) => ({
-      tenantId: group.tenantId,
-      tenantName: group.tenantName,
+      residentId: group.residentId,
+      residentName: group.residentName,
       contactNo: group.contactNo,
       buckets: group.buckets,
       total: group.total,
@@ -165,7 +165,7 @@ function compareGroups(a: AgingGroupBase, b: AgingGroupBase): number {
   if (byOverdue !== 0) return byOverdue;
   const byAge = b.oldestDaysOverdue - a.oldestDaysOverdue;
   if (byAge !== 0) return byAge;
-  return a.tenantName.localeCompare(b.tenantName);
+  return a.residentName.localeCompare(b.residentName);
 }
 
 function compareRows(a: AgingBillRow, b: AgingBillRow): number {
@@ -222,6 +222,6 @@ function rollUp(groups: AgingGroupBase[]): Omit<AgingReportBase, 'asOf'> {
     total: totalOf(buckets).toFixed(2),
     overdue: overdueOf(buckets).toFixed(2),
     billCount: groups.reduce((count, group) => count + group.billCount, 0),
-    tenantCount: groups.length,
+    residentCount: groups.length,
   };
 }

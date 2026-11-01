@@ -18,8 +18,8 @@ const bill = (overrides: Partial<DelinquencyBill> = {}): DelinquencyBill => {
   sequence += 1;
   return {
     billId: `bill-${sequence}`,
-    tenantId: 't1',
-    tenantName: 'Ana Reyes',
+    residentId: 't1',
+    residentName: 'Ana Reyes',
     contactNo: '09171234567',
     unitLabel: 'Unit 3B · Sunrise Tower',
     billLabel: 'Rent — November 2026',
@@ -42,7 +42,7 @@ const log = (overrides: Partial<ReminderLog> = {}): ReminderLog => {
   return {
     id: `log-${sequence}`,
     billId: 'bill-1',
-    tenantId: 't1',
+    residentId: 't1',
     stage: 'DUE',
     status: SmsLogStatus.SENT,
     origin: SmsLogOrigin.SCHEDULED,
@@ -214,18 +214,18 @@ describe('delinquency.util', () => {
     it('orders critical above chronic above watch', () => {
       const profiles = buildProfiles(
         [
-          settled('2026-07-05', '2026-07-20', { tenantId: 'w', tenantName: 'Watch Only' }),
-          settled('2026-08-05', '2026-08-20', { tenantId: 'w', tenantName: 'Watch Only' }),
-          settled('2026-07-05', '2026-07-20', { tenantId: 'c', tenantName: 'Chronic Chris' }),
-          settled('2026-08-05', '2026-08-20', { tenantId: 'c', tenantName: 'Chronic Chris' }),
-          settled('2026-09-05', '2026-09-20', { tenantId: 'c', tenantName: 'Chronic Chris' }),
-          bill({ tenantId: 'x', tenantName: 'Critical Cruz', dueDate: utc('2026-08-01') }),
+          settled('2026-07-05', '2026-07-20', { residentId: 'w', residentName: 'Watch Only' }),
+          settled('2026-08-05', '2026-08-20', { residentId: 'w', residentName: 'Watch Only' }),
+          settled('2026-07-05', '2026-07-20', { residentId: 'c', residentName: 'Chronic Chris' }),
+          settled('2026-08-05', '2026-08-20', { residentId: 'c', residentName: 'Chronic Chris' }),
+          settled('2026-09-05', '2026-09-20', { residentId: 'c', residentName: 'Chronic Chris' }),
+          bill({ residentId: 'x', residentName: 'Critical Cruz', dueDate: utc('2026-08-01') }),
         ],
         [],
         ASOF,
       );
 
-      expect(profiles.map((profile) => profile.tenantName)).toEqual([
+      expect(profiles.map((profile) => profile.residentName)).toEqual([
         'Critical Cruz',
         'Chronic Chris',
         'Watch Only',

@@ -41,11 +41,11 @@ CREATE POLICY "tenant_isolation" ON "units"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
-ALTER TABLE "tenants" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "tenants" FORCE ROW LEVEL SECURITY;
+ALTER TABLE "residents" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "residents" FORCE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS "tenant_isolation" ON "tenants";
-CREATE POLICY "tenant_isolation" ON "tenants"
+DROP POLICY IF EXISTS "tenant_isolation" ON "residents";
+CREATE POLICY "tenant_isolation" ON "residents"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
@@ -73,11 +73,11 @@ CREATE POLICY "tenant_isolation" ON "property_types"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
-ALTER TABLE "tenant_documents" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "tenant_documents" FORCE ROW LEVEL SECURITY;
+ALTER TABLE "resident_documents" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "resident_documents" FORCE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS "tenant_isolation" ON "tenant_documents";
-CREATE POLICY "tenant_isolation" ON "tenant_documents"
+DROP POLICY IF EXISTS "tenant_isolation" ON "resident_documents";
+CREATE POLICY "tenant_isolation" ON "resident_documents"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
@@ -113,11 +113,11 @@ CREATE POLICY "tenant_isolation" ON "sms_logs"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
-ALTER TABLE "tenant_onboardings" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "tenant_onboardings" FORCE ROW LEVEL SECURITY;
+ALTER TABLE "resident_onboardings" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "resident_onboardings" FORCE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS "tenant_isolation" ON "tenant_onboardings";
-CREATE POLICY "tenant_isolation" ON "tenant_onboardings"
+DROP POLICY IF EXISTS "tenant_isolation" ON "resident_onboardings";
+CREATE POLICY "tenant_isolation" ON "resident_onboardings"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
@@ -169,11 +169,11 @@ CREATE POLICY "tenant_isolation" ON "kit_ai_calls"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
-ALTER TABLE "tenant_accounts" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "tenant_accounts" FORCE ROW LEVEL SECURITY;
+ALTER TABLE "resident_accounts" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "resident_accounts" FORCE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS "tenant_isolation" ON "tenant_accounts";
-CREATE POLICY "tenant_isolation" ON "tenant_accounts"
+DROP POLICY IF EXISTS "tenant_isolation" ON "resident_accounts";
+CREATE POLICY "tenant_isolation" ON "resident_accounts"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 

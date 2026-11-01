@@ -8,6 +8,7 @@ import {
 
 import { ParkingFeePlan, computeParkingFee } from '../parking-operations/parking-fee.util';
 import { ensureParkingFloor } from '../../../prisma/seeds/parking-floor';
+import { MAX_IN_PARK_VEHICLES } from '../../../prisma/seeds/parking-floor.plan';
 import { Tx } from '../../../prisma/seeds/support';
 
 const NOW = new Date('2026-09-08T04:00:00.000Z');
@@ -84,7 +85,7 @@ describe('parking floor production seed', () => {
     expect(variances.some((value) => value > 0)).toBe(true);
   });
 
-  it('leaves the live till unpriced and vehicles on the floor', async () => {
+  it('keeps only a small, same-day set of vehicles on the live floor', async () => {
     const fixture = createFloorFixture();
     await ensureParkingFloor(fixture.tx, 'org-1', NOW);
 
@@ -97,7 +98,11 @@ describe('parking floor production seed', () => {
     const inPark = fixture.sessions.filter(
       (row) => row.status === ParkingSessionStatus.OPEN,
     );
-    expect(inPark.length).toBeGreaterThan(0);
+    expect(inPark).toHaveLength(MAX_IN_PARK_VEHICLES);
+    for (const row of inPark) {
+      expect(manilaDay(row.entryAt)).toBe(manilaDay(NOW));
+      expect(NOW.getTime() - row.entryAt.getTime()).toBeLessThanOrEqual(7 * 60 * 60 * 1000);
+    }
   });
 
   it('queues the most recent tills for confirmation and signs the older ones off', async () => {

@@ -9,21 +9,21 @@ export const fixtureDataset = defineDataset({
   paramsDoc: 'none',
   params: z.object({}),
   columns: [
-    { id: 'tenantName', header: 'Tenant', kind: 'text' },
+    { id: 'residentName', header: 'Tenant', kind: 'text' },
     { id: 'dueDate', header: 'Due Date', kind: 'date' },
     { id: 'daysOverdue', header: 'Days Overdue', kind: 'number' },
     { id: 'amount', header: 'Amount', kind: 'money' },
     { id: 'balance', header: 'Balance', kind: 'money' },
     { id: 'share', header: 'Share', kind: 'percent' },
   ],
-  defaultColumns: ['tenantName', 'dueDate', 'balance'],
+  defaultColumns: ['residentName', 'dueDate', 'balance'],
   describe: () => ['test rows'],
   fetch: () => Promise.resolve([]),
 });
 
 export function fixtureRow(overrides: Partial<DatasetRow> = {}): DatasetRow {
   return {
-    tenantName: 'Maria Santos',
+    residentName: 'Maria Santos',
     dueDate: new Date('2026-07-05T00:00:00.000Z'),
     daysOverdue: 42,
     amount: 12500,

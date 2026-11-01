@@ -1,6 +1,6 @@
 import { IsEmail, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 
-export class CreateTenantDTO {
+export class CreateResidentDTO {
   @IsString()
   @MinLength(1)
   @MaxLength(80)

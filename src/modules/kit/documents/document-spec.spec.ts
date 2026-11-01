@@ -98,7 +98,7 @@ describe('normalizeSpec — dataset blocks', () => {
       title: 'Unpaid',
       reply: 'Done.',
       blocks: [
-        { type: 'dataset', columns: ['tenantName'] },
+        { type: 'dataset', columns: ['residentName'] },
         { type: 'paragraph', text: 'Between.' },
         { type: 'dataset', columns: ['balance'] },
       ],
@@ -106,7 +106,7 @@ describe('normalizeSpec — dataset blocks', () => {
 
     const blocks = normalizeSpec(spec).blocks;
     expect(blocks.filter((block) => block.type === 'dataset')).toHaveLength(1);
-    expect(blocks[0]).toMatchObject({ type: 'dataset', columns: ['tenantName'] });
+    expect(blocks[0]).toMatchObject({ type: 'dataset', columns: ['residentName'] });
     expect(blocks).toHaveLength(2);
   });
 

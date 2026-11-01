@@ -24,7 +24,7 @@ import {
 
 export const ONBOARDING_STEP_KEYS = [
   'overview',
-  'tenant',
+  'resident',
   'requirements',
   'lease-terms',
   'deposit',
@@ -78,12 +78,12 @@ export class OverviewStepDTO {
   endDate!: string;
 }
 
-export class TenantStepDTO {
+export class ResidentStepDTO {
   @IsUUID()
-  tenantId!: string;
+  residentId!: string;
 }
 
-/** Label the staff client writes on `POST /tenants/:tenantId/documents` for the required ID. */
+/** Label the staff client writes on `POST /residents/:residentId/documents` for the required ID. */
 export const ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL = 'Onboarding · Valid ID';
 
 export class RequirementsStepDTO {
@@ -189,7 +189,7 @@ export class TurnoverStepDTO {
 
 export const ONBOARDING_STEP_DTOS: Record<OnboardingStepKey, new () => object> = {
   overview: OverviewStepDTO,
-  tenant: TenantStepDTO,
+  resident: ResidentStepDTO,
   requirements: RequirementsStepDTO,
   'lease-terms': LeaseTermsStepDTO,
   deposit: DepositStepDTO,

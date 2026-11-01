@@ -70,7 +70,7 @@ describe('capRows', () => {
 });
 
 describe('resolveDocument', () => {
-  const placeholder: DocumentBlock = { type: 'dataset', columns: ['tenantName', 'balance'] };
+  const placeholder: DocumentBlock = { type: 'dataset', columns: ['residentName', 'balance'] };
 
   it('fills the placeholder the model left', () => {
     const resolved = resolveDocument(

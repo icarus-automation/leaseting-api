@@ -52,7 +52,7 @@ export class OrganizationAuthService {
 
   /**
    * Runs `fn` in one Prisma transaction that Better Auth's writes join, with
-   * the RLS organization context set for tenant tables such as the audit log.
+   * the RLS organization context set for resident tables such as the audit log.
    *
    * Better Auth resolves its database handle through an AsyncLocalStorage
    * store and opens no transaction of its own while the store marks one

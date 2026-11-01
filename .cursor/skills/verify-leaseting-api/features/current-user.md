@@ -31,7 +31,7 @@ Preconditions:
 
 ## Gotchas
 
-- `/users/me` is allowed for tenant and parking audiences on purpose so the wrong app can detect the mismatch. A 200 from parking on `/users/me` is success; a 200 from parking on `/users` or `/properties` is a bug.
+- `/users/me` is allowed for resident and parking audiences on purpose so the wrong app can detect the mismatch. A 200 from parking on `/users/me` is success; a 200 from parking on `/users` or `/properties` is a bug.
 - Super admin `GET /api/v1/users` is gated by organization roles `owner|admin|member`. The platform admin may 403 here; that is not a staff-directory failure. Use `--as staff`.
 - List items are full `User` rows. Evidence redaction does not strip emails; do not commit evidence.
 - `/users/:id` must be a UUID or the parse pipe returns 400.

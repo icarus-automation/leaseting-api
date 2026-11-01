@@ -22,7 +22,7 @@ jest.mock('better-auth/crypto', () => ({ hashPassword: jest.fn(), verifyPassword
  * - `every-property`: the change reaches every property, so a caller with
  *   limits gets 403.
  * - `not-bound`: the route touches nothing tied to a property (an organization
- *   setting, a tenant not placed yet, the caller's own Kit chats).
+ *   setting, a resident not placed yet, the caller's own Kit chats).
  */
 type Handling = 'filtered' | 'checked' | 'every-property' | 'not-bound';
 
@@ -42,19 +42,19 @@ const SCOPABLE_ROUTES: Record<string, Handling> = {
   'GET /units/:id': 'checked',
   'PATCH /units/:id': 'checked',
   'DELETE /units/:id': 'checked',
-  'POST /tenants': 'not-bound',
-  'GET /tenants': 'filtered',
-  'GET /tenants/:id/risk': 'checked',
-  'GET /tenants/:id': 'checked',
-  'PATCH /tenants/:id': 'checked',
-  'DELETE /tenants/:id': 'checked',
-  'POST /tenants/:tenantId/documents': 'checked',
-  'DELETE /tenant-documents/:id': 'checked',
-  'GET /tenants/:tenantId/portal-access': 'checked',
-  'POST /tenants/:tenantId/portal-access/activate': 'checked',
-  'POST /tenants/:tenantId/portal-access/reset': 'checked',
-  'POST /tenants/:tenantId/portal-access/disable': 'checked',
-  'POST /tenants/:tenantId/portal-access/reactivate': 'checked',
+  'POST /residents': 'not-bound',
+  'GET /residents': 'filtered',
+  'GET /residents/:id/risk': 'checked',
+  'GET /residents/:id': 'checked',
+  'PATCH /residents/:id': 'checked',
+  'DELETE /residents/:id': 'checked',
+  'POST /residents/:residentId/documents': 'checked',
+  'DELETE /resident-documents/:id': 'checked',
+  'GET /residents/:residentId/portal-access': 'checked',
+  'POST /residents/:residentId/portal-access/activate': 'checked',
+  'POST /residents/:residentId/portal-access/reset': 'checked',
+  'POST /residents/:residentId/portal-access/disable': 'checked',
+  'POST /residents/:residentId/portal-access/reactivate': 'checked',
   'POST /leases': 'checked',
   'GET /leases': 'filtered',
   'GET /leases/:id': 'checked',
@@ -118,7 +118,7 @@ const SCOPABLE_ROUTES: Record<string, Handling> = {
   'GET /reports/collections': 'filtered',
   'GET /reports/aging': 'filtered',
   'GET /reports/occupancy': 'filtered',
-  'GET /reports/revenue-by-tenant': 'filtered',
+  'GET /reports/revenue-by-resident': 'filtered',
   'GET /reports/ar-aging/summary': 'filtered',
   'GET /reports/ar-aging/detail': 'filtered',
   'GET /reports/delinquency': 'filtered',

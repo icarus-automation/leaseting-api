@@ -32,14 +32,14 @@ export const unitsDataset = defineDataset({
     { id: 'floor', header: 'Floor', kind: 'text' },
     { id: 'unitNo', header: 'Unit', kind: 'text' },
     { id: 'status', header: 'Status', kind: 'text', hint: 'Occupied, Vacant, or Archived' },
-    { id: 'tenantName', header: 'Tenant', kind: 'text' },
+    { id: 'residentName', header: 'Tenant', kind: 'text' },
     { id: 'contactNo', header: 'Contact', kind: 'text' },
     { id: 'askingRent', header: 'Asking Rent', kind: 'money' },
     { id: 'contractRent', header: 'Contract Rent', kind: 'money', hint: 'the live lease' },
     { id: 'leaseEnd', header: 'Lease End', kind: 'date' },
     { id: 'notes', header: 'Notes', kind: 'text' },
   ],
-  defaultColumns: ['propertyName', 'unitNo', 'status', 'tenantName', 'askingRent', 'leaseEnd'],
+  defaultColumns: ['propertyName', 'unitNo', 'status', 'residentName', 'askingRent', 'leaseEnd'],
 
   describe: (filters) =>
     [
@@ -73,7 +73,7 @@ export const unitsDataset = defineDataset({
           select: {
             monthlyRent: true,
             endDate: true,
-            tenant: { select: { firstName: true, lastName: true, contactNo: true } },
+            resident: { select: { firstName: true, lastName: true, contactNo: true } },
           },
         },
       },
@@ -86,8 +86,8 @@ export const unitsDataset = defineDataset({
         floor: unit.floor.name ?? `Level ${unit.floor.level}`,
         unitNo: unit.unitNo,
         status: unit.isArchived ? 'Archived' : lease ? 'Occupied' : 'Vacant',
-        tenantName: lease ? fullName(lease.tenant) : null,
-        contactNo: lease?.tenant.contactNo ?? null,
+        residentName: lease ? fullName(lease.resident) : null,
+        contactNo: lease?.resident.contactNo ?? null,
         askingRent: toNumber(unit.monthlyRent),
         contractRent: toNumber(lease?.monthlyRent),
         leaseEnd: lease?.endDate ?? null,

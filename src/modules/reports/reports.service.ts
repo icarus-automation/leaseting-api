@@ -9,7 +9,7 @@ import { PropertyScope } from '../../core/auth/property-scope';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { CollectionsQueryDTO } from './dto/collections-query.dto';
-import { RevenueBasis, RevenueByTenantQueryDTO } from './dto/revenue-by-tenant-query.dto';
+import { RevenueBasis, RevenueByResidentQueryDTO } from './dto/revenue-by-resident-query.dto';
 import {
   billMemo,
   billTypeLabel,
@@ -19,7 +19,7 @@ import {
   toDateOnly,
   unitLabel,
 } from './report-format.util';
-import { RevenueByTenantReport, TenantRow, groupByTenant, totalsOf } from './revenue-by-tenant.util';
+import { RevenueByResidentReport, ResidentRow, groupByResident, totalsOf } from './revenue-by-resident.util';
 
 export interface CollectionsMonth {
   month: string;
@@ -141,7 +141,7 @@ export class ReportsService {
     });
   }
 
-  async getRevenueByTenant(query: RevenueByTenantQueryDTO): Promise<RevenueByTenantReport> {
+  async getRevenueByResident(query: RevenueByResidentQueryDTO): Promise<RevenueByResidentReport> {
     const { from, to } = resolveWindow(query);
     const scope = await this.propertyScope.resolve();
     if (query.propertyId) scope.assertIncludes(query.propertyId);
@@ -150,7 +150,7 @@ export class ReportsService {
         ? await this.collectedRows(from, to, scope, query.propertyId)
         : await this.billedRows(from, to, scope, query.propertyId);
 
-    const groups = groupByTenant(rows, query.basis);
+    const groups = groupByResident(rows, query.basis);
     return {
       basis: query.basis,
       from: toDateOnly(from),
@@ -160,7 +160,7 @@ export class ReportsService {
     };
   }
 
-  private async billedRows(from: Date, to: Date, scope: PropertyScope, propertyId?: string): Promise<TenantRow[]> {
+  private async billedRows(from: Date, to: Date, scope: PropertyScope, propertyId?: string): Promise<ResidentRow[]> {
     const bills = await this.tenantPrisma.client.bill.findMany({
       where: scope.billWhere({
         dueDate: { gte: from, lte: to },
@@ -176,7 +176,7 @@ export class ReportsService {
         payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
         lease: {
           select: {
-            tenant: { select: { id: true, firstName: true, lastName: true } },
+            resident: { select: { id: true, firstName: true, lastName: true } },
             unit: { select: { unitNo: true, property: { select: { name: true } } } },
           },
         },
@@ -186,8 +186,8 @@ export class ReportsService {
     return bills.map((bill) => {
       const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
       return {
-        tenantId: bill.lease.tenant.id,
-        tenantName: fullName(bill.lease.tenant),
+        residentId: bill.lease.resident.id,
+        residentName: fullName(bill.lease.resident),
         row: {
           id: bill.id,
           date: toDateOnly(bill.dueDate),
@@ -203,7 +203,7 @@ export class ReportsService {
     });
   }
 
-  private async collectedRows(from: Date, to: Date, scope: PropertyScope, propertyId?: string): Promise<TenantRow[]> {
+  private async collectedRows(from: Date, to: Date, scope: PropertyScope, propertyId?: string): Promise<ResidentRow[]> {
     const payments = await this.tenantPrisma.client.payment.findMany({
       where: scope.paymentWhere({
         paidOn: { gte: from, lte: to },
@@ -223,7 +223,7 @@ export class ReportsService {
             billingPeriod: true,
             lease: {
               select: {
-                tenant: { select: { id: true, firstName: true, lastName: true } },
+                resident: { select: { id: true, firstName: true, lastName: true } },
                 unit: { select: { unitNo: true, property: { select: { name: true } } } },
               },
             },
@@ -233,8 +233,8 @@ export class ReportsService {
     });
 
     return payments.map((payment) => ({
-      tenantId: payment.bill.lease.tenant.id,
-      tenantName: fullName(payment.bill.lease.tenant),
+      residentId: payment.bill.lease.resident.id,
+      residentName: fullName(payment.bill.lease.resident),
       row: {
         id: payment.id,
         date: toDateOnly(payment.paidOn),
@@ -250,7 +250,7 @@ export class ReportsService {
   }
 }
 
-function resolveWindow(query: RevenueByTenantQueryDTO): { from: Date; to: Date } {
+function resolveWindow(query: RevenueByResidentQueryDTO): { from: Date; to: Date } {
   const today = dateOnlyToday();
   const from = query.from
     ? new Date(query.from)

@@ -6,7 +6,7 @@ import { toTrimmed } from '../../../common/dto/query-transforms';
 import { IsRoleId } from '../../roles/role-id';
 import type { MemberAccessStatus } from '../member-records';
 
-export const MEMBER_AUDIENCES = ['staff', 'tenants', 'attendants'] as const;
+export const MEMBER_AUDIENCES = ['staff', 'residents', 'attendants'] as const;
 
 export type MemberAudience = (typeof MEMBER_AUDIENCES)[number];
 

@@ -1,11 +1,11 @@
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import { AuditTargetType, MemberStatus, Prisma, TenantAccountStatus } from '@prisma/client';
+import { AuditTargetType, MemberStatus, Prisma, ResidentAccountStatus } from '@prisma/client';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import {
   Audience,
   PARKING_ATTENDANT_ROLE,
-  TENANT_ROLE,
+  RESIDENT_ROLE,
   audienceOf,
   isDedicatedAppRole,
 } from '../../core/auth/organization-roles';
@@ -27,7 +27,7 @@ export const MEMBER_SELECT = {
       email: true,
       image: true,
       banned: true,
-      tenantAccount: { select: { status: true } },
+      residentAccount: { select: { status: true } },
     },
   },
 } satisfies Prisma.MemberSelect;
@@ -51,7 +51,7 @@ export interface MemberResponse {
   status: MemberAccessStatus;
   deactivatedAt: Date | null;
   joinedAt: Date;
-  /** Staff and parking attendants. Owners and tenants are never limited. */
+  /** Staff and parking attendants. Owners and residents are never limited. */
   propertyAccess: PropertyAccessResponse;
   /** Their most recent activity in this organization; null if they never signed in. */
   lastActiveAt: Date | null;
@@ -66,13 +66,13 @@ export interface MemberPresentation {
 }
 
 /**
- * Whether the person can get in. Staff follow their membership here; tenants
+ * Whether the person can get in. Staff follow their membership here; residents
  * and parking attendants follow the switch on their own page.
  */
 export function accessStatusOf(member: MemberRecord): MemberAccessStatus {
   const isOff =
     member.status === MemberStatus.DEACTIVATED ||
-    (member.role === TENANT_ROLE && member.user.tenantAccount?.status === TenantAccountStatus.DISABLED) ||
+    (member.role === RESIDENT_ROLE && member.user.residentAccount?.status === ResidentAccountStatus.DISABLED) ||
     (member.role === PARKING_ATTENDANT_ROLE && Boolean(member.user.banned));
   return isOff ? 'DEACTIVATED' : 'ACTIVE';
 }
@@ -187,15 +187,15 @@ export async function lockActiveOwners(tx: Prisma.TransactionClient, organizatio
 export const STAFF_EMAIL_MESSAGES = {
   dedicatedAppAccount:
     "This email belongs to a Residence Care or parking terminal account, so it can't be used for a staff login. Invite them with a different email.",
-  tenantRecord:
+  residentRecord:
     "This email belongs to a tenant in this organization, so it can't be used for a staff login. Invite them with a different email.",
   alreadyMember: 'This person is already on the team.',
   deactivatedMember: 'This person is already on the team but deactivated. Reactivate them instead.',
 } as const;
 
 /**
- * Staff and app accounts never share an email: a tenant or parking attendant
- * account belongs to exactly one organization and its own app, and a tenant
+ * Staff and app accounts never share an email: a resident or parking attendant
+ * account belongs to exactly one organization and its own app, and a resident
  * record here would collide with their Residence Care login later.
  */
 export async function assertEmailCanJoinAsStaff(
@@ -221,9 +221,9 @@ export async function assertEmailCanJoinAsStaff(
     );
   }
 
-  const tenant = await tx.tenant.findFirst({
+  const resident = await tx.resident.findFirst({
     where: { organizationId, email: { equals: email, mode: 'insensitive' } },
     select: { id: true },
   });
-  if (tenant) throw new ConflictException(STAFF_EMAIL_MESSAGES.tenantRecord);
+  if (resident) throw new ConflictException(STAFF_EMAIL_MESSAGES.residentRecord);
 }

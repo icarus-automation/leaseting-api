@@ -40,7 +40,7 @@ export class UsersController {
   ) {}
 
   @Get('me')
-  @AllowAudience('tenant', 'parking')
+  @AllowAudience('resident', 'parking')
   async getCurrentUser(
     @Session() session: UserSession,
     @Req() request: RequestWithSession,

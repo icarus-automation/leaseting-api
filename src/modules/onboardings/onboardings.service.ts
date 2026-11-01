@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { BillStatus, BillType, OnboardingStatus, PricingBasis, Prisma, TenantOnboarding } from '@prisma/client';
+import { BillStatus, BillType, OnboardingStatus, PricingBasis, Prisma, ResidentOnboarding } from '@prisma/client';
 
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -20,7 +20,7 @@ import {
   ONBOARDING_STEP_KEYS,
   OnboardingStepKey,
   OverviewStepDTO,
-  TenantStepDTO,
+  ResidentStepDTO,
 } from './dto/onboarding-step.dto';
 import { normalizeLegacyStepsState } from './legacy-steps.util';
 import { priceOnboardingCharges, type UnitPricingInput } from '../properties/rent-pricing';
@@ -43,7 +43,7 @@ export interface OnboardingListItem {
   currentStepKey: string;
   completedSteps: OnboardingStepKey[];
   totalSteps: number;
-  tenant: { id: string; firstName: string; lastName: string } | null;
+  resident: { id: string; firstName: string; lastName: string } | null;
   unit: { id: string; unitNo: string; property: { id: string; name: string } } | null;
   leaseId: string | null;
   createdAt: Date;
@@ -54,13 +54,13 @@ export interface OnboardingDetail extends OnboardingListItem {
   stepsState: StepsState;
 }
 
-type OnboardingWithRelations = TenantOnboarding & {
-  tenant: { id: string; firstName: string; lastName: string } | null;
+type OnboardingWithRelations = ResidentOnboarding & {
+  resident: { id: string; firstName: string; lastName: string } | null;
   unit: { id: string; unitNo: string; property: { id: string; name: string } } | null;
 };
 
 const onboardingRelationsSelect = {
-  tenant: { select: { id: true, firstName: true, lastName: true } },
+  resident: { select: { id: true, firstName: true, lastName: true } },
   unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
 } as const;
 
@@ -77,14 +77,14 @@ export class OnboardingsService {
   async createOnboarding(body: CreateOnboardingDTO): Promise<OnboardingDetail> {
     const stepsState: StepsState = {};
 
-    if (body.tenantId) {
-      const tenant = await this.tenantPrisma.client.tenant.findFirst({
-        where: { id: body.tenantId, isArchived: false },
+    if (body.residentId) {
+      const resident = await this.tenantPrisma.client.resident.findFirst({
+        where: { id: body.residentId, isArchived: false },
         select: { id: true },
       });
-      if (!tenant) throw new NotFoundException('Tenant not found');
-      await this.propertyScope.assertTenant(body.tenantId);
-      stepsState.tenant = { completedAt: new Date().toISOString(), data: { tenantId: body.tenantId } };
+      if (!resident) throw new NotFoundException('Tenant not found');
+      await this.propertyScope.assertResident(body.residentId);
+      stepsState.resident = { completedAt: new Date().toISOString(), data: { residentId: body.residentId } };
     }
     if (body.unitId) {
       const unit = await this.tenantPrisma.client.unit.findFirst({
@@ -95,10 +95,10 @@ export class OnboardingsService {
       await this.propertyScope.assertProperty(unit.propertyId);
     }
 
-    const onboarding = await this.tenantPrisma.client.tenantOnboarding.create({
+    const onboarding = await this.tenantPrisma.client.residentOnboarding.create({
       data: {
         organizationId: this.tenantPrisma.organizationId,
-        tenantId: body.tenantId,
+        residentId: body.residentId,
         unitId: body.unitId,
         currentStepKey: this.nextStepKey(stepsState),
         stepsState: stepsState as Prisma.InputJsonValue,
@@ -110,7 +110,7 @@ export class OnboardingsService {
 
   async getAllOnboardings(query: FilterOnboardingsDTO): Promise<OnboardingListItem[]> {
     const scope = await this.propertyScope.resolve();
-    const onboardings = await this.tenantPrisma.client.tenantOnboarding.findMany({
+    const onboardings = await this.tenantPrisma.client.residentOnboarding.findMany({
       where: scope.onboardingWhere({ ...(query.status && { status: query.status }) }),
       orderBy: { updatedAt: 'desc' },
       take: 100,
@@ -120,7 +120,7 @@ export class OnboardingsService {
   }
 
   async getOnboarding(id: string): Promise<OnboardingDetail> {
-    const onboarding = await this.tenantPrisma.client.tenantOnboarding.findFirst({
+    const onboarding = await this.tenantPrisma.client.residentOnboarding.findFirst({
       where: { id },
       include: onboardingRelationsSelect,
     });
@@ -132,7 +132,7 @@ export class OnboardingsService {
   async updateOnboardingStep(id: string, stepKey: string, data: Record<string, unknown>): Promise<OnboardingDetail> {
     if (!this.isStepKey(stepKey)) throw new NotFoundException(`Unknown onboarding step: ${stepKey}`);
 
-    const onboarding = await this.tenantPrisma.client.tenantOnboarding.findFirst({
+    const onboarding = await this.tenantPrisma.client.residentOnboarding.findFirst({
       where: { id },
       include: onboardingUnitPropertySelect,
     });
@@ -151,7 +151,7 @@ export class OnboardingsService {
       data: stepData as unknown as Record<string, unknown>,
     };
 
-    const updated = await this.tenantPrisma.client.tenantOnboarding.update({
+    const updated = await this.tenantPrisma.client.residentOnboarding.update({
       where: { id },
       data: {
         ...rowPatch,
@@ -165,7 +165,7 @@ export class OnboardingsService {
 
   async completeOnboarding(id: string): Promise<OnboardingDetail> {
     const completed = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
-      const onboarding = await tx.tenantOnboarding.findFirst({ where: { id }, include: onboardingUnitPropertySelect });
+      const onboarding = await tx.residentOnboarding.findFirst({ where: { id }, include: onboardingUnitPropertySelect });
       if (!onboarding) throw new NotFoundException('Onboarding not found');
       await this.assertOnboardingInScope(onboarding.unit?.propertyId);
       if (onboarding.status !== OnboardingStatus.IN_PROGRESS) {
@@ -182,12 +182,12 @@ export class OnboardingsService {
       const terms = plainToInstance(LeaseTermsStepDTO, stepsState['lease-terms']!.data);
       const deposit = plainToInstance(DepositStepDTO, stepsState.deposit!.data);
       const moveIn = plainToInstance(MoveInPaymentStepDTO, stepsState['move-in-payment']!.data);
-      const tenantId = onboarding.tenantId;
-      if (!tenantId) throw new ConflictException('This tenant is no longer attached. Redo the tenant step.');
+      const residentId = onboarding.residentId;
+      if (!residentId) throw new ConflictException('This tenant is no longer attached. Redo the tenant step.');
 
-      await this.assertGovernmentIdOnFile(tx, tenantId);
+      await this.assertGovernmentIdOnFile(tx, residentId);
 
-      const [unit, tenant] = await Promise.all([
+      const [unit, resident] = await Promise.all([
         tx.unit.findFirst({
           where: { id: overview.unitId, isArchived: false },
           select: {
@@ -199,10 +199,10 @@ export class OnboardingsService {
             property: { select: { defaultRatePerSqm: true } },
           },
         }),
-        tx.tenant.findFirst({ where: { id: tenantId, isArchived: false }, select: { id: true } }),
+        tx.resident.findFirst({ where: { id: residentId, isArchived: false }, select: { id: true } }),
       ]);
       if (!unit) throw new ConflictException('The chosen unit no longer exists. Redo the overview step.');
-      if (!tenant) throw new ConflictException('The tenant no longer exists. Redo the tenant step.');
+      if (!resident) throw new ConflictException('The tenant no longer exists. Redo the tenant step.');
       await this.propertyScope.assertProperty(unit.propertyId);
 
       const startDate = new Date(overview.startDate);
@@ -225,7 +225,7 @@ export class OnboardingsService {
         data: {
           organizationId: this.tenantPrisma.organizationId,
           unitId: overview.unitId,
-          tenantId,
+          residentId,
           startDate,
           endDate,
           monthlyRent,
@@ -258,7 +258,7 @@ export class OnboardingsService {
         moveIn,
       });
 
-      return tx.tenantOnboarding.update({
+      return tx.residentOnboarding.update({
         where: { id },
         data: { status: OnboardingStatus.COMPLETED, leaseId: lease.id, unitId: overview.unitId },
         include: onboardingRelationsSelect,
@@ -268,7 +268,7 @@ export class OnboardingsService {
   }
 
   async cancelOnboarding(id: string): Promise<OnboardingDetail> {
-    const onboarding = await this.tenantPrisma.client.tenantOnboarding.findFirst({
+    const onboarding = await this.tenantPrisma.client.residentOnboarding.findFirst({
       where: { id },
       include: onboardingUnitPropertySelect,
     });
@@ -278,7 +278,7 @@ export class OnboardingsService {
       throw new ConflictException(`Onboarding is already ${onboarding.status.toLowerCase().replace('_', ' ')}`);
     }
 
-    const cancelled = await this.tenantPrisma.client.tenantOnboarding.update({
+    const cancelled = await this.tenantPrisma.client.residentOnboarding.update({
       where: { id },
       data: { status: OnboardingStatus.CANCELLED },
       include: onboardingRelationsSelect,
@@ -304,11 +304,11 @@ export class OnboardingsService {
   }
 
   private async applyStepSideEffects(
-    onboarding: TenantOnboarding,
+    onboarding: ResidentOnboarding,
     stepsState: StepsState,
     stepKey: OnboardingStepKey,
     stepData: object,
-  ): Promise<Prisma.TenantOnboardingUpdateInput> {
+  ): Promise<Prisma.ResidentOnboardingUpdateInput> {
     if (stepKey === 'overview') {
       const overview = stepData as OverviewStepDTO;
       const unit = await this.tenantPrisma.client.unit.findFirst({
@@ -325,23 +325,23 @@ export class OnboardingsService {
       return { unit: { connect: { id: overview.unitId } } };
     }
 
-    if (stepKey === 'tenant') {
-      const { tenantId } = stepData as TenantStepDTO;
-      const tenant = await this.tenantPrisma.client.tenant.findFirst({
-        where: { id: tenantId, isArchived: false },
+    if (stepKey === 'resident') {
+      const { residentId } = stepData as ResidentStepDTO;
+      const resident = await this.tenantPrisma.client.resident.findFirst({
+        where: { id: residentId, isArchived: false },
         select: { id: true },
       });
-      if (!tenant) throw new NotFoundException('Tenant not found');
-      await this.propertyScope.assertTenant(tenantId);
-      return { tenant: { connect: { id: tenantId } } };
+      if (!resident) throw new NotFoundException('Tenant not found');
+      await this.propertyScope.assertResident(residentId);
+      return { resident: { connect: { id: residentId } } };
     }
 
     if (stepKey === 'requirements' || stepKey === 'contract') {
-      if (!onboarding.tenantId) throw new ConflictException('Complete the tenant step first');
+      if (!onboarding.residentId) throw new ConflictException('Complete the tenant step first');
     }
 
     if (stepKey === 'requirements') {
-      await this.assertGovernmentIdOnFile(this.tenantPrisma.client, onboarding.tenantId!);
+      await this.assertGovernmentIdOnFile(this.tenantPrisma.client, onboarding.residentId!);
     }
 
     if (stepKey === 'contract') {
@@ -350,8 +350,8 @@ export class OnboardingsService {
         throw new BadRequestException('Upload the signed contract or mark it as deferred');
       }
       if (contract.documentId) {
-        const document = await this.tenantPrisma.client.tenantDocument.findFirst({
-          where: { id: contract.documentId, tenantId: onboarding.tenantId! },
+        const document = await this.tenantPrisma.client.residentDocument.findFirst({
+          where: { id: contract.documentId, residentId: onboarding.residentId! },
           select: { id: true },
         });
         if (!document) throw new NotFoundException('Contract document not found on this tenant');
@@ -503,11 +503,11 @@ export class OnboardingsService {
   }
 
   private async assertGovernmentIdOnFile(
-    db: { tenantDocument: { findFirst(args: Prisma.TenantDocumentFindFirstArgs): Promise<unknown> } },
-    tenantId: string,
+    db: { residentDocument: { findFirst(args: Prisma.ResidentDocumentFindFirstArgs): Promise<unknown> } },
+    residentId: string,
   ): Promise<void> {
-    const document = await db.tenantDocument.findFirst({
-      where: { tenantId, label: ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL },
+    const document = await db.residentDocument.findFirst({
+      where: { residentId, label: ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL },
       select: { id: true },
     });
     if (!document) {
@@ -537,7 +537,7 @@ export class OnboardingsService {
     return (ONBOARDING_STEP_KEYS as readonly string[]).includes(value);
   }
 
-  private readStepsState(onboarding: TenantOnboarding): StepsState {
+  private readStepsState(onboarding: ResidentOnboarding): StepsState {
     return normalizeLegacyStepsState((onboarding.stepsState ?? {}) as StepsState);
   }
 
@@ -558,7 +558,7 @@ export class OnboardingsService {
         : this.nextStepKey(stepsState),
       completedSteps: ONBOARDING_STEP_KEYS.filter((key) => Boolean(stepsState[key]?.completedAt)),
       totalSteps: ONBOARDING_STEP_KEYS.length,
-      tenant: onboarding.tenant,
+      resident: onboarding.resident,
       unit: onboarding.unit,
       leaseId: onboarding.leaseId,
       createdAt: onboarding.createdAt,

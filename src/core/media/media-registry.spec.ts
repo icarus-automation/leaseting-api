@@ -39,7 +39,7 @@ describe('media-registry', () => {
     });
 
     it('serves the original when v is omitted', () => {
-      expect(resolveMediaTarget('tenants/photo.png')).toEqual({ kind: 'original', key: 'tenants/photo.png' });
+      expect(resolveMediaTarget('residents/photo.png')).toEqual({ kind: 'original', key: 'residents/photo.png' });
       expect(resolveMediaTarget('properties/photo.png')).toEqual({ kind: 'original', key: 'properties/photo.png' });
     });
 

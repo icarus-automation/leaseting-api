@@ -115,7 +115,7 @@ describe('PropertyScope', () => {
     it('keeps unplaced tenants, onboardings without a unit and organization-wide destinations visible', () => {
       const scope = limitedTo(A);
 
-      expect(scope.tenantWhere()).toEqual({
+      expect(scope.residentWhere()).toEqual({
         AND: [
           {},
           {
@@ -149,12 +149,12 @@ describe('PropertyScope', () => {
 
 describe('PropertyScopeService', () => {
   const tenantPrismaCounting = (count: number) => {
-    const tenantCount = jest.fn().mockResolvedValue(count);
+    const residentCount = jest.fn().mockResolvedValue(count);
     const terminalFindFirst = jest.fn().mockResolvedValue({ propertyId: B });
     return {
-      tenantCount,
+      residentCount,
       terminalFindFirst,
-      tenantPrisma: { client: { tenant: { count: tenantCount }, parkingTerminal: { findFirst: terminalFindFirst } } },
+      tenantPrisma: { client: { resident: { count: residentCount }, parkingTerminal: { findFirst: terminalFindFirst } } },
     };
   };
 
@@ -179,15 +179,15 @@ describe('PropertyScopeService', () => {
   it('checks a tenant against the scope in the database, and only when limited', async () => {
     const outside = tenantPrismaCounting(0);
     await expect(
-      refusalOf(propertyScopeServiceFor(limitedTo(A), outside.tenantPrisma).assertTenant('tenant-b')),
+      refusalOf(propertyScopeServiceFor(limitedTo(A), outside.tenantPrisma).assertResident('resident-b')),
     ).resolves.toMatchObject({ status: 403 });
-    expect(outside.tenantCount).toHaveBeenCalledWith({ where: limitedTo(A).tenantWhere({ id: 'tenant-b' }) });
+    expect(outside.residentCount).toHaveBeenCalledWith({ where: limitedTo(A).residentWhere({ id: 'resident-b' }) });
 
     const unlimited = tenantPrismaCounting(0);
-    await expect(propertyScopeServiceFor(PropertyScope.ALL, unlimited.tenantPrisma).assertTenant('tenant-b')).resolves.toBe(
+    await expect(propertyScopeServiceFor(PropertyScope.ALL, unlimited.tenantPrisma).assertResident('resident-b')).resolves.toBe(
       PropertyScope.ALL,
     );
-    expect(unlimited.tenantCount).not.toHaveBeenCalled();
+    expect(unlimited.residentCount).not.toHaveBeenCalled();
   });
 
   it('refuses a parking filter on a property, or a terminal at one, outside the limits', async () => {

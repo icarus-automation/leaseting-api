@@ -21,7 +21,7 @@ const params = z.object({
   status: statusSchema,
   withinDays: z.coerce.number().int().min(0).max(3650).optional().catch(undefined),
   propertyId: idSchema,
-  tenantId: idSchema,
+  residentId: idSchema,
   search: searchSchema,
 });
 
@@ -34,10 +34,10 @@ export const leasesDataset = defineDataset({
     '"which leases end soon", "who is up for renewal".',
   paramsDoc:
     'status (active | ended | all), withinDays (integer, default 90 for active — omit with ' +
-    'status "all" to get every lease), propertyId, tenantId, search (tenant name)',
+    'status "all" to get every lease), propertyId, residentId, search (tenant name)',
   params,
   columns: [
-    { id: 'tenantName', header: 'Tenant', kind: 'text' },
+    { id: 'residentName', header: 'Tenant', kind: 'text' },
     { id: 'contactNo', header: 'Contact', kind: 'text' },
     { id: 'propertyName', header: 'Property', kind: 'text' },
     { id: 'unitNo', header: 'Unit', kind: 'text' },
@@ -49,7 +49,7 @@ export const leasesDataset = defineDataset({
     { id: 'status', header: 'Status', kind: 'text', hint: 'Active, Expired, or Terminated' },
     { id: 'notes', header: 'Notes', kind: 'text' },
   ],
-  defaultColumns: ['tenantName', 'contactNo', 'unitNo', 'endDate', 'daysToEnd', 'monthlyRent'],
+  defaultColumns: ['residentName', 'contactNo', 'unitNo', 'endDate', 'daysToEnd', 'monthlyRent'],
 
   describe: (filters) => {
     const forwardLooking = filters.status === 'active' || filters.withinDays !== undefined;
@@ -61,7 +61,7 @@ export const leasesDataset = defineDataset({
       horizon !== null ? `ending within ${horizon} days` : null,
       filters.search ? `tenant matching "${filters.search}"` : null,
       filters.propertyId ? 'one property' : null,
-      filters.tenantId ? 'one tenant' : null,
+      filters.residentId ? 'one tenant' : null,
     ].filter((phrase) => phrase !== null);
   },
 
@@ -80,8 +80,8 @@ export const leasesDataset = defineDataset({
         ...statusWhere(filters.status, today),
         ...(horizon ? { endDate: { gte: today, lte: horizon } } : {}),
         ...(filters.propertyId ? { unit: { propertyId: filters.propertyId } } : {}),
-        ...(filters.tenantId ? { tenantId: filters.tenantId } : {}),
-        ...(filters.search ? { tenant: nameWhere(filters.search) } : {}),
+        ...(filters.residentId ? { residentId: filters.residentId } : {}),
+        ...(filters.search ? { resident: nameWhere(filters.search) } : {}),
       }),
       orderBy: { endDate: 'asc' },
       take: limit,
@@ -92,14 +92,14 @@ export const leasesDataset = defineDataset({
         dueDay: true,
         terminatedAt: true,
         notes: true,
-        tenant: { select: { firstName: true, lastName: true, contactNo: true } },
+        resident: { select: { firstName: true, lastName: true, contactNo: true } },
         unit: { select: { unitNo: true, property: { select: { name: true } } } },
       },
     });
 
     return leases.map((lease) => ({
-      tenantName: fullName(lease.tenant),
-      contactNo: lease.tenant.contactNo,
+      residentName: fullName(lease.resident),
+      contactNo: lease.resident.contactNo,
       propertyName: lease.unit.property.name,
       unitNo: lease.unit.unitNo,
       startDate: lease.startDate,

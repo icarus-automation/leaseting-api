@@ -112,20 +112,20 @@ export class PropertyScope {
   }
 
   /**
-   * A tenant belongs to the properties of their leases and move-in
-   * onboardings. A tenant with no lease yet is not tied to any property, so
+   * A resident belongs to the properties of their leases and move-in
+   * onboardings. A resident with no lease yet is not tied to any property, so
    * everyone sees them: that is how limited staff add and onboard newcomers.
    */
-  tenantWhere(where: Prisma.TenantWhereInput = {}): Prisma.TenantWhereInput {
-    return this.ids === null ? where : { AND: [where, this.tenantInScope()] };
+  residentWhere(where: Prisma.ResidentWhereInput = {}): Prisma.ResidentWhereInput {
+    return this.ids === null ? where : { AND: [where, this.residentInScope()] };
   }
 
-  tenantDocumentWhere(where: Prisma.TenantDocumentWhereInput = {}): Prisma.TenantDocumentWhereInput {
-    return this.ids === null ? where : { AND: [where, { tenant: this.tenantInScope() }] };
+  residentDocumentWhere(where: Prisma.ResidentDocumentWhereInput = {}): Prisma.ResidentDocumentWhereInput {
+    return this.ids === null ? where : { AND: [where, { resident: this.residentInScope() }] };
   }
 
   /** An onboarding with no unit chosen yet is not tied to any property. */
-  onboardingWhere(where: Prisma.TenantOnboardingWhereInput = {}): Prisma.TenantOnboardingWhereInput {
+  onboardingWhere(where: Prisma.ResidentOnboardingWhereInput = {}): Prisma.ResidentOnboardingWhereInput {
     if (this.ids === null) return where;
     return { AND: [where, { OR: [{ unitId: null }, { unit: { propertyId: this.inScope() } }] }] };
   }
@@ -142,7 +142,7 @@ export class PropertyScope {
     return this.ids === null ? where : { AND: [where, { lease: this.leaseInScope() }] };
   }
 
-  /** A destination without a property is organization-wide: every property's tenants pay into it. */
+  /** A destination without a property is organization-wide: every property's residents pay into it. */
   paymentDestinationWhere(where: Prisma.PaymentDestinationWhereInput = {}): Prisma.PaymentDestinationWhereInput {
     if (this.ids === null) return where;
     return { AND: [where, { OR: [{ propertyId: null }, { propertyId: this.inScope() }] }] };
@@ -188,7 +188,7 @@ export class PropertyScope {
     return { unit: { propertyId: this.inScope() } };
   }
 
-  private tenantInScope(): Prisma.TenantWhereInput {
+  private residentInScope(): Prisma.ResidentWhereInput {
     return {
       OR: [
         { leases: { none: {} } },

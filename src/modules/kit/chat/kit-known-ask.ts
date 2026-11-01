@@ -16,7 +16,7 @@ export type KnownDataIntent =
   | { kind: 'due_bills'; overdueOnly: boolean }
   | { kind: 'on_time_payers' }
   | { kind: 'outstanding_balance' }
-  | { kind: 'tenant_account'; search: string }
+  | { kind: 'resident_account'; search: string }
   | { kind: 'expiring_leases'; withinDays: number }
   | { kind: 'vacant_units' };
 
@@ -80,8 +80,8 @@ export function renderKnownDataReply(
       return onTimePayersReply(result, language);
     case 'outstanding_balance':
       return outstandingBalanceReply(result, language);
-    case 'tenant_account':
-      return tenantAccountReply(result, intent.search, language);
+    case 'resident_account':
+      return residentAccountReply(result, intent.search, language);
     case 'expiring_leases':
       return expiringLeasesReply(result, intent.withinDays, language);
     case 'vacant_units':
@@ -118,25 +118,25 @@ function detectKnownDataAsk(content: string): KnownDataAsk | null {
   if (DOCUMENT_REQUEST.test(normalized)) return null;
   const lower = normalized.toLocaleLowerCase();
 
-  const tenantName = extractTenantName(normalized);
-  const asksTenantAccount =
+  const residentName = extractResidentName(normalized);
+  const asksResidentAccount =
     /\b(?:balance|payment\s+history|payments?|account|ledger|bayad|utang)\b/i.test(normalized) &&
     /\b(?:balance|payment\s+history|history|ledger|utang)\b/i.test(normalized);
-  if (tenantName && asksTenantAccount) {
+  if (residentName && asksResidentAccount) {
     return {
       language,
-      intent: { kind: 'tenant_account', search: tenantName },
+      intent: { kind: 'resident_account', search: residentName },
       plan: {
         topic: 'in_scope',
         shape: null,
-        dataset: 'tenant_account',
-        params: { search: tenantName },
+        dataset: 'resident_account',
+        params: { search: residentName },
       },
     };
   }
 
   if (
-    /\b(?:who|which\s+tenants?|sino)\b/i.test(normalized) &&
+    /\b(?:who|which\s+(?:residents?|tenants?)|sino)\b/i.test(normalized) &&
     (/(?:pay|pays|paying|paid|nagbabayad)\s+(?:nang\s+)?(?:on\s+time|early|maaga)/i.test(normalized) ||
       /(?:on\s+time|maaga)\s+(?:magbayad|bayad|payer)/i.test(normalized))
   ) {
@@ -159,7 +159,7 @@ function detectKnownDataAsk(content: string): KnownDataAsk | null {
   }
 
   if (
-    /\b(?:bill|bills|tenant|tenants|who|sino|kanino)\b/i.test(normalized) &&
+    /\b(?:bill|bills|resident|residents|tenant|tenants|who|sino|kanino)\b/i.test(normalized) &&
     /\b(?:due|overdue|past\s+due|late|delinquent|utang)\b/i.test(normalized)
   ) {
     const hasOverdue = /\b(?:overdue|past\s+due|late|delinquent)\b/i.test(normalized);
@@ -196,7 +196,7 @@ function detectKnownDataAsk(content: string): KnownDataAsk | null {
 
   if (
     /\b(?:unit|units|room|rooms|apartment|apartments)\b/i.test(normalized) &&
-    /\b(?:vacant|empty|available|unoccupied|bakante|walang\s+tenant)\b/i.test(normalized)
+    /\b(?:vacant|empty|available|unoccupied|bakante|walang\s+(?:resident|tenant))\b/i.test(normalized)
   ) {
     return {
       language,
@@ -213,20 +213,20 @@ function detectKnownDataAsk(content: string): KnownDataAsk | null {
   return null;
 }
 
-function extractTenantName(content: string): string | null {
+function extractResidentName(content: string): string | null {
   const possessive = /^(?:(?:what(?:'s|\s+is)|show\s+me|tell\s+me|check)\s+)?([\p{L}][\p{L} .'-]{1,79}?)(?:'s|’s)\s+(?:balance|payment\s+history|account|ledger)\b/iu.exec(
     content,
   );
-  if (possessive) return cleanTenantName(possessive[1]);
+  if (possessive) return cleanResidentName(possessive[1]);
 
-  const afterPreposition = /\b(?:for|of|ni|kay)\s+(?:tenant\s+)?([\p{L}][\p{L} .'-]{1,79}?)(?=\s+(?:at|and)\b|[?.!]|$)/iu.exec(
+  const afterPreposition = /\b(?:for|of|ni|kay)\s+(?:(?:resident|tenant)\s+)?([\p{L}][\p{L} .'-]{1,79}?)(?=\s+(?:at|and)\b|[?.!]|$)/iu.exec(
     content,
   );
-  return afterPreposition ? cleanTenantName(afterPreposition[1]) : null;
+  return afterPreposition ? cleanResidentName(afterPreposition[1]) : null;
 }
 
-function cleanTenantName(value: string): string | null {
-  const cleaned = value.trim().replace(/\s+/g, ' ').replace(/^(?:the\s+)?tenant\s+/i, '');
+function cleanResidentName(value: string): string | null {
+  const cleaned = value.trim().replace(/\s+/g, ' ').replace(/^(?:the\s+)?(?:resident|tenant)\s+/i, '');
   return cleaned.length > 0 && cleaned.length <= 80 ? cleaned : null;
 }
 
@@ -246,26 +246,26 @@ function dueBillsReply(
       : 'There are no due or overdue bills in the live records right now.';
   }
 
-  const tenants = summarizeDueTenants(result.rows);
+  const residents = summarizeDueResidents(result.rows);
   const exactTotal = result.truncated
     ? null
     : result.rows.reduce((total, row) => total + numberValue(row, 'balance'), 0);
   const scope = overdueOnly ? 'overdue' : 'due or overdue';
   const intro = result.truncated
     ? language === 'taglish'
-      ? `Ang unang ${result.rows.length} ${scope} bills ay para sa hindi bababa sa ${tenants.length} tenant${tenants.length === 1 ? '' : 's'}:`
-      : `The first ${result.rows.length} ${scope} bills involve at least ${tenants.length} tenant${tenants.length === 1 ? '' : 's'}:`
+      ? `Ang unang ${result.rows.length} ${scope} bills ay para sa hindi bababa sa ${residents.length} tenant${residents.length === 1 ? '' : 's'}:`
+      : `The first ${result.rows.length} ${scope} bills involve at least ${residents.length} tenant${residents.length === 1 ? '' : 's'}:`
     : language === 'taglish'
-      ? `May ${tenants.length} tenant${tenants.length === 1 ? '' : 's'} na may ${result.rows.length} ${scope} bill${result.rows.length === 1 ? '' : 's'} na may total na ${money(exactTotal ?? 0)}:`
-      : `${tenants.length} tenant${tenants.length === 1 ? '' : 's'} ${tenants.length === 1 ? 'has' : 'have'} ${result.rows.length} ${scope} bill${result.rows.length === 1 ? '' : 's'} totaling ${money(exactTotal ?? 0)}:`;
+      ? `May ${residents.length} tenant${residents.length === 1 ? '' : 's'} na may ${result.rows.length} ${scope} bill${result.rows.length === 1 ? '' : 's'} na may total na ${money(exactTotal ?? 0)}:`
+      : `${residents.length} tenant${residents.length === 1 ? '' : 's'} ${residents.length === 1 ? 'has' : 'have'} ${result.rows.length} ${scope} bill${result.rows.length === 1 ? '' : 's'} totaling ${money(exactTotal ?? 0)}:`;
 
-  const lines = tenants.map((tenant) => {
-    const timing = tenant.maxDaysOverdue === 0
+  const lines = residents.map((resident) => {
+    const timing = resident.maxDaysOverdue === 0
       ? 'due today'
-      : `${tenant.maxDaysOverdue} days overdue`;
-    const units = [...tenant.unitNos].sort();
+      : `${resident.maxDaysOverdue} days overdue`;
+    const units = [...resident.unitNos].sort();
     const unitLabel = units.length === 1 ? `Unit ${units[0]}` : `Units ${units.join(', ')}`;
-    return `- **${tenant.tenantName}, ${unitLabel}:** ${tenant.billCount} bill${tenant.billCount === 1 ? '' : 's'}, ${money(tenant.balance)} outstanding; oldest due ${dateValue(tenant.oldestBill, 'dueDate')} (${timing})`;
+    return `- **${resident.residentName}, ${unitLabel}:** ${resident.billCount} bill${resident.billCount === 1 ? '' : 's'}, ${money(resident.balance)} outstanding; oldest due ${dateValue(resident.oldestBill, 'dueDate')} (${timing})`;
   });
   if (result.truncated || result.rows.length > INLINE_RECORD_LIMIT) {
     lines.push(
@@ -277,8 +277,8 @@ function dueBillsReply(
   return [intro, ...lines].join('\n');
 }
 
-interface DueTenantSummary {
-  tenantName: string;
+interface DueResidentSummary {
+  residentName: string;
   unitNos: Set<string>;
   billCount: number;
   balance: number;
@@ -286,13 +286,13 @@ interface DueTenantSummary {
   maxDaysOverdue: number;
 }
 
-function summarizeDueTenants(rows: DatasetRow[]): DueTenantSummary[] {
-  const tenants = new Map<string, DueTenantSummary>();
+function summarizeDueResidents(rows: DatasetRow[]): DueResidentSummary[] {
+  const residents = new Map<string, DueResidentSummary>();
   for (const row of rows) {
-    const tenantName = textValue(row, 'tenantName');
+    const residentName = textValue(row, 'residentName');
     const daysOverdue = numberValue(row, 'daysOverdue');
-    const summary = tenants.get(tenantName) ?? {
-      tenantName,
+    const summary = residents.get(residentName) ?? {
+      residentName,
       unitNos: new Set<string>(),
       billCount: 0,
       balance: 0,
@@ -306,9 +306,9 @@ function summarizeDueTenants(rows: DatasetRow[]): DueTenantSummary[] {
       summary.oldestBill = row;
       summary.maxDaysOverdue = daysOverdue;
     }
-    tenants.set(tenantName, summary);
+    residents.set(residentName, summary);
   }
-  return [...tenants.values()];
+  return [...residents.values()];
 }
 
 function onTimePayersReply(result: DatasetResult, language: ReplyLanguage): string {
@@ -326,7 +326,7 @@ function onTimePayersReply(result: DatasetResult, language: ReplyLanguage): stri
     : `${definition} ${result.rows.length}${result.truncated ? '+' : ''} tenant${result.rows.length === 1 ? '' : 's'} meet${result.rows.length === 1 ? 's' : ''} it:`;
   const lines = result.rows.slice(0, INLINE_RECORD_LIMIT).map(
     (row) =>
-      `- **${textValue(row, 'tenantName')}, Unit ${textValue(row, 'unitNo')}:** ${numberValue(row, 'billsReviewed')} bills totaling ${money(numberValue(row, 'amountPaid'))}; latest bill due ${dateValue(row, 'latestDueDate')} and paid ${dateValue(row, 'latestPaidOn')}`,
+      `- **${textValue(row, 'residentName')}, Unit ${textValue(row, 'unitNo')}:** ${numberValue(row, 'billsReviewed')} bills totaling ${money(numberValue(row, 'amountPaid'))}; latest bill due ${dateValue(row, 'latestDueDate')} and paid ${dateValue(row, 'latestPaidOn')}`,
   );
   if (result.truncated || result.rows.length > INLINE_RECORD_LIMIT) {
     lines.push(language === 'taglish' ? 'Pwede kong i-export ang buong listahan.' : 'I can export the full list.');
@@ -339,7 +339,7 @@ function outstandingBalanceReply(result: DatasetResult, language: ReplyLanguage)
   if (!row) return unavailableReply(language);
   const balance = money(numberValue(row, 'balance'));
   const billCount = numberValue(row, 'billCount');
-  const tenantCount = numberValue(row, 'tenantCount');
+  const residentCount = numberValue(row, 'residentCount');
   const asOf = dateValue(row, 'asOf');
   const oldest = row.oldestDueDate instanceof Date
     ? language === 'taglish'
@@ -347,24 +347,24 @@ function outstandingBalanceReply(result: DatasetResult, language: ReplyLanguage)
       : ` The oldest open bill was due ${dateValue(row, 'oldestDueDate')} (${numberValue(row, 'oldestDaysOverdue')} days overdue).`
     : '';
   return language === 'taglish'
-    ? `Ang total outstanding balance ay **${balance}** across ${billCount} open bill${billCount === 1 ? '' : 's'} para sa ${tenantCount} tenant${tenantCount === 1 ? '' : 's'}, as of ${asOf}.${oldest}`
-    : `The total outstanding balance is **${balance}** across ${billCount} open bill${billCount === 1 ? '' : 's'} for ${tenantCount} tenant${tenantCount === 1 ? '' : 's'}, as of ${asOf}.${oldest}`;
+    ? `Ang total outstanding balance ay **${balance}** across ${billCount} open bill${billCount === 1 ? '' : 's'} para sa ${residentCount} tenant${residentCount === 1 ? '' : 's'}, as of ${asOf}.${oldest}`
+    : `The total outstanding balance is **${balance}** across ${billCount} open bill${billCount === 1 ? '' : 's'} for ${residentCount} tenant${residentCount === 1 ? '' : 's'}, as of ${asOf}.${oldest}`;
 }
 
-function tenantAccountReply(
+function residentAccountReply(
   result: DatasetResult,
   search: string,
   language: ReplyLanguage,
 ): string {
   const row = result.rows[0];
   if (!row) return noMatchReply(search, language);
-  const tenantName = textValue(row, 'tenantName');
+  const residentName = textValue(row, 'residentName');
   const unitNo = textValue(row, 'unitNo');
   const balance = money(numberValue(row, 'currentBalance'));
   const balanceAsOf = dateValue(row, 'balanceAsOf');
   const intro = language === 'taglish'
-    ? `Ang current balance ni **${tenantName}**, Unit ${unitNo}, ay **${balance}** as of ${balanceAsOf}.`
-    : `**${tenantName}**, Unit ${unitNo}, has a current balance of **${balance}** as of ${balanceAsOf}.`;
+    ? `Ang current balance ni **${residentName}**, Unit ${unitNo}, ay **${balance}** as of ${balanceAsOf}.`
+    : `**${residentName}**, Unit ${unitNo}, has a current balance of **${balance}** as of ${balanceAsOf}.`;
   const payments = result.rows.filter(
     (candidate) => candidate.paidOn instanceof Date && typeof candidate.paymentAmount === 'number',
   );
@@ -404,7 +404,7 @@ function expiringLeasesReply(
     : `${result.rows.length}${result.truncated ? '+' : ''} active lease${result.rows.length === 1 ? '' : 's'} expire${result.rows.length === 1 ? 's' : ''} in the next ${withinDays} days:`;
   const lines = result.rows.slice(0, INLINE_RECORD_LIMIT).map(
     (row) =>
-      `- **${textValue(row, 'tenantName')}, Unit ${textValue(row, 'unitNo')}:** ends ${dateValue(row, 'endDate')} (${numberValue(row, 'daysToEnd')} days), monthly rent ${money(numberValue(row, 'monthlyRent'))}`,
+      `- **${textValue(row, 'residentName')}, Unit ${textValue(row, 'unitNo')}:** ends ${dateValue(row, 'endDate')} (${numberValue(row, 'daysToEnd')} days), monthly rent ${money(numberValue(row, 'monthlyRent'))}`,
   );
   if (result.truncated || result.rows.length > INLINE_RECORD_LIMIT) {
     lines.push(language === 'taglish' ? 'Pwede kong i-export ang buong listahan.' : 'I can export the full list.');

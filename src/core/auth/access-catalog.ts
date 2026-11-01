@@ -29,7 +29,7 @@ export interface CatalogRole {
   id: OrganizationMemberRole;
   label: string;
   description: string;
-  /** `staff` roles use the web app. `tenant` and `parking` roles are locked to their own app. */
+  /** `staff` roles use the web app. `resident` and `parking` roles are locked to their own app. */
   audience: Audience;
   permissions: Permission[];
 }

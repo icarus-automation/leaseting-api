@@ -27,7 +27,7 @@ import { VoidPaymentDTO } from './dto/void-payment.dto';
 
 export async function retireOverdueNotice(
   tx: Prisma.TransactionClient,
-  tenantId: string,
+  residentId: string,
   settledBillId: string,
 ): Promise<void> {
   const stillOverdue = await tx.bill.count({
@@ -35,13 +35,13 @@ export async function retireOverdueNotice(
       ...overdueBillFilter(dateOnlyToday()),
       type: BillType.RENT,
       id: { not: settledBillId },
-      lease: { tenantId },
+      lease: { residentId },
     },
   });
   if (stillOverdue > 0) return;
 
   await tx.kitEvent.updateMany({
-    where: { dedupeKey: rentOverdueKey(tenantId), status: KitEventStatus.ACTIVE },
+    where: { dedupeKey: rentOverdueKey(residentId), status: KitEventStatus.ACTIVE },
     data: { status: KitEventStatus.RESOLVED, resolvedAt: new Date() },
   });
 }
@@ -70,7 +70,7 @@ export async function recomputeBillSettlement(
 ): Promise<void> {
   const bill = await tx.bill.findFirstOrThrow({
     where: { id: billId },
-    include: { lease: { select: { tenantId: true } } },
+    include: { lease: { select: { residentId: true } } },
   });
   const paid = await sumConfirmedPayments(tx, billId);
   if (paid.gte(bill.amount)) {
@@ -80,7 +80,7 @@ export async function recomputeBillSettlement(
         data: { status: BillStatus.PAID, paidAt: new Date() },
       });
     }
-    await retireOverdueNotice(tx, bill.lease.tenantId, billId);
+    await retireOverdueNotice(tx, bill.lease.residentId, billId);
     return;
   }
 

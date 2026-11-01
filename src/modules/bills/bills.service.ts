@@ -42,7 +42,7 @@ export interface BillResponse {
 export interface BillListItem extends BillResponse {
   lease: {
     id: string;
-    tenant: { id: string; firstName: string; lastName: string };
+    resident: { id: string; firstName: string; lastName: string };
     unit: { id: string; unitNo: string; property: { id: string; name: string } };
   };
 }
@@ -67,7 +67,7 @@ const billLeaseSelect = {
   lease: {
     select: {
       id: true,
-      tenant: { select: { id: true, firstName: true, lastName: true } },
+      resident: { select: { id: true, firstName: true, lastName: true } },
       unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
     },
   },
@@ -81,7 +81,7 @@ const billDetailLeaseSelect = {
       rentPricingBasis: true,
       rentFloorAreaSqm: true,
       rentRatePerSqm: true,
-      tenant: { select: { id: true, firstName: true, lastName: true } },
+      resident: { select: { id: true, firstName: true, lastName: true } },
       unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
     },
   },
@@ -111,10 +111,10 @@ function withPaymentTotals(bill: BillWithPaymentAmounts): BillListItem {
 
 function buildLeaseWhere(query: FilterBillsDTO): Prisma.LeaseWhereInput {
   return {
-    ...(query.tenantId && { tenantId: query.tenantId }),
+    ...(query.residentId && { residentId: query.residentId }),
     ...(query.propertyId && { unit: { propertyId: query.propertyId } }),
     ...(query.q && {
-      tenant: {
+      resident: {
         OR: [
           { firstName: { contains: query.q, mode: 'insensitive' as const } },
           { lastName: { contains: query.q, mode: 'insensitive' as const } },
@@ -262,7 +262,7 @@ export class BillsService {
     const { payments, ...rest } = bill;
     const confirmed = payments.filter((payment) => payment.voidedAt === null);
     const leaseRow = bill.lease;
-    const listLease = { id: leaseRow.id, tenant: leaseRow.tenant, unit: leaseRow.unit };
+    const listLease = { id: leaseRow.id, resident: leaseRow.resident, unit: leaseRow.unit };
     return {
       ...withPaymentTotals({ ...rest, lease: listLease, payments: confirmed.map(({ amount }) => ({ amount })) }),
       lease: {

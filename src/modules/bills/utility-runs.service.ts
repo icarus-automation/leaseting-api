@@ -19,7 +19,7 @@ import {
 export interface UtilityRunPreviewRow {
   leaseId: string;
   unitNo: string;
-  tenantName: string;
+  residentName: string;
   dueDay: number;
   previousReading: string | null;
   lastPeriodTo: string | null;
@@ -79,7 +79,7 @@ export class UtilityRunsService {
       return {
         leaseId: lease.id,
         unitNo: lease.unit.unitNo,
-        tenantName: `${lease.tenant.firstName} ${lease.tenant.lastName}`,
+        residentName: `${lease.resident.firstName} ${lease.resident.lastName}`,
         dueDay: lease.dueDay,
         previousReading: reading?.presentReading ?? null,
         lastPeriodTo: reading?.periodTo ?? null,
@@ -188,7 +188,7 @@ export class UtilityRunsService {
         id: true,
         dueDay: true,
         unit: { select: { unitNo: true } },
-        tenant: { select: { firstName: true, lastName: true } },
+        resident: { select: { firstName: true, lastName: true } },
       },
     });
   }

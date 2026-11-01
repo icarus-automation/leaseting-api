@@ -24,5 +24,5 @@ export class CreatePaymentSubmissionDTO {
   @IsOptional()
   @IsString()
   @MaxLength(2000)
-  tenantNote?: string;
+  residentNote?: string;
 }

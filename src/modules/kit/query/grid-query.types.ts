@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { MONTH_ABBREVIATIONS } from './month-names.const';
 
-export const GRID_IDS = ['tenants', 'bills', 'leases'] as const;
+export const GRID_IDS = ['residents', 'bills', 'leases'] as const;
 export type GridId = (typeof GRID_IDS)[number];
 
 export type FilterValue = string | number | boolean;

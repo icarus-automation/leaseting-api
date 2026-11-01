@@ -14,8 +14,8 @@ export type DelinquencyTier = 'watch' | 'chronic' | 'critical';
 
 export interface DelinquencyBill {
   billId: string;
-  tenantId: string;
-  tenantName: string;
+  residentId: string;
+  residentName: string;
   contactNo: string;
   unitLabel: string;
   billLabel: string;
@@ -27,7 +27,7 @@ export interface DelinquencyBill {
 export interface ReminderLog {
   id: string;
   billId: string | null;
-  tenantId: string | null;
+  residentId: string | null;
   stage: string;
   status: SmsLogStatus;
   origin: SmsLogOrigin;
@@ -46,9 +46,9 @@ export interface ReminderEntry {
   billLabel: string;
 }
 
-export interface DelinquencyTenant {
-  tenantId: string;
-  tenantName: string;
+export interface DelinquencyResident {
+  residentId: string;
+  residentName: string;
   contactNo: string;
   units: string[];
   tier: DelinquencyTier;
@@ -82,11 +82,11 @@ export interface DelinquencyReport {
   asOf: string;
   windowFrom: string;
   months: number;
-  tenants: DelinquencyTenant[];
+  residents: DelinquencyResident[];
   effectiveness: ReminderStageStat[];
   effectivenessWindowDays: number;
   totals: {
-    tenantCount: number;
+    residentCount: number;
     chronicCount: number;
     criticalCount: number;
     openOverdue: string;
@@ -114,16 +114,16 @@ export function buildProfiles(
   bills: DelinquencyBill[],
   logs: ReminderLog[],
   asOf: Date,
-): DelinquencyTenant[] {
-  const remindersByTenant = groupRemindersByTenant(logs);
-  const byTenant = new Map<string, DelinquencyBill[]>();
+): DelinquencyResident[] {
+  const remindersByResident = groupRemindersByResident(logs);
+  const byResident = new Map<string, DelinquencyBill[]>();
   for (const bill of bills) {
-    byTenant.set(bill.tenantId, [...(byTenant.get(bill.tenantId) ?? []), bill]);
+    byResident.set(bill.residentId, [...(byResident.get(bill.residentId) ?? []), bill]);
   }
 
-  const profiles: DelinquencyTenant[] = [];
-  for (const [tenantId, tenantBills] of byTenant) {
-    const profile = profileOf(tenantId, tenantBills, remindersByTenant.get(tenantId) ?? [], asOf);
+  const profiles: DelinquencyResident[] = [];
+  for (const [residentId, residentBills] of byResident) {
+    const profile = profileOf(residentId, residentBills, remindersByResident.get(residentId) ?? [], asOf);
     if (profile) profiles.push(profile);
   }
 
@@ -131,11 +131,11 @@ export function buildProfiles(
 }
 
 function profileOf(
-  tenantId: string,
+  residentId: string,
   bills: DelinquencyBill[],
   reminders: ReminderEntry[],
   asOf: Date,
-): DelinquencyTenant | null {
+): DelinquencyResident | null {
   const identity = bills[0];
   let onTimeCount = 0;
   let lateCount = 0;
@@ -187,8 +187,8 @@ function profileOf(
   const last = reminders.at(-1) ?? null;
 
   return {
-    tenantId,
-    tenantName: identity.tenantName,
+    residentId,
+    residentName: identity.residentName,
     contactNo: identity.contactNo,
     units: [...units].sort((a, b) => a.localeCompare(b)),
     tier: tierOf(lateCount, oldestDaysOverdue, openOverdueCount),
@@ -218,18 +218,18 @@ function tierOf(lateCount: number, oldestDaysOverdue: number, openOverdueCount: 
 
 const TIER_ORDER: Record<DelinquencyTier, number> = { critical: 0, chronic: 1, watch: 2 };
 
-function compareProfiles(a: DelinquencyTenant, b: DelinquencyTenant): number {
+function compareProfiles(a: DelinquencyResident, b: DelinquencyResident): number {
   if (a.tier !== b.tier) return TIER_ORDER[a.tier] - TIER_ORDER[b.tier];
   const byExposure = Number(b.openOverdueAmount) - Number(a.openOverdueAmount);
   if (byExposure !== 0) return byExposure;
   if (a.lateCount !== b.lateCount) return b.lateCount - a.lateCount;
-  return a.tenantName.localeCompare(b.tenantName);
+  return a.residentName.localeCompare(b.residentName);
 }
 
-function groupRemindersByTenant(logs: ReminderLog[]): Map<string, ReminderEntry[]> {
-  const byTenant = new Map<string, ReminderEntry[]>();
+function groupRemindersByResident(logs: ReminderLog[]): Map<string, ReminderEntry[]> {
+  const byResident = new Map<string, ReminderEntry[]>();
   for (const log of logs) {
-    if (!log.tenantId) continue;
+    if (!log.residentId) continue;
     const entry: ReminderEntry = {
       id: log.id,
       sentAt: toDateOnly(log.sentAt),
@@ -240,13 +240,13 @@ function groupRemindersByTenant(logs: ReminderLog[]): Map<string, ReminderEntry[
       billId: log.billId,
       billLabel: log.billLabel,
     };
-    byTenant.set(log.tenantId, [...(byTenant.get(log.tenantId) ?? []), entry]);
+    byResident.set(log.residentId, [...(byResident.get(log.residentId) ?? []), entry]);
   }
 
-  for (const entries of byTenant.values()) {
+  for (const entries of byResident.values()) {
     entries.sort((a, b) => (a.sentAt === b.sentAt ? a.id.localeCompare(b.id) : a.sentAt.localeCompare(b.sentAt)));
   }
-  return byTenant;
+  return byResident;
 }
 
 export function buildEffectiveness(bills: DelinquencyBill[], logs: ReminderLog[]): ReminderStageStat[] {

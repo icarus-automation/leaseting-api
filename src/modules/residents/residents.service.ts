@@ -1,5 +1,5 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { BillStatus, BillType, PricingBasis, Prisma, Tenant } from '@prisma/client';
+import { BillStatus, BillType, PricingBasis, Prisma, Resident } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -7,14 +7,14 @@ import { activeLeaseFilter } from '../leases/lease-filters.util';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
-import { TenantArrears, fetchTenantArrears, tenantIdsOwingAtLeast } from '../reports/tenant-arrears.query';
-import { CreateTenantDTO } from './dto/create-tenant.dto';
-import { FilterTenantsDTO, TenantScope } from './dto/filter-tenants.dto';
-import { UpdateTenantDTO } from './dto/update-tenant.dto';
-import { TenantDocumentResponse, toTenantDocumentResponse } from './tenant-documents.service';
+import { ResidentArrears, fetchResidentArrears, residentIdsOwingAtLeast } from '../reports/resident-arrears.query';
+import { CreateResidentDTO } from './dto/create-resident.dto';
+import { FilterResidentsDTO, ResidentScope } from './dto/filter-residents.dto';
+import { UpdateResidentDTO } from './dto/update-resident.dto';
+import { ResidentDocumentResponse, toResidentDocumentResponse } from './resident-documents.service';
 import { toLeaseRentWire } from '../properties/rent-pricing';
 
-export interface TenantResponse {
+export interface ResidentResponse {
   id: string;
   firstName: string;
   lastName: string;
@@ -26,13 +26,13 @@ export interface TenantResponse {
   updatedAt: Date;
 }
 
-export interface TenantListItem extends TenantResponse {
+export interface ResidentListItem extends ResidentResponse {
   outstandingBalance: Prisma.Decimal;
   unpaidBillCount: number;
   maxDaysOverdue: number;
 }
 
-export interface TenantLeaseBillItem {
+export interface ResidentLeaseBillItem {
   id: string;
   type: BillType;
   amount: Prisma.Decimal;
@@ -41,7 +41,7 @@ export interface TenantLeaseBillItem {
   paidAt: Date | null;
 }
 
-export interface TenantLeaseItem {
+export interface ResidentLeaseItem {
   id: string;
   startDate: Date;
   endDate: Date;
@@ -56,36 +56,36 @@ export interface TenantLeaseItem {
     unitNo: string;
     property: { id: string; name: string };
   };
-  bills: TenantLeaseBillItem[];
+  bills: ResidentLeaseBillItem[];
 }
 
-export interface TenantDetail extends TenantResponse {
-  leases: TenantLeaseItem[];
-  documents: TenantDocumentResponse[];
+export interface ResidentDetail extends ResidentResponse {
+  leases: ResidentLeaseItem[];
+  documents: ResidentDocumentResponse[];
   outstandingBalance: Prisma.Decimal;
   unpaidBillCount: number;
   nextDueDate: Date | null;
 }
 
-function archivedWhere(scope: TenantScope | undefined): Prisma.TenantWhereInput {
+function archivedWhere(scope: ResidentScope | undefined): Prisma.ResidentWhereInput {
   if (scope === 'all') return {};
   return { isArchived: scope === 'archived' };
 }
 
 @Injectable()
-export class TenantsService {
+export class ResidentsService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
     private readonly propertyScope: PropertyScopeService,
   ) {}
 
-  /** A new tenant has no lease yet, so anyone who manages tenants can add one (see PropertyScope.tenantWhere). */
-  async createTenant(body: CreateTenantDTO, photo: Express.Multer.File | undefined): Promise<TenantResponse> {
-    const photoKey = photo ? await this.storage.uploadObject(photo, 'tenants') : null;
+  /** A new resident has no lease yet, so anyone who manages residents can add one (see PropertyScope.residentWhere). */
+  async createResident(body: CreateResidentDTO, photo: Express.Multer.File | undefined): Promise<ResidentResponse> {
+    const photoKey = photo ? await this.storage.uploadObject(photo, 'residents') : null;
 
     try {
-      const tenant = await this.tenantPrisma.client.tenant.create({
+      const resident = await this.tenantPrisma.client.resident.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
           firstName: body.firstName,
@@ -96,14 +96,14 @@ export class TenantsService {
           photoKey,
         },
       });
-      return this.toTenantResponse(tenant);
+      return this.toResidentResponse(resident);
     } catch (error) {
       if (photoKey) await this.storage.deleteObject(photoKey);
       throw error;
     }
   }
 
-  async getAllTenants(query: FilterTenantsDTO): Promise<PaginatedResponse<TenantListItem>> {
+  async getAllResidents(query: FilterResidentsDTO): Promise<PaginatedResponse<ResidentListItem>> {
     const today = dateOnlyToday();
     const scope = await this.propertyScope.resolve();
     if (query.propertyId) scope.assertIncludes(query.propertyId);
@@ -114,7 +114,7 @@ export class TenantsService {
       query.overdueOnly === true;
 
     const narrowing = wantsArrears
-      ? await fetchTenantArrears(this.tenantPrisma.client, {
+      ? await fetchResidentArrears(this.tenantPrisma.client, {
           asOf: today,
           billType: query.billType,
           overdueOnly: query.overdueOnly,
@@ -123,7 +123,7 @@ export class TenantsService {
         })
       : null;
 
-    const where: Prisma.TenantWhereInput = scope.tenantWhere({
+    const where: Prisma.ResidentWhereInput = scope.residentWhere({
       ...archivedWhere(query.scope),
       ...(query.q && {
         OR: [
@@ -134,34 +134,34 @@ export class TenantsService {
       ...(query.propertyId && {
         leases: { some: { unit: { propertyId: query.propertyId }, ...activeLeaseFilter(today) } },
       }),
-      ...(narrowing && { id: { in: tenantIdsOwingAtLeast(narrowing, query.balanceMin ?? 0) } }),
+      ...(narrowing && { id: { in: residentIdsOwingAtLeast(narrowing, query.balanceMin ?? 0) } }),
     });
 
-    const [tenants, total] = await Promise.all([
-      this.tenantPrisma.client.tenant.findMany({
+    const [residents, total] = await Promise.all([
+      this.tenantPrisma.client.resident.findMany({
         where,
         orderBy: [{ createdAt: 'desc' }, { lastName: 'asc' }],
         skip: (query.page - 1) * query.limit,
         take: query.limit,
       }),
-      this.tenantPrisma.client.tenant.count({ where }),
+      this.tenantPrisma.client.resident.count({ where }),
     ]);
 
     const arrears =
       narrowing ??
-      (tenants.length > 0
-        ? await fetchTenantArrears(this.tenantPrisma.client, {
+      (residents.length > 0
+        ? await fetchResidentArrears(this.tenantPrisma.client, {
             asOf: today,
-            tenantIds: tenants.map((tenant) => tenant.id),
+            residentIds: residents.map((resident) => resident.id),
             propertyScope: scope,
           })
-        : new Map<string, TenantArrears>());
+        : new Map<string, ResidentArrears>());
 
     return toPaginated(
-      tenants.map((tenant) => {
-        const owed = arrears.get(tenant.id);
+      residents.map((resident) => {
+        const owed = arrears.get(resident.id);
         return {
-          ...this.toTenantResponse(tenant),
+          ...this.toResidentResponse(resident),
           outstandingBalance: owed?.balance ?? new Prisma.Decimal(0),
           unpaidBillCount: owed?.billCount ?? 0,
           maxDaysOverdue: owed?.maxDaysOverdue ?? 0,
@@ -173,9 +173,9 @@ export class TenantsService {
   }
 
   /** Leases, bills and balances cover the caller's properties only. */
-  async getTenant(id: string): Promise<TenantDetail> {
+  async getResident(id: string): Promise<ResidentDetail> {
     const scope = await this.propertyScope.resolve();
-    const tenant = await this.tenantPrisma.client.tenant.findFirst({
+    const resident = await this.tenantPrisma.client.resident.findFirst({
       where: { id, isArchived: false },
       include: {
         leases: {
@@ -214,21 +214,21 @@ export class TenantsService {
         documents: { orderBy: { createdAt: 'desc' } },
       },
     });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    await this.propertyScope.assertTenant(id);
+    if (!resident) throw new NotFoundException('Tenant not found');
+    await this.propertyScope.assertResident(id);
 
-    const { leases, documents, ...rest } = tenant;
+    const { leases, documents, ...rest } = resident;
     const unpaidBills = leases
       .flatMap((lease) => lease.bills)
       .filter((bill) => bill.status === BillStatus.UNPAID);
 
     return {
-      ...this.toTenantResponse(rest),
+      ...this.toResidentResponse(rest),
       leases: leases.map((lease) => ({
         ...lease,
         ...toLeaseRentWire(lease),
       })),
-      documents: documents.map((document) => toTenantDocumentResponse(document, this.storage)),
+      documents: documents.map((document) => toResidentDocumentResponse(document, this.storage)),
       outstandingBalance: unpaidBills.reduce(
         (sum, bill) => sum.plus(bill.amount),
         new Prisma.Decimal(0),
@@ -241,20 +241,20 @@ export class TenantsService {
     };
   }
 
-  async updateTenant(
+  async updateResident(
     id: string,
-    body: UpdateTenantDTO,
+    body: UpdateResidentDTO,
     photo: Express.Multer.File | undefined,
-  ): Promise<TenantResponse> {
-    const existing = await this.tenantPrisma.client.tenant.findFirst({ where: { id, isArchived: false } });
+  ): Promise<ResidentResponse> {
+    const existing = await this.tenantPrisma.client.resident.findFirst({ where: { id, isArchived: false } });
     if (!existing) throw new NotFoundException('Tenant not found');
-    await this.propertyScope.assertTenant(id);
+    await this.propertyScope.assertResident(id);
 
-    const photoKey = photo ? await this.storage.uploadObject(photo, 'tenants') : undefined;
+    const photoKey = photo ? await this.storage.uploadObject(photo, 'residents') : undefined;
     const removeExisting = !photo && body.removePhoto === true;
 
     try {
-      const tenant = await this.tenantPrisma.client.tenant.update({
+      const resident = await this.tenantPrisma.client.resident.update({
         where: { id },
         data: {
           firstName: body.firstName,
@@ -268,43 +268,43 @@ export class TenantsService {
       if ((photoKey || removeExisting) && existing.photoKey) {
         await this.storage.deleteObject(existing.photoKey);
       }
-      return this.toTenantResponse(tenant);
+      return this.toResidentResponse(resident);
     } catch (error) {
       if (photoKey) await this.storage.deleteObject(photoKey);
       throw error;
     }
   }
 
-  async archiveTenant(id: string): Promise<TenantResponse> {
+  async archiveResident(id: string): Promise<ResidentResponse> {
     const today = dateOnlyToday();
-    const existing = await this.tenantPrisma.client.tenant.findFirst({ where: { id, isArchived: false } });
+    const existing = await this.tenantPrisma.client.resident.findFirst({ where: { id, isArchived: false } });
     if (!existing) throw new NotFoundException('Tenant not found');
-    await this.propertyScope.assertTenant(id);
+    await this.propertyScope.assertResident(id);
 
     const activeLease = await this.tenantPrisma.client.lease.findFirst({
-      where: { tenantId: id, ...activeLeaseFilter(today) },
+      where: { residentId: id, ...activeLeaseFilter(today) },
       select: { id: true },
     });
     if (activeLease) throw new ConflictException('Cannot archive a tenant with an active lease');
 
-    const tenant = await this.tenantPrisma.client.tenant.update({
+    const resident = await this.tenantPrisma.client.resident.update({
       where: { id },
       data: { isArchived: true },
     });
-    return this.toTenantResponse(tenant);
+    return this.toResidentResponse(resident);
   }
 
-  private toTenantResponse(tenant: Tenant): TenantResponse {
+  private toResidentResponse(resident: Resident): ResidentResponse {
     return {
-      id: tenant.id,
-      firstName: tenant.firstName,
-      lastName: tenant.lastName,
-      email: tenant.email,
-      contactNo: tenant.contactNo,
-      photoUrl: this.storage.publicUrl(tenant.photoKey),
-      notes: tenant.notes,
-      createdAt: tenant.createdAt,
-      updatedAt: tenant.updatedAt,
+      id: resident.id,
+      firstName: resident.firstName,
+      lastName: resident.lastName,
+      email: resident.email,
+      contactNo: resident.contactNo,
+      photoUrl: this.storage.publicUrl(resident.photoKey),
+      notes: resident.notes,
+      createdAt: resident.createdAt,
+      updatedAt: resident.updatedAt,
     };
   }
 }

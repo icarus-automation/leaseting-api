@@ -76,7 +76,7 @@ function createFakeDatabase() {
 
   const roles: FakeRole[] = [
     role({ role: LEASING_AGENT_ID, name: 'Leasing agent', description: 'Front desk' }, [
-      'tenants:view',
+      'residents:view',
       'leases:view',
       'leases:manage',
     ]),
@@ -96,7 +96,7 @@ function createFakeDatabase() {
     { id: 'm-agent-1', organizationId: ORG_A, userId: 'user-agent-1', role: LEASING_AGENT_ID, status: MemberStatus.ACTIVE },
     // Deactivated, but still holding the role.
     { id: 'm-agent-2', organizationId: ORG_A, userId: 'user-agent-2', role: LEASING_AGENT_ID, status: MemberStatus.DEACTIVATED },
-    { id: 'm-tenant', organizationId: ORG_A, userId: 'user-tenant', role: 'tenant', status: MemberStatus.ACTIVE },
+    { id: 'm-resident', organizationId: ORG_A, userId: 'user-resident', role: 'resident', status: MemberStatus.ACTIVE },
   ];
 
   const writes: string[] = [];
@@ -171,7 +171,7 @@ function createFakeDatabase() {
       );
       const person = Object.values(people).find((p) => p.id === found?.userId);
       return Promise.resolve(
-        found ? { ...found, deactivatedAt: null, createdAt: new Date(0), user: { ...person, image: null, banned: false, tenantAccount: null } } : null,
+        found ? { ...found, deactivatedAt: null, createdAt: new Date(0), user: { ...person, image: null, banned: false, residentAccount: null } } : null,
       );
     }),
     groupBy: jest.fn(({ where }: { where: { organizationId: string; role?: { contains: string } } }) => {
@@ -234,22 +234,22 @@ describe('RolesService', () => {
         ['owner', 'system', true, true, false, 1],
         ['admin', 'system', true, true, true, 1],
         ['member', 'system', true, true, true, 1],
-        ['tenant', 'system', true, true, false, 1],
+        ['resident', 'system', true, true, false, 1],
         ['parking_attendant', 'system', true, true, false, 0],
         [COLLECTIONS_ID, 'custom', false, true, true, 1],
         [LEASING_AGENT_ID, 'custom', false, true, true, 2],
         [NIGHT_GUARD_ID, 'custom', false, false, false, 0],
       ]);
-      expect(roles.find((r) => r.id === 'tenant')).toMatchObject({
-        name: 'Tenant',
-        audience: 'tenant',
+      expect(roles.find((r) => r.id === 'resident')).toMatchObject({
+        name: 'Resident',
+        audience: 'resident',
         permissions: [],
       });
       expect(roles.find((r) => r.id === LEASING_AGENT_ID)).toMatchObject({
         name: 'Leasing agent',
         description: 'Front desk',
         audience: 'staff',
-        permissions: ['tenants:view', 'leases:view', 'leases:manage'],
+        permissions: ['residents:view', 'leases:view', 'leases:manage'],
       });
     });
 
@@ -257,7 +257,7 @@ describe('RolesService', () => {
       const { service } = setup();
       const ids = async (query: object) => (await service.getAllRoles(query)).map((r) => r.id);
 
-      await expect(ids({ kind: 'system' })).resolves.toEqual(['owner', 'admin', 'member', 'tenant', 'parking_attendant']);
+      await expect(ids({ kind: 'system' })).resolves.toEqual(['owner', 'admin', 'member', 'resident', 'parking_attendant']);
       await expect(ids({ kind: 'custom' })).resolves.toEqual([COLLECTIONS_ID, LEASING_AGENT_ID, NIGHT_GUARD_ID]);
       await expect(ids({ kind: 'custom', isActive: true })).resolves.toEqual([COLLECTIONS_ID, LEASING_AGENT_ID]);
       // System roles are always active, so they never match `isActive: false`.
@@ -428,18 +428,18 @@ describe('RolesService', () => {
       const updated = await service.updateRole(people.admin, LEASING_AGENT_ID, {
         name: 'Leasing officer',
         description: 'Front desk',
-        permissions: ['tenants:view', 'leases:view'],
+        permissions: ['residents:view', 'leases:view'],
       });
 
-      expect(updated).toMatchObject({ id: LEASING_AGENT_ID, name: 'Leasing officer', permissions: ['tenants:view', 'leases:view'], memberCount: 2 });
+      expect(updated).toMatchObject({ id: LEASING_AGENT_ID, name: 'Leasing officer', permissions: ['residents:view', 'leases:view'], memberCount: 2 });
       expect(roles.find((r) => r.role === LEASING_AGENT_ID)).toMatchObject({ nameKey: 'leasing officer' });
       expect(auditEvents.record).toHaveBeenCalledWith(db, {
         organizationId: ORG_A,
         action: AuditAction.ROLE_UPDATED,
         actor: people.admin,
         target: { type: 'ROLE', id: LEASING_AGENT_ID, label: 'Leasing officer' },
-        before: { name: 'Leasing agent', permissions: ['tenants:view', 'leases:view', 'leases:manage'] },
-        after: { name: 'Leasing officer', permissions: ['tenants:view', 'leases:view'] },
+        before: { name: 'Leasing agent', permissions: ['residents:view', 'leases:view', 'leases:manage'] },
+        after: { name: 'Leasing officer', permissions: ['residents:view', 'leases:view'] },
       });
     });
 
@@ -465,7 +465,7 @@ describe('RolesService', () => {
       await expect(
         service.updateRole(people.admin, LEASING_AGENT_ID, {
           name: 'Leasing agent',
-          permissions: ['leases:manage', 'tenants:view', 'leases:view'],
+          permissions: ['leases:manage', 'residents:view', 'leases:view'],
         }),
       ).resolves.toMatchObject({ name: 'Leasing agent' });
       expect(writes).toEqual([]);
@@ -481,7 +481,7 @@ describe('RolesService', () => {
       });
     });
 
-    it.each(['owner', 'admin', 'member', 'tenant', 'parking_attendant'])('keeps the %s system role locked', async (roleId) => {
+    it.each(['owner', 'admin', 'member', 'resident', 'parking_attendant'])('keeps the %s system role locked', async (roleId) => {
       const { writes, auditEvents, service } = setup();
 
       await expect(refusalOf(service.updateRole(people.owner, roleId, { name: 'Boss' }))).resolves.toMatchObject({
@@ -496,8 +496,8 @@ describe('RolesService', () => {
       const { service } = setup();
 
       await expect(
-        refusalOf(service.updateRole(people.admin, LEASING_AGENT_ID, { permissions: ['tenants:view', 'tenants:delete'] })),
-      ).resolves.toMatchObject({ code: ROLE_ERROR_CODES.unknownPermission, details: { permissions: ['tenants:delete'] } });
+        refusalOf(service.updateRole(people.admin, LEASING_AGENT_ID, { permissions: ['residents:view', 'residents:delete'] })),
+      ).resolves.toMatchObject({ code: ROLE_ERROR_CODES.unknownPermission, details: { permissions: ['residents:delete'] } });
       await expect(
         refusalOf(service.updateRole(people.admin, LEASING_AGENT_ID, { permissions: ['members:invite'] })),
       ).resolves.toMatchObject({ code: ROLE_ERROR_CODES.notGrantable });
@@ -515,10 +515,10 @@ describe('RolesService', () => {
 
       it('refuses editing a role that already holds codes the actor lacks, even to trim it', async () => {
         const { writes, service } = setup();
-        const leasingCodes = { permissions: ['tenants:view', 'leases:view', 'leases:manage'] };
+        const leasingCodes = { permissions: ['residents:view', 'leases:view', 'leases:manage'] };
 
         await expect(
-          refusalOf(service.updateRole(people.clerk, LEASING_AGENT_ID, { permissions: ['tenants:view'] })),
+          refusalOf(service.updateRole(people.clerk, LEASING_AGENT_ID, { permissions: ['residents:view'] })),
         ).resolves.toMatchObject({ status: 403, code: ROLE_ERROR_CODES.notHeld, details: leasingCodes });
         await expect(
           refusalOf(service.updateRole(people.clerk, LEASING_AGENT_ID, { name: 'Renamed' })),
@@ -603,7 +603,7 @@ describe('RolesService', () => {
       });
     });
 
-    it.each(['tenant', 'parking_attendant'])('refuses to copy the %s role', async (roleId) => {
+    it.each(['resident', 'parking_attendant'])('refuses to copy the %s role', async (roleId) => {
       const { writes, service } = setup();
 
       await expect(refusalOf(service.duplicateRole(people.owner, roleId, {}))).resolves.toMatchObject({
@@ -664,7 +664,7 @@ describe('RolesService', () => {
       expect(writes).toEqual([]);
     });
 
-    it.each(['member', 'tenant'])('keeps the %s system role locked', async (roleId) => {
+    it.each(['member', 'resident'])('keeps the %s system role locked', async (roleId) => {
       const { service } = setup();
 
       await expect(refusalOf(service.setRoleActive(people.owner, roleId, { isActive: false }))).resolves.toMatchObject({
@@ -708,7 +708,7 @@ describe('RolesService', () => {
       });
     });
 
-    it.each(['owner', 'admin', 'member', 'tenant', 'parking_attendant'])(
+    it.each(['owner', 'admin', 'member', 'resident', 'parking_attendant'])(
       'keeps the %s system role locked',
       async (roleId) => {
         const { writes, service } = setup();

@@ -26,11 +26,11 @@ describe('dataPlanSchema', () => {
   });
 
   it('treats a missing topic as in scope', () => {
-    expect(dataPlanSchema.parse({ dataset: 'tenants' }).topic).toBe('in_scope');
+    expect(dataPlanSchema.parse({ dataset: 'residents' }).topic).toBe('in_scope');
   });
 
   it('reads the document shape that decides the file format', () => {
-    const plan = dataPlanSchema.parse({ topic: 'in_scope', shape: 'list', dataset: 'tenants' });
+    const plan = dataPlanSchema.parse({ topic: 'in_scope', shape: 'list', dataset: 'residents' });
     expect(plan.shape).toBe('list');
   });
 
@@ -47,8 +47,8 @@ describe('dataPlanSchema', () => {
   });
 
   it('degrades unusable params rather than dropping the dataset with them', () => {
-    const plan = dataPlanSchema.parse({ topic: 'in_scope', dataset: 'tenants', params: 'nope' });
-    expect(plan.dataset).toBe('tenants');
+    const plan = dataPlanSchema.parse({ topic: 'in_scope', dataset: 'residents', params: 'nope' });
+    expect(plan.dataset).toBe('residents');
     expect(plan.params).toBeNull();
   });
 });

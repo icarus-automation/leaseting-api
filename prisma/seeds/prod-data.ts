@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { BillStatus, BillType, LateFeeBasis, PaymentMethod, PricingBasis, Prisma, TenantAccountStatus } from '@prisma/client';
+import { BillStatus, BillType, LateFeeBasis, PaymentMethod, PricingBasis, Prisma, ResidentAccountStatus } from '@prisma/client';
 
 import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.util';
 import { createCredentialUser } from '../../src/core/auth/provisioning';
@@ -11,6 +11,7 @@ import { prisma } from '../../src/core/database/prisma.client';
 import { ensureDefaultChargeItems } from '../../src/modules/charge-items/charge-item.defaults';
 import { snapshotLeaseRent, viewUnitRent, type UnitPricingInput } from '../../src/modules/properties/rent-pricing';
 import {
+  DEMO_RENT_DUE_OFFSET_DAYS,
   DEMO_RENT_PATTERNS,
   ProviderCycle,
   RentState,
@@ -31,14 +32,38 @@ import {
   yearsAfter,
 } from './support';
 
-
 function settledLate(pattern: readonly number[]): RentState[] {
   return pattern.map((lateBy) => ({ lateBy }));
 }
 
+function billingPeriodsThrough(firstPeriod: Date, dueDate: Date): Date[] {
+  const lastPeriod = periodOf(dueDate);
+  const monthCount =
+    (lastPeriod.getUTCFullYear() - firstPeriod.getUTCFullYear()) * 12 +
+    lastPeriod.getUTCMonth() -
+    firstPeriod.getUTCMonth();
+  if (monthCount < 0) throw new Error('The final billing period cannot be before the first period');
+  return Array.from({ length: monthCount + 1 }, (_, month) => periodAfter(firstPeriod, month));
+}
+
+function rentStatesEndingWith(
+  periods: Date[],
+  historyPattern: readonly number[],
+  latestState: RentState,
+): RentState[] {
+  const history = settledLate(historyPattern);
+  const historicalPeriodCount = periods.length - 1;
+  const patternOffset = historicalPeriodCount - history.length;
+
+  return periods.map((_, index) => {
+    if (index === periods.length - 1) return latestState;
+    const patternIndex = index - patternOffset;
+    return patternIndex >= 0 ? history[patternIndex] : 'auto';
+  });
+}
+
 export const ORG_SLUG = 'icarus-automation';
 export const BOARDING_HOUSE = 'Brickstone Boarding House';
-const DEPOSIT_MONTHS = 2;
 
 const MONTHS_SINCE_OPENING = 5;
 
@@ -74,7 +99,7 @@ const UNIT_PRICING: Record<string, Omit<UnitPricingInput, 'defaultRatePerSqm'>> 
   },
 };
 
-const LEASED_UNIT_NOS = ['101', '102', '103', '104', '105', '106'] as const;
+const LEASED_UNIT_NOS = ['102', '103', '104', '105', '106'] as const;
 
 function brickstonePricing(unitNo: string): UnitPricingInput {
   const row = UNIT_PRICING[unitNo];
@@ -201,30 +226,30 @@ async function uploadSeedGcashQr(): Promise<string> {
 async function provisionResidenceCare(
   tx: Prisma.TransactionClient,
   organizationId: string,
-  tenant: { id: string; firstName: string; lastName: string },
+  resident: { id: string; firstName: string; lastName: string },
   email: string,
   password: string,
 ): Promise<void> {
   const normalized = email.trim().toLowerCase();
   const user = await createCredentialUser(tx, {
-    name: `${tenant.firstName} ${tenant.lastName}`.trim(),
+    name: `${resident.firstName} ${resident.lastName}`.trim(),
     email: normalized,
     password,
   });
   await tx.member.create({
-    data: { organizationId, userId: user.id, role: 'tenant' },
+    data: { organizationId, userId: user.id, role: 'resident' },
   });
-  await tx.tenantAccount.create({
+  await tx.residentAccount.create({
     data: {
       organizationId,
-      tenantId: tenant.id,
+      residentId: resident.id,
       userId: user.id,
-      status: TenantAccountStatus.ACTIVE,
+      status: ResidentAccountStatus.ACTIVE,
       mustChangePassword: false,
     },
   });
-  await tx.tenant.update({
-    where: { id: tenant.id },
+  await tx.resident.update({
+    where: { id: resident.id },
     data: { email: normalized },
   });
 }
@@ -255,10 +280,13 @@ export async function seedProdData(): Promise<void> {
 
   const today = dateOnly(new Date());
   const opened = periodOf(monthsBefore(today, MONTHS_SINCE_OPENING));
-  const periods = Array.from({ length: MONTHS_SINCE_OPENING + 1 }, (_, month) =>
-    periodAfter(opened, month),
-  );
-  const thisPeriod = periods[periods.length - 1];
+  const demoRentDueDates = {
+    maria: addDaysUtc(today, DEMO_RENT_DUE_OFFSET_DAYS.mariaOverdue),
+    lauren: addDaysUtc(today, DEMO_RENT_DUE_OFFSET_DAYS.laurenPaid),
+    ana: addDaysUtc(today, DEMO_RENT_DUE_OFFSET_DAYS.anaDueSoon),
+    mark: addDaysUtc(today, DEMO_RENT_DUE_OFFSET_DAYS.markPartPaid),
+    ace: addDaysUtc(today, DEMO_RENT_DUE_OFFSET_DAYS.aceDueToday),
+  };
 
   let qrImageKey = 'payment-destination-qr/seed-gcash.png';
   try {
@@ -343,18 +371,18 @@ export async function seedProdData(): Promise<void> {
       },
     });
 
-    const createTenant = (data: {
+    const createResident = (data: {
       firstName: string;
       lastName: string;
       email?: string;
       contactNo: string;
       notes?: string;
       createdAt: Date;
-    }) => tx.tenant.create({ data: { organizationId: organization.id, ...data } });
+    }) => tx.resident.create({ data: { organizationId: organization.id, ...data } });
 
     const createLease = (data: {
       unitNo: string;
-      tenantId: string;
+      residentId: string;
       startDate: Date;
       endDate: Date;
       dueDay: number;
@@ -385,13 +413,12 @@ export async function seedProdData(): Promise<void> {
 
     const billElectricity = (
       lease: { id: string; dueDay: number },
-      monthsBack: number,
+      period: Date,
+      cycle: ProviderCycle,
       previousReading: number,
       presentReading: number,
       paid: boolean,
     ) => {
-      const period = periodAfter(thisPeriod, -monthsBack);
-      const cycle = ELECTRICITY_CYCLES[ELECTRICITY_CYCLES.length - 1 - monthsBack];
       const settledOn = addDaysUtc(rentDueDate(period, lease.dueDay), -1);
       return billUtility(
         ctx,
@@ -403,40 +430,7 @@ export async function seedProdData(): Promise<void> {
       );
     };
 
-    const juan = await createTenant({
-      firstName: 'Juan',
-      lastName: 'Dela Cruz',
-      email: 'juan.delacruz@gmail.com',
-      contactNo: '09171234567',
-      notes: `Paid ${DEPOSIT_MONTHS} months deposit on move-in. Pays in cash, always early.`,
-      createdAt: opened,
-    });
-    const juanLease = await createLease({
-      unitNo: '101',
-      tenantId: juan.id,
-      startDate: opened,
-      endDate: yearsAfter(opened, 1),
-      dueDay: 5,
-    });
-    await billMonths(ctx, juanLease, UNIT_RENTS['101'], periods, today, [
-      ...settledLate(DEMO_RENT_PATTERNS.stable),
-      'auto',
-    ]);
-
-    await billElectricity(juanLease, 3, 4218, 4382, true);
-    await billElectricity(juanLease, 2, 4382, 4560, true);
-    await billElectricity(juanLease, 1, 4560, 4711, true);
-    await billUtility(
-      ctx,
-      juanLease,
-      BillType.WATER,
-      periodAfter(thisPeriod, -1),
-      water(periodAfter(thisPeriod, -1), thisPeriod, 214, 220),
-      addDaysUtc(rentDueDate(periodAfter(thisPeriod, -1), 5), -1),
-    );
-    await provisionResidenceCare(tx, organization.id, juan, 'juan.delacruz@gmail.com', 'juan101rent');
-
-    const maria = await createTenant({
+    const maria = await createResident({
       firstName: 'Maria',
       lastName: 'Santos',
       email: 'maria.santos@gmail.com',
@@ -446,27 +440,36 @@ export async function seedProdData(): Promise<void> {
     });
     const mariaLease = await createLease({
       unitNo: '102',
-      tenantId: maria.id,
+      residentId: maria.id,
       startDate: opened,
       endDate: yearsAfter(opened, 1),
-      dueDay: 5,
+      dueDay: demoRentDueDates.maria.getUTCDate(),
     });
+    const mariaPeriods = billingPeriodsThrough(opened, demoRentDueDates.maria);
     await billMonths(
       ctx,
       mariaLease,
       UNIT_RENTS['102'],
-      periods,
+      mariaPeriods,
       today,
-      [...settledLate(DEMO_RENT_PATTERNS.highRisk), 'unpaid', 'unpaid'],
+      rentStatesEndingWith(mariaPeriods, DEMO_RENT_PATTERNS.late, 'unpaid'),
       { method: PaymentMethod.GCASH, referenceNo: 'GC-8842013' },
     );
-    await billElectricity(mariaLease, 0, 2864, 2956, false);
+    const mariaPeriod = periodOf(demoRentDueDates.maria);
+    await billElectricity(
+      mariaLease,
+      mariaPeriod,
+      ELECTRICITY_CYCLES[ELECTRICITY_CYCLES.length - 1],
+      2864,
+      2956,
+      false,
+    );
 
     const chasedRent = await tx.bill.findFirst({
       where: {
         leaseId: mariaLease.id,
         type: BillType.RENT,
-        billingPeriod: thisPeriod,
+        billingPeriod: mariaPeriod,
       },
       select: { id: true, dueDate: true },
     });
@@ -484,13 +487,13 @@ export async function seedProdData(): Promise<void> {
         '102',
         0,
         today,
-        'OVERDUE_2',
+        'OVERDUE_1',
       );
     }
     await provisionResidenceCare(tx, organization.id, maria, 'maria.santos@gmail.com', 'maria102rent');
 
     const joseStart = addDaysUtc(today, -42);
-    const jose = await createTenant({
+    const jose = await createResident({
       firstName: 'Lauren',
       lastName: 'Tan',
       email: 'poteto@gmail.com',
@@ -499,20 +502,26 @@ export async function seedProdData(): Promise<void> {
     });
     const joseLease = await createLease({
       unitNo: '103',
-      tenantId: jose.id,
+      residentId: jose.id,
       startDate: joseStart,
       endDate: yearsAfter(joseStart, 1),
-      dueDay: 10,
+      dueDay: demoRentDueDates.lauren.getUTCDate(),
     });
-    await billMonths(ctx, joseLease, UNIT_RENTS['103'], [...periods, periodAfter(thisPeriod, 1)], today, [], {
-      method: PaymentMethod.BANK_TRANSFER,
-      referenceNo: 'BPI-449021',
-    });
+    const laurenPeriods = billingPeriodsThrough(opened, demoRentDueDates.lauren);
+    await billMonths(
+      ctx,
+      joseLease,
+      UNIT_RENTS['103'],
+      laurenPeriods,
+      today,
+      rentStatesEndingWith(laurenPeriods, DEMO_RENT_PATTERNS.stable, { lateBy: -1 }),
+      { method: PaymentMethod.BANK_TRANSFER, referenceNo: 'BPI-449021' },
+    );
     await provisionResidenceCare(tx, organization.id, jose, 'jose.ramirez@gmail.com', 'jose103rent');
 
     const anaEnd = addDaysUtc(today, 12);
     const anaStart = monthsBefore(anaEnd, 3);
-    const ana = await createTenant({
+    const ana = await createResident({
       firstName: 'Ana',
       lastName: 'Reyes',
       email: 'ana.reyes@gmail.com',
@@ -522,19 +531,25 @@ export async function seedProdData(): Promise<void> {
     });
     const anaLease = await createLease({
       unitNo: '104',
-      tenantId: ana.id,
+      residentId: ana.id,
       startDate: anaStart,
       endDate: anaEnd,
-      dueDay: anaStart.getUTCDate(),
+      dueDay: demoRentDueDates.ana.getUTCDate(),
       notes: 'Three-month contract. Renewal not yet discussed.',
     });
-    await billMonths(ctx, anaLease, UNIT_RENTS['104'], periods, today, [], {
-      method: PaymentMethod.GCASH,
-      referenceNo: 'GC-9120744',
-    });
+    const anaPeriods = billingPeriodsThrough(opened, demoRentDueDates.ana);
+    await billMonths(
+      ctx,
+      anaLease,
+      UNIT_RENTS['104'],
+      anaPeriods,
+      today,
+      rentStatesEndingWith(anaPeriods, [], 'unpaid'),
+      { method: PaymentMethod.GCASH, referenceNo: 'GC-9120744' },
+    );
     await provisionResidenceCare(tx, organization.id, ana, 'ana.reyes@gmail.com', 'ana104rent');
 
-    const mark = await createTenant({
+    const mark = await createResident({
       firstName: 'Mark Anthony',
       lastName: 'Bello',
       email: 'ma.bello@gmail.com',
@@ -544,25 +559,33 @@ export async function seedProdData(): Promise<void> {
     });
     const markLease = await createLease({
       unitNo: '105',
-      tenantId: mark.id,
+      residentId: mark.id,
       startDate: opened,
       endDate: yearsAfter(opened, 1),
-      dueDay: 5,
+      dueDay: demoRentDueDates.mark.getUTCDate(),
     });
+    const markPeriods = billingPeriodsThrough(opened, demoRentDueDates.mark);
     await billMonths(
       ctx,
       markLease,
       UNIT_RENTS['105'],
-      periods,
+      markPeriods,
       today,
-      [...settledLate(DEMO_RENT_PATTERNS.drift), { partial: 2000 }],
+      rentStatesEndingWith(markPeriods, DEMO_RENT_PATTERNS.drift, { partial: 2000 }),
       { method: PaymentMethod.GCASH, referenceNo: 'GC-9330188' },
     );
-    await billElectricity(markLease, 1, 1976, 2064, true);
+    await billElectricity(
+      markLease,
+      periodAfter(periodOf(demoRentDueDates.mark), -1),
+      ELECTRICITY_CYCLES[ELECTRICITY_CYCLES.length - 2],
+      1976,
+      2064,
+      true,
+    );
     await provisionResidenceCare(tx, organization.id, mark, 'ma.bello@gmail.com', 'mark105rent');
 
     const aceStart = periodOf(monthsBefore(today, 3));
-    const ace = await createTenant({
+    const ace = await createResident({
       firstName: 'Ace Gabriel',
       lastName: 'Pasiliao',
       email: 'acegabriel0809@gmail.com',
@@ -572,27 +595,36 @@ export async function seedProdData(): Promise<void> {
     });
     const aceLease = await createLease({
       unitNo: '106',
-      tenantId: ace.id,
+      residentId: ace.id,
       startDate: aceStart,
       endDate: yearsAfter(aceStart, 1),
-      dueDay: 28,
+      dueDay: demoRentDueDates.ace.getUTCDate(),
     });
+    const acePeriods = billingPeriodsThrough(opened, demoRentDueDates.ace);
     await billMonths(
       ctx,
       aceLease,
       UNIT_RENTS['106'],
-      periods,
+      acePeriods,
       today,
-      periods.map((_, index) => (index === periods.length - 1 ? 'unpaid' : 'auto')),
+      rentStatesEndingWith(acePeriods, [], 'unpaid'),
       { method: PaymentMethod.GCASH, referenceNo: 'GC-ACE001' },
     );
-    await billElectricity(aceLease, 0, 3391, 3534, false);
+    const acePeriod = periodOf(demoRentDueDates.ace);
+    await billElectricity(
+      aceLease,
+      acePeriod,
+      ELECTRICITY_CYCLES[ELECTRICITY_CYCLES.length - 1],
+      3391,
+      3534,
+      false,
+    );
     await billUtility(
       ctx,
       aceLease,
       BillType.WATER,
-      thisPeriod,
-      water(thisPeriod, periodAfter(thisPeriod, 1), 168, 175),
+      acePeriod,
+      water(acePeriod, periodAfter(acePeriod, 1), 168, 175),
     );
     await provisionResidenceCare(tx, organization.id, ace, 'acegabriel0809@gmail.com', 'pogingace');
   });
@@ -601,17 +633,17 @@ export async function seedProdData(): Promise<void> {
   await seedLateFeeDemoForOrg(organization.id);
 
   console.log(`Opening data seeded for "${ORG_SLUG}".`);
-  console.log(`  ${BOARDING_HOUSE} · 8 units on a mapped ground floor, 6 tenancies`);
-  console.log('  101 settled · 102 overdue (chased by text) · 103 next month not yet due');
-  console.log('  104 lease ending · 105 part-paid · 106 Ace (Residence Care) · 107/108 vacant');
-  console.log('  Delinquency read: 101 Stable · 105 Payment drift · 102 High default risk');
+  console.log(`  ${BOARDING_HOUSE} · 8 units on a mapped ground floor, 5 tenancies`);
+  console.log('  101 vacant · 102 eight days overdue (chased by text) · 103 paid');
+  console.log('  104 due in three days/lease ending · 105 part-paid · 106 due today (Residence Care)');
+  console.log('  101/107/108 vacant · 105 Payment drift · 106 Stable');
   console.log('  Rooms are priced 4,200 to 5,000 a month, and electricity is split off the house bill.');
   console.log('  Organization GCash destination seeded (replace the placeholder QR in Settings).');
   console.log('  Staff login: admin@leaseting.com / admin123');
   console.log('  Residence Care: acegabriel0809@gmail.com / pogingace');
-  console.log('  Other portal logins: juan101rent · maria102rent · jose103rent · ana104rent · mark105rent');
+  console.log('  Other portal passwords: maria102rent · jose103rent · ana104rent · mark105rent');
   console.log('  Charge catalogue seeded, and every lease carries an itemised rent breakdown.');
-  console.log('  Late fees on: ₱500 after 5 days, posted as Late fee. 102 Maria has two late-fee bills.');
+  console.log('  Late fees on: ₱500 after 5 days, posted as Late fee. 102 Maria has one sample bill.');
   console.log(
     '  No floor plan image. Upload the Ground Floor plan in the app: outlines are already mapped',
   );
@@ -629,7 +661,7 @@ async function seedLateFeeDemoForOrg(organizationId: string): Promise<void> {
     await ensureDefaultChargeItems(tx, organizationId);
     await seedLateFeeDemo(ctx, dateOnly(new Date()));
   });
-  console.log('Late fees: org rule on (₱500 after 5 days as Late fee). 102 has up to two sample bills.');
+  console.log('Late fees: org rule on (₱500 after 5 days as Late fee). 102 has one sample bill.');
 }
 
 async function seedLateFeeDemo(ctx: SeedContext, today: Date): Promise<void> {
@@ -664,17 +696,17 @@ async function seedLateFeeDemo(ctx: SeedContext, today: Date): Promise<void> {
     where: {
       type: BillType.RENT,
       status: BillStatus.UNPAID,
+      dueDate: { lte: addDaysUtc(today, -LATE_FEE_GRACE_DAYS) },
       lateFeeBill: { is: null },
       lease: { unit: { unitNo: LATE_FEE_DEMO_UNIT } },
     },
     orderBy: { dueDate: 'asc' },
-    take: 2,
+    take: 1,
     select: { id: true, leaseId: true, dueDate: true },
   });
 
   const rows = rents.map((rent) => {
-    const postedOn = addDaysUtc(rent.dueDate, LATE_FEE_GRACE_DAYS);
-    const dueDate = postedOn > today ? today : postedOn;
+    const dueDate = addDaysUtc(rent.dueDate, LATE_FEE_GRACE_DAYS);
     return {
       organizationId: ctx.organizationId,
       leaseId: rent.leaseId,

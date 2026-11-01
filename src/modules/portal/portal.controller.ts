@@ -49,7 +49,7 @@ import {
 import { PortalSessionService } from './portal-session.service';
 
 @Controller('portal')
-@AllowAudience('tenant')
+@AllowAudience('resident')
 export class PortalController {
   constructor(
     private readonly portal: PortalService,
@@ -109,7 +109,7 @@ export class PortalController {
     @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<PaymentSubmissionResponse> {
     const ctx = await this.portalSession.requireAccount();
-    return this.portal.createSubmission(ctx.tenantId, body, proof, idempotencyKey);
+    return this.portal.createSubmission(ctx.residentId, body, proof, idempotencyKey);
   }
 
   @Get('submissions')
@@ -134,7 +134,7 @@ export class PortalController {
   @Post('submissions/:id/cancel')
   async cancelSubmission(@Param('id', ParseUUIDPipe) id: string): Promise<PaymentSubmissionResponse> {
     const ctx = await this.portalSession.requireAccount();
-    return this.portal.cancelSubmission(ctx.tenantId, id);
+    return this.portal.cancelSubmission(ctx.residentId, id);
   }
 
   @Get('payments')
@@ -175,7 +175,7 @@ export class PortalController {
     @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<MaintenanceRequestResponse> {
     const ctx = await this.portalSession.requireAccount();
-    return this.maintenanceRequests.createTenantMaintenanceRequest(ctx.tenantId, body, photos ?? [], idempotencyKey);
+    return this.maintenanceRequests.createResidentMaintenanceRequest(ctx.residentId, body, photos ?? [], idempotencyKey);
   }
 
   @Get('maintenance-requests')
@@ -183,7 +183,7 @@ export class PortalController {
     @Query() query: FilterPortalMaintenanceRequestsDTO,
   ): Promise<PaginatedResponse<MaintenanceRequestResponse>> {
     const ctx = await this.portalSession.requireAccount();
-    return this.maintenanceRequests.getTenantMaintenanceRequests(ctx.tenantId, query);
+    return this.maintenanceRequests.getResidentMaintenanceRequests(ctx.residentId, query);
   }
 
   @Get('maintenance-requests/:id/photos/:index')
@@ -193,13 +193,13 @@ export class PortalController {
     @Res() res: Response,
   ): Promise<void> {
     const ctx = await this.portalSession.requireAccount();
-    const key = await this.maintenanceRequests.getTenantMaintenanceRequestPhotoKey(ctx.tenantId, id, index);
+    const key = await this.maintenanceRequests.getResidentMaintenanceRequestPhotoKey(ctx.residentId, id, index);
     await streamPrivateObject(this.storage, key, res);
   }
 
   @Get('maintenance-requests/:id')
   async getMaintenanceRequest(@Param('id', ParseUUIDPipe) id: string): Promise<MaintenanceRequestResponse> {
     const ctx = await this.portalSession.requireAccount();
-    return this.maintenanceRequests.getTenantMaintenanceRequest(ctx.tenantId, id);
+    return this.maintenanceRequests.getResidentMaintenanceRequest(ctx.residentId, id);
   }
 }

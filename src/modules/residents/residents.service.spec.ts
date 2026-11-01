@@ -3,12 +3,12 @@ import { PricingBasis, Prisma } from '@prisma/client';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
-import { TenantsService } from './tenants.service';
+import { ResidentsService } from './residents.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
-describe('TenantsService', () => {
+describe('ResidentsService', () => {
   const client = {
-    tenant: { create: jest.fn(), findMany: jest.fn(), findFirst: jest.fn(), update: jest.fn(), count: jest.fn() },
+    resident: { create: jest.fn(), findMany: jest.fn(), findFirst: jest.fn(), update: jest.fn(), count: jest.fn() },
     lease: { findFirst: jest.fn() },
   };
   const storage = {
@@ -17,14 +17,14 @@ describe('TenantsService', () => {
     publicUrl: jest.fn((key: string | null) => (key ? `https://cdn.test/${key}` : null)),
   };
 
-  const service = new TenantsService(
+  const service = new ResidentsService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
     propertyScopeServiceFor(),
   );
 
-  const baseTenant = {
-    id: 'tenant-1',
+  const baseResident = {
+    id: 'resident-1',
     firstName: 'Mark Anthony',
     lastName: 'Bello',
     email: 'ma.bello@gmail.com',
@@ -40,38 +40,38 @@ describe('TenantsService', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('stamps the caller organization on create', async () => {
-    client.tenant.create.mockResolvedValue(baseTenant);
+    client.resident.create.mockResolvedValue(baseResident);
 
-    await service.createTenant(
+    await service.createResident(
       { firstName: 'Mark Anthony', lastName: 'Bello', contactNo: '09947639238' },
       undefined,
     );
 
-    expect(client.tenant.create).toHaveBeenCalledWith(
+    expect(client.resident.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ organizationId: 'org-1' }) as object }),
     );
   });
 
   it('cleans up an uploaded photo when the create fails', async () => {
-    storage.uploadObject.mockResolvedValue('tenants/photo.png');
-    client.tenant.create.mockRejectedValue(new Error('boom'));
+    storage.uploadObject.mockResolvedValue('residents/photo.png');
+    client.resident.create.mockRejectedValue(new Error('boom'));
 
     await expect(
-      service.createTenant(
+      service.createResident(
         { firstName: 'A', lastName: 'B', contactNo: '09170000000' },
         { buffer: Buffer.from(''), originalname: 'p.png', mimetype: 'image/png' } as Express.Multer.File,
       ),
     ).rejects.toBeInstanceOf(Error);
-    expect(storage.deleteObject).toHaveBeenCalledWith('tenants/photo.png');
+    expect(storage.deleteObject).toHaveBeenCalledWith('residents/photo.png');
   });
 
   it('filters name search case-insensitively', async () => {
-    client.tenant.findMany.mockResolvedValue([]);
-    client.tenant.count.mockResolvedValue(0);
+    client.resident.findMany.mockResolvedValue([]);
+    client.resident.count.mockResolvedValue(0);
 
-    await service.getAllTenants({ page: 1, limit: 10, q: 'bello' });
+    await service.getAllResidents({ page: 1, limit: 10, q: 'bello' });
 
-    expect(client.tenant.findMany).toHaveBeenCalledWith(
+    expect(client.resident.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           OR: [
@@ -84,22 +84,22 @@ describe('TenantsService', () => {
   });
 
   it('rejects archiving a tenant with an active lease', async () => {
-    client.tenant.findFirst.mockResolvedValue(baseTenant);
+    client.resident.findFirst.mockResolvedValue(baseResident);
     client.lease.findFirst.mockResolvedValue({ id: 'lease-1' });
 
-    await expect(service.archiveTenant('tenant-1')).rejects.toBeInstanceOf(ConflictException);
-    expect(client.tenant.update).not.toHaveBeenCalled();
+    await expect(service.archiveResident('resident-1')).rejects.toBeInstanceOf(ConflictException);
+    expect(client.resident.update).not.toHaveBeenCalled();
   });
 
   it('throws NotFound for unknown tenants', async () => {
-    client.tenant.findFirst.mockResolvedValue(null);
+    client.resident.findFirst.mockResolvedValue(null);
 
-    await expect(service.getTenant('missing')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.getResident('missing')).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('returns per-sqm lease columns as numbers beside the signed monthly rent', async () => {
-    client.tenant.findFirst.mockResolvedValue({
-      ...baseTenant,
+    client.resident.findFirst.mockResolvedValue({
+      ...baseResident,
       documents: [],
       leases: [
         {
@@ -118,11 +118,11 @@ describe('TenantsService', () => {
       ],
     });
 
-    const tenant = await service.getTenant('tenant-1');
+    const resident = await service.getResident('resident-1');
 
-    expect(tenant.leases[0].monthlyRent.toNumber()).toBe(29575);
-    expect(tenant.leases[0].rentPricingBasis).toBe(PricingBasis.PER_SQM);
-    expect(tenant.leases[0].rentFloorAreaSqm).toBe(45.5);
-    expect(tenant.leases[0].rentRatePerSqm).toBe(650);
+    expect(resident.leases[0].monthlyRent.toNumber()).toBe(29575);
+    expect(resident.leases[0].rentPricingBasis).toBe(PricingBasis.PER_SQM);
+    expect(resident.leases[0].rentFloorAreaSqm).toBe(45.5);
+    expect(resident.leases[0].rentRatePerSqm).toBe(650);
   });
 });

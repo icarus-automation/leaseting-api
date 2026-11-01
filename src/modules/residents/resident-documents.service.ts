@@ -1,12 +1,12 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { TenantDocument } from '@prisma/client';
+import { ResidentDocument } from '@prisma/client';
 
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
-import { UploadTenantDocumentDTO } from './dto/upload-tenant-document.dto';
+import { UploadResidentDocumentDTO } from './dto/upload-resident-document.dto';
 
-export interface TenantDocumentResponse {
+export interface ResidentDocumentResponse {
   id: string;
   fileName: string;
   mimeType: string;
@@ -16,10 +16,10 @@ export interface TenantDocumentResponse {
   createdAt: Date;
 }
 
-export function toTenantDocumentResponse(
-  document: TenantDocument,
+export function toResidentDocumentResponse(
+  document: ResidentDocument,
   storage: R2StorageService,
-): TenantDocumentResponse {
+): ResidentDocumentResponse {
   return {
     id: document.id,
     fileName: document.fileName,
@@ -32,31 +32,31 @@ export function toTenantDocumentResponse(
 }
 
 @Injectable()
-export class TenantDocumentsService {
+export class ResidentDocumentsService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
     private readonly propertyScope: PropertyScopeService,
   ) {}
 
-  async uploadTenantDocument(
-    tenantId: string,
-    body: UploadTenantDocumentDTO,
+  async uploadResidentDocument(
+    residentId: string,
+    body: UploadResidentDocumentDTO,
     file: Express.Multer.File,
-  ): Promise<TenantDocumentResponse> {
-    const tenant = await this.tenantPrisma.client.tenant.findFirst({
-      where: { id: tenantId, isArchived: false },
+  ): Promise<ResidentDocumentResponse> {
+    const resident = await this.tenantPrisma.client.resident.findFirst({
+      where: { id: residentId, isArchived: false },
       select: { id: true },
     });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    await this.propertyScope.assertTenant(tenantId);
+    if (!resident) throw new NotFoundException('Tenant not found');
+    await this.propertyScope.assertResident(residentId);
 
-    const fileKey = await this.storage.uploadObject(file, 'tenant-documents');
+    const fileKey = await this.storage.uploadObject(file, 'resident-documents');
     try {
-      const document = await this.tenantPrisma.client.tenantDocument.create({
+      const document = await this.tenantPrisma.client.residentDocument.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
-          tenantId,
+          residentId,
           fileKey,
           fileName: file.originalname,
           mimeType: file.mimetype,
@@ -64,20 +64,20 @@ export class TenantDocumentsService {
           label: body.label?.trim() || null,
         },
       });
-      return toTenantDocumentResponse(document, this.storage);
+      return toResidentDocumentResponse(document, this.storage);
     } catch (error) {
       await this.storage.deleteObject(fileKey);
       throw error;
     }
   }
 
-  async deleteTenantDocument(id: string): Promise<TenantDocumentResponse> {
-    const existing = await this.tenantPrisma.client.tenantDocument.findFirst({ where: { id } });
+  async deleteResidentDocument(id: string): Promise<ResidentDocumentResponse> {
+    const existing = await this.tenantPrisma.client.residentDocument.findFirst({ where: { id } });
     if (!existing) throw new NotFoundException('Document not found');
-    await this.propertyScope.assertTenant(existing.tenantId);
+    await this.propertyScope.assertResident(existing.residentId);
 
-    await this.tenantPrisma.client.tenantDocument.delete({ where: { id } });
+    await this.tenantPrisma.client.residentDocument.delete({ where: { id } });
     await this.storage.deleteObject(existing.fileKey);
-    return toTenantDocumentResponse(existing, this.storage);
+    return toResidentDocumentResponse(existing, this.storage);
   }
 }

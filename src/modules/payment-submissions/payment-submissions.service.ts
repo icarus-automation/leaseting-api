@@ -35,7 +35,7 @@ export interface PaymentSubmissionResponse {
   amount: Prisma.Decimal;
   paidOn: Date;
   referenceNo: string | null;
-  tenantNote: string | null;
+  residentNote: string | null;
   destinationName: string;
   accountName: string;
   accountNumber: string;
@@ -46,11 +46,11 @@ export interface PaymentSubmissionResponse {
   cancelledAt: Date | null;
   billId: string;
   leaseId: string;
-  tenantId: string;
+  residentId: string;
   paymentId: string | null;
   createdAt: Date;
   updatedAt: Date;
-  tenant?: { id: string; firstName: string; lastName: string };
+  resident?: { id: string; firstName: string; lastName: string };
   bill?: {
     id: string;
     type: string;
@@ -65,7 +65,7 @@ export interface PaymentSubmissionResponse {
 }
 
 type SubmissionWithRelations = PaymentSubmission & {
-  tenant?: { id: string; firstName: string; lastName: string };
+  resident?: { id: string; firstName: string; lastName: string };
   bill?: {
     id: string;
     type: string;
@@ -78,7 +78,7 @@ type SubmissionWithRelations = PaymentSubmission & {
 };
 
 const reviewInclude = {
-  tenant: { select: { id: true, firstName: true, lastName: true } },
+  resident: { select: { id: true, firstName: true, lastName: true } },
   bill: {
     select: {
       id: true,
@@ -103,7 +103,7 @@ export function toSubmissionResponse(row: SubmissionWithRelations): PaymentSubmi
     amount: row.amount,
     paidOn: row.paidOn,
     referenceNo: row.referenceNo,
-    tenantNote: row.tenantNote,
+    residentNote: row.residentNote,
     destinationName: row.destinationName,
     accountName: row.accountName,
     accountNumber: row.accountNumber,
@@ -114,11 +114,11 @@ export function toSubmissionResponse(row: SubmissionWithRelations): PaymentSubmi
     cancelledAt: row.cancelledAt,
     billId: row.billId,
     leaseId: row.leaseId,
-    tenantId: row.tenantId,
+    residentId: row.residentId,
     paymentId: row.payment?.id ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
-    tenant: row.tenant,
+    resident: row.resident,
     bill: row.bill,
     payment: row.payment ? toPaymentResponse(row.payment) : null,
   };
@@ -138,7 +138,7 @@ export class PaymentSubmissionsService {
     if (query.propertyId) scope.assertIncludes(query.propertyId);
     const where: Prisma.PaymentSubmissionWhereInput = scope.paymentSubmissionWhere({
       ...(query.status && { status: query.status }),
-      ...(query.tenantId && { tenantId: query.tenantId }),
+      ...(query.residentId && { residentId: query.residentId }),
       ...(query.billId && { billId: query.billId }),
       ...(query.propertyId && { bill: { lease: { unit: { propertyId: query.propertyId } } } }),
     });
@@ -179,22 +179,22 @@ export class PaymentSubmissionsService {
     return toSubmissionResponse(await this.getSubmission(id));
   }
 
-  async createTenantSubmission(
-    tenantId: string,
+  async createResidentSubmission(
+    residentId: string,
     body: CreatePaymentSubmissionDTO,
     proof: Express.Multer.File,
     idempotencyKey?: string,
   ): Promise<PaymentSubmissionResponse> {
     if (idempotencyKey) {
       const replay = await this.tenantPrisma.client.paymentSubmission.findFirst({
-        where: { tenantId, idempotencyKey },
+        where: { residentId, idempotencyKey },
         include: reviewInclude,
       });
       if (replay) return toSubmissionResponse(replay);
     }
 
     const bill = await this.tenantPrisma.client.bill.findFirst({
-      where: { id: body.billId, lease: { tenantId } },
+      where: { id: body.billId, lease: { residentId } },
       include: { lease: { select: { id: true, unit: { select: { propertyId: true } } } } },
     });
     if (!bill) throw new NotFoundException('Bill not found');
@@ -224,14 +224,14 @@ export class PaymentSubmissionsService {
           return await tx.paymentSubmission.create({
             data: {
               organizationId: this.tenantPrisma.organizationId,
-              tenantId,
+              residentId,
               leaseId: bill.leaseId,
               billId: bill.id,
               destinationId: destination.id,
               amount,
               paidOn: new Date(body.paidOn),
               referenceNo: body.referenceNo?.trim() || null,
-              tenantNote: body.tenantNote?.trim() || null,
+              residentNote: body.residentNote?.trim() || null,
               proofKey,
               proofMime: proof.mimetype,
               proofBytes: proof.size,
@@ -246,7 +246,7 @@ export class PaymentSubmissionsService {
           if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
             if (idempotencyKey) {
               const replay = await tx.paymentSubmission.findFirst({
-                where: { tenantId, idempotencyKey },
+                where: { residentId, idempotencyKey },
                 include: reviewInclude,
               });
               if (replay) return replay;
@@ -264,10 +264,10 @@ export class PaymentSubmissionsService {
     }
   }
 
-  async cancelTenantSubmission(tenantId: string, id: string): Promise<PaymentSubmissionResponse> {
+  async cancelResidentSubmission(residentId: string, id: string): Promise<PaymentSubmissionResponse> {
     const submission = await this.tenantPrisma.client.paymentSubmission.findFirst({ where: { id } });
     if (!submission) throw new NotFoundException('Payment submission not found');
-    if (submission.tenantId !== tenantId) {
+    if (submission.residentId !== residentId) {
       throw new ForbiddenException('You can only cancel your own submission');
     }
     if (submission.status !== PaymentSubmissionStatus.PENDING_REVIEW) {
@@ -316,7 +316,7 @@ export class PaymentSubmissionsService {
           paidOn: current.paidOn,
           method: destination?.method ?? 'OTHER',
           referenceNo: current.referenceNo,
-          notes: current.tenantNote,
+          notes: current.residentNote,
           receiptKey: current.proofKey,
           source: PaymentSource.SUBMISSION,
           createdByUserId: reviewerUserId,
