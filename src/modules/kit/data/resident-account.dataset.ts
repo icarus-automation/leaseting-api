@@ -89,7 +89,7 @@ export const residentAccountDataset = defineDataset({
           organizationId,
           paidOn: { lte: asOf },
           ...CONFIRMED_PAYMENT_WHERE,
-          bill: { lease: { residentId: resident.id } },
+          bill: { residentId: resident.id },
         }),
         orderBy: [{ paidOn: 'desc' }, { createdAt: 'desc' }],
         take: limit,

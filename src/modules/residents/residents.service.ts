@@ -217,10 +217,13 @@ export class ResidentsService {
     if (!resident) throw new NotFoundException('Tenant not found');
     await this.propertyScope.assertResident(id);
 
+    // Every bill the resident owes, whatever its source, not only their leases' bills.
+    const unpaidBills = await this.tenantPrisma.client.bill.findMany({
+      where: scope.billWhere({ residentId: id, status: BillStatus.UNPAID }),
+      select: { amount: true, dueDate: true },
+    });
+
     const { leases, documents, ...rest } = resident;
-    const unpaidBills = leases
-      .flatMap((lease) => lease.bills)
-      .filter((bill) => bill.status === BillStatus.UNPAID);
 
     return {
       ...this.toResidentResponse(rest),

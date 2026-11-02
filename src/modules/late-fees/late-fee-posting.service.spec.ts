@@ -21,6 +21,7 @@ const enabledRule = {
 
 const rentBill = {
   id: 'rent-1',
+  residentId: 'resident-1',
   leaseId: 'lease-1',
   amount: new Prisma.Decimal('12000.00'),
   payments: [] as { amount: Prisma.Decimal }[],
@@ -70,6 +71,8 @@ describe('LateFeePostingService.runForOrganization', () => {
     const rows = firstCallRows(createMany);
     expect(rows).toHaveLength(1);
     expect(rows[0].sourceRentBillId).toBe('rent-1');
+    expect(rows[0].residentId).toBe('resident-1');
+    expect(rows[0].leaseId).toBe('lease-1');
     expect(rows[0].type).toBe('OTHER');
     expect(rows[0].chargeName).toBe('Late fee');
     expect(rows[0].billingPeriod).toBeNull();

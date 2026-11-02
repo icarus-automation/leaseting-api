@@ -10,6 +10,7 @@ import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { CreateBillDTO } from './dto/create-bill.dto';
 import { FilterBillsDTO } from './dto/filter-bills.dto';
 import { UpdateBillDTO } from './dto/update-bill.dto';
+import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere, leaseBillSource } from './bill-source';
 import { billLabel } from './bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from './confirmed-payment.const';
 import { PaymentResponse, toPaymentResponse } from './payments.service';
@@ -20,6 +21,7 @@ import {
   toUtilityDetailJson,
 } from './utility-detail.util';
 import { toLeaseRentWire, type LeaseRentWire } from '../properties/rent-pricing';
+import { assertLeaseBillsType } from '../leases/lease-utility-billing.util';
 
 export interface BillResponse {
   id: string;
@@ -29,7 +31,8 @@ export interface BillResponse {
   status: BillStatus;
   paidAt: Date | null;
   notes: string | null;
-  leaseId: string;
+  /** The bill's lease source. Every bill has one today; another source kind leaves it null. */
+  leaseId: string | null;
   createdAt: Date;
   updatedAt: Date;
   utilityDetail: Prisma.JsonValue | null;
@@ -39,17 +42,19 @@ export interface BillResponse {
   balance: Prisma.Decimal;
 }
 
-export interface BillListItem extends BillResponse {
-  lease: {
-    id: string;
-    resident: { id: string; firstName: string; lastName: string };
-    unit: { id: string; unitNo: string; property: { id: string; name: string } };
-  };
+interface BillLeaseSummary {
+  id: string;
+  resident: { id: string; firstName: string; lastName: string };
+  unit: { id: string; unitNo: string; property: { id: string; name: string } };
 }
 
-export interface BillDetail extends BillListItem {
+export interface BillListItem extends BillResponse {
+  lease: BillLeaseSummary | null;
+}
+
+export interface BillDetail extends Omit<BillListItem, 'lease'> {
   payments: PaymentResponse[];
-  lease: BillListItem['lease'] & LeaseRentWire & { monthlyRent: Prisma.Decimal };
+  lease: (BillLeaseSummary & LeaseRentWire & { monthlyRent: Prisma.Decimal }) | null;
 }
 
 interface BillsSummaryBucket {
@@ -94,8 +99,12 @@ const billListInclude = {
 
 type BillWithPaymentAmounts = Prisma.BillGetPayload<{ include: typeof billListInclude }>;
 
+/**
+ * The staff bill response. It keeps the shape it had before bills carried
+ * their own resident: the resident is already under `lease`.
+ */
 function withPaymentTotals(bill: BillWithPaymentAmounts): BillListItem {
-  const { payments, ...rest } = bill;
+  const { payments, residentId: _residentId, ...rest } = bill;
   const paidAmount = payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
   const openBalance = bill.amount.minus(paidAmount);
   const balance =
@@ -109,18 +118,12 @@ function withPaymentTotals(bill: BillWithPaymentAmounts): BillListItem {
   };
 }
 
-function buildLeaseWhere(query: FilterBillsDTO): Prisma.LeaseWhereInput {
+function residentNameWhere(q: string): Prisma.ResidentWhereInput {
   return {
-    ...(query.residentId && { residentId: query.residentId }),
-    ...(query.propertyId && { unit: { propertyId: query.propertyId } }),
-    ...(query.q && {
-      resident: {
-        OR: [
-          { firstName: { contains: query.q, mode: 'insensitive' as const } },
-          { lastName: { contains: query.q, mode: 'insensitive' as const } },
-        ],
-      },
-    }),
+    OR: [
+      { firstName: { contains: q, mode: 'insensitive' as const } },
+      { lastName: { contains: q, mode: 'insensitive' as const } },
+    ],
   };
 }
 
@@ -138,8 +141,8 @@ function buildDueDateWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
   };
 }
 
+/** Resident filters go on the bill itself, so they reach a resident's bills whatever their source. */
 function buildBillWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
-  const lease = buildLeaseWhere(query);
   const amountBounds = {
     ...(query.amountMin !== undefined && { gte: query.amountMin }),
     ...(query.amountMax !== undefined && { lte: query.amountMax }),
@@ -148,7 +151,9 @@ function buildBillWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
   return {
     ...(query.billId && { id: query.billId }),
     ...(query.leaseId && { leaseId: query.leaseId }),
-    ...(Object.keys(lease).length > 0 && { lease }),
+    ...(query.residentId && { residentId: query.residentId }),
+    ...(query.q && { resident: residentNameWhere(query.q) }),
+    ...(query.propertyId && billSourceUnitWhere({ propertyId: query.propertyId })),
     ...(query.status && { status: query.status }),
     ...(query.type && { type: query.type }),
     ...(query.hasReading && { utilityDetail: { not: Prisma.DbNull } }),
@@ -174,19 +179,26 @@ export class BillsService {
     if (!scope.isLimited) return;
     const bill = await this.tenantPrisma.client.bill.findFirst({
       where: { id },
-      select: { lease: { select: { unit: { select: { propertyId: true } } } } },
+      select: billSourceUnitSelect({ propertyId: true }),
     });
     if (!bill) throw new NotFoundException('Bill not found');
-    scope.assertIncludes(bill.lease.unit.propertyId);
+    scope.assertIncludes(billSourceUnit(bill).propertyId);
   }
 
   async createBill(leaseId: string, body: CreateBillDTO): Promise<BillListItem> {
     const lease = await this.tenantPrisma.client.lease.findFirst({
       where: { id: leaseId },
-      select: { id: true, unit: { select: { propertyId: true } } },
+      select: {
+        id: true,
+        residentId: true,
+        billsElectricity: true,
+        billsWater: true,
+        unit: { select: { propertyId: true } },
+      },
     });
     if (!lease) throw new NotFoundException('Lease not found');
     await this.propertyScope.assertProperty(lease.unit.propertyId);
+    assertLeaseBillsType(lease, body.type);
 
     if (body.utilityDetail) assertUtilityBillType(body.type);
     const amount = body.utilityDetail ? computeUtilityBreakdown(body.utilityDetail).netDue : body.amount;
@@ -194,7 +206,7 @@ export class BillsService {
     const bill = await this.tenantPrisma.client.bill.create({
       data: {
         organizationId: this.tenantPrisma.organizationId,
-        leaseId,
+        ...leaseBillSource(lease),
         type: body.type,
         amount,
         dueDate: new Date(body.dueDate),
@@ -257,17 +269,15 @@ export class BillsService {
       include: { ...billDetailLeaseSelect, payments: { orderBy: { paidOn: 'desc' as const } } },
     });
     if (!bill) throw new NotFoundException('Bill not found');
-    await this.propertyScope.assertProperty(bill.lease.unit.property.id);
+    await this.propertyScope.assertProperty(billSourceUnit(bill).property.id);
 
-    const { payments, ...rest } = bill;
+    const { payments, lease: leaseRow, ...rest } = bill;
     const confirmed = payments.filter((payment) => payment.voidedAt === null);
-    const leaseRow = bill.lease;
-    const listLease = { id: leaseRow.id, resident: leaseRow.resident, unit: leaseRow.unit };
+    const listLease = leaseRow && { id: leaseRow.id, resident: leaseRow.resident, unit: leaseRow.unit };
     return {
       ...withPaymentTotals({ ...rest, lease: listLease, payments: confirmed.map(({ amount }) => ({ amount })) }),
-      lease: {
-        ...listLease,
-        monthlyRent: leaseRow.monthlyRent,
+      lease: leaseRow && {
+        ...leaseRow,
         ...toLeaseRentWire({
           rentPricingBasis: leaseRow.rentPricingBasis ?? PricingBasis.FIXED,
           rentFloorAreaSqm: leaseRow.rentFloorAreaSqm ?? null,
@@ -281,15 +291,19 @@ export class BillsService {
   async updateBill(id: string, body: UpdateBillDTO): Promise<BillListItem> {
     const existing = await this.tenantPrisma.client.bill.findFirst({
       where: { id },
-      include: { lease: { select: { unit: { select: { propertyId: true } } } } },
+      include: {
+        lease: { select: { billsElectricity: true, billsWater: true, unit: { select: { propertyId: true } } } },
+      },
     });
     if (!existing) throw new NotFoundException('Bill not found');
-    await this.propertyScope.assertProperty(existing.lease.unit.propertyId);
+    await this.propertyScope.assertProperty(billSourceUnit(existing).propertyId);
     if (existing.status === BillStatus.PAID) {
       throw new ConflictException('Cannot update a paid bill');
     }
 
     const finalType = body.type ?? existing.type;
+    // Turning a bill into electricity or water counts as billing it; an existing utility bill stays editable.
+    if (finalType !== existing.type && existing.lease) assertLeaseBillsType(existing.lease, finalType);
     let utilityDetail: Prisma.InputJsonObject | typeof Prisma.DbNull | undefined;
     let amount = body.amount;
 
@@ -327,7 +341,7 @@ export class BillsService {
       include: { ...billListInclude, lateFeeBill: { select: { id: true } } },
     });
     if (!existing) throw new NotFoundException('Bill not found');
-    await this.propertyScope.assertProperty(existing.lease.unit.property.id);
+    await this.propertyScope.assertProperty(billSourceUnit(existing).property.id);
     if (existing.status === BillStatus.PAID) {
       throw new ConflictException('Cannot delete a paid bill');
     }

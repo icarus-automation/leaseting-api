@@ -1,12 +1,14 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { BillType, Prisma } from '@prisma/client';
 
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { activeLeaseFilter } from '../leases/lease-filters.util';
+import { activeLeaseFilter, billsUtilityFilter } from '../leases/lease-filters.util';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { BILL_TYPE_LABELS } from './bill-type-labels.const';
+import { leaseBillSource } from './bill-source';
 import { rentDueDate } from './billing-period.util';
 import { CreateUtilityRunDTO, PreviewUtilityRunDTO } from './dto/utility-run.dto';
 import { UtilityDetailDTO } from './dto/utility-detail.dto';
@@ -59,7 +61,7 @@ export class UtilityRunsService {
     });
     if (!property) throw new NotFoundException('Property not found');
 
-    const leases = await this.activePropertyLeases(query.propertyId);
+    const leases = await this.billedPropertyLeases(query.propertyId, query.type);
     if (leases.length === 0) return [];
 
     const lastBills = await this.tenantPrisma.client.bill.findMany({
@@ -92,11 +94,13 @@ export class UtilityRunsService {
     await this.propertyScope.assertProperty(body.propertyId);
     const rate = this.resolveRate(body);
 
-    const leases = await this.activePropertyLeases(body.propertyId);
+    const leases = await this.billedPropertyLeases(body.propertyId, body.type);
     const leaseById = new Map(leases.map((lease) => [lease.id, lease]));
     for (const row of body.rows) {
       if (!leaseById.has(row.leaseId)) {
-        throw new BadRequestException('Every row must be an active lease of the selected property');
+        throw new BadRequestException(
+          `Every row must be an active lease of the selected property where Leaseting bills ${BILL_TYPE_LABELS[body.type].toLowerCase()}`,
+        );
       }
     }
     const duplicate = body.rows.find(
@@ -150,7 +154,7 @@ export class UtilityRunsService {
         await tx.bill.create({
           data: {
             organizationId,
-            leaseId: row.leaseId,
+            ...leaseBillSource(lease),
             type: body.type,
             amount: breakdown.netDue,
             dueDate: rentDueDate(billingPeriod, lease.dueDay),
@@ -180,12 +184,14 @@ export class UtilityRunsService {
     return { perUnit: rate.toNumber(), derived: true };
   }
 
-  private activePropertyLeases(propertyId: string) {
+  /** The property's active leases where Leaseting bills this utility: the only ones a run lists. */
+  private billedPropertyLeases(propertyId: string, type: BillType) {
     return this.tenantPrisma.client.lease.findMany({
-      where: { ...activeLeaseFilter(dateOnlyToday()), unit: { propertyId } },
+      where: { ...activeLeaseFilter(dateOnlyToday()), ...billsUtilityFilter(type), unit: { propertyId } },
       orderBy: { unit: { unitNo: 'asc' } },
       select: {
         id: true,
+        residentId: true,
         dueDay: true,
         unit: { select: { unitNo: true } },
         resident: { select: { firstName: true, lastName: true } },

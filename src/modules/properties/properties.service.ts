@@ -23,6 +23,8 @@ export interface PropertyResponse {
   city: string;
   imageUrl: string | null;
   defaultRatePerSqm: number | null;
+  billsElectricityByDefault: boolean;
+  billsWaterByDefault: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -71,6 +73,8 @@ export class PropertiesService {
           city: body.city,
           imageKey,
           defaultRatePerSqm: body.defaultRatePerSqm ?? null,
+          billsElectricityByDefault: body.billsElectricityByDefault,
+          billsWaterByDefault: body.billsWaterByDefault,
         },
         include: propertyTypeInclude,
       });
@@ -167,6 +171,9 @@ export class PropertiesService {
           city: body.city,
           imageKey: removeExisting ? null : imageKey,
           defaultRatePerSqm: body.defaultRatePerSqm === undefined ? undefined : body.defaultRatePerSqm,
+          // Defaults for leases created from now on; existing leases keep their own settings.
+          billsElectricityByDefault: body.billsElectricityByDefault,
+          billsWaterByDefault: body.billsWaterByDefault,
         },
         include: propertyTypeInclude,
       });
@@ -217,6 +224,8 @@ export class PropertiesService {
       city: property.city,
       imageUrl: publicMediaUrl(property.imageKey, 'thumb'),
       defaultRatePerSqm: property.defaultRatePerSqm == null ? null : property.defaultRatePerSqm.toNumber(),
+      billsElectricityByDefault: property.billsElectricityByDefault,
+      billsWaterByDefault: property.billsWaterByDefault,
       createdAt: property.createdAt,
       updatedAt: property.updatedAt,
     };

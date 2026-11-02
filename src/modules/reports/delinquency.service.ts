@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
+import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
 import { CONFIRMED_PAYMENT_WHERE } from '../bills/confirmed-payment.const';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
@@ -62,7 +63,7 @@ export class DelinquencyService {
     const bills = await this.tenantPrisma.client.bill.findMany({
       where: scope.billWhere({
         dueDate: { gte: windowFrom },
-        ...(propertyId ? { lease: { unit: { propertyId } } } : {}),
+        ...(propertyId ? billSourceUnitWhere({ propertyId }) : {}),
       }),
       select: {
         id: true,
@@ -72,26 +73,25 @@ export class DelinquencyService {
         notes: true,
         billingPeriod: true,
         payments: { where: CONFIRMED_PAYMENT_WHERE, select: { amount: true, paidOn: true } },
-        lease: {
-          select: {
-            resident: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
-            unit: { select: { unitNo: true, property: { select: { name: true } } } },
-          },
-        },
+        resident: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
+        ...billSourceUnitSelect({ unitNo: true, property: { select: { name: true } } }),
       },
     });
 
-    return bills.map((bill) => ({
-      billId: bill.id,
-      residentId: bill.lease.resident.id,
-      residentName: fullName(bill.lease.resident),
-      contactNo: bill.lease.resident.contactNo,
-      unitLabel: unitLabel(bill.lease.unit.unitNo, bill.lease.unit.property.name),
-      billLabel: billMemo(bill.type, bill.billingPeriod, bill.notes),
-      dueDate: bill.dueDate,
-      amount: bill.amount,
-      payments: bill.payments,
-    }));
+    return bills.map((bill) => {
+      const unit = billSourceUnit(bill);
+      return {
+        billId: bill.id,
+        residentId: bill.resident.id,
+        residentName: fullName(bill.resident),
+        contactNo: bill.resident.contactNo,
+        unitLabel: unitLabel(unit.unitNo, unit.property.name),
+        billLabel: billMemo(bill.type, bill.billingPeriod, bill.notes),
+        dueDate: bill.dueDate,
+        amount: bill.amount,
+        payments: bill.payments,
+      };
+    });
   }
 
   private async reminderLogs(bills: DelinquencyBill[]): Promise<ReminderLog[]> {

@@ -6,6 +6,7 @@ import {
 import { BillStatus, PaymentSubmissionStatus, Prisma } from '@prisma/client';
 import { hashPassword, verifyPassword } from 'better-auth/crypto';
 
+import { billSourceUnit, billSourceUnitSelect } from '../bills/bill-source';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -141,7 +142,7 @@ export class PortalService {
   async getDashboard(ctx: PortalAccountContext): Promise<PortalDashboardResponse> {
     const today = dateOnlyToday();
     const bills = await this.tenantPrisma.client.bill.findMany({
-      where: { lease: { residentId: ctx.residentId }, status: BillStatus.UNPAID },
+      where: { residentId: ctx.residentId, status: BillStatus.UNPAID },
       select: {
         id: true,
         type: true,
@@ -181,7 +182,7 @@ export class PortalService {
 
   async getBills(ctx: PortalAccountContext, query: FilterPortalBillsDTO): Promise<PaginatedResponse<unknown>> {
     const where: Prisma.BillWhereInput = {
-      lease: { residentId: ctx.residentId },
+      residentId: ctx.residentId,
       ...(query.status && { status: query.status }),
       ...(query.type && { type: query.type }),
     };
@@ -230,7 +231,7 @@ export class PortalService {
 
   async getBill(ctx: PortalAccountContext, billId: string) {
     const bill = await this.tenantPrisma.client.bill.findFirst({
-      where: { id: billId, lease: { residentId: ctx.residentId } },
+      where: { id: billId, residentId: ctx.residentId },
       include: {
         payments: { orderBy: { paidOn: 'desc' } },
         submissions: { orderBy: { createdAt: 'desc' }, include: { payment: true } },
@@ -268,11 +269,11 @@ export class PortalService {
 
   async getDestinationsForBill(ctx: PortalAccountContext, billId: string): Promise<PaymentDestinationResponse[]> {
     const bill = await this.tenantPrisma.client.bill.findFirst({
-      where: { id: billId, lease: { residentId: ctx.residentId } },
-      select: { lease: { select: { unit: { select: { propertyId: true } } } } },
+      where: { id: billId, residentId: ctx.residentId },
+      select: billSourceUnitSelect({ propertyId: true }),
     });
     if (!bill) throw new NotFoundException('Bill not found');
-    return this.destinations.getEffectiveDestinations(bill.lease.unit.propertyId);
+    return this.destinations.getEffectiveDestinations(billSourceUnit(bill).propertyId);
   }
 
   async getSubmissions(ctx: PortalAccountContext): Promise<PaymentSubmissionResponse[]> {
@@ -329,7 +330,7 @@ export class PortalService {
 
   async getPayments(ctx: PortalAccountContext): Promise<(PaymentResponse & { bill: { id: string; type: string } })[]> {
     const payments = await this.tenantPrisma.client.payment.findMany({
-      where: { bill: { lease: { residentId: ctx.residentId } }, voidedAt: null },
+      where: { bill: { residentId: ctx.residentId }, voidedAt: null },
       include: { bill: { select: { id: true, type: true } } },
       orderBy: { paidOn: 'desc' },
     });
@@ -338,7 +339,7 @@ export class PortalService {
 
   async getPayment(ctx: PortalAccountContext, id: string): Promise<PaymentResponse> {
     const payment = await this.tenantPrisma.client.payment.findFirst({
-      where: { id, bill: { lease: { residentId: ctx.residentId } }, voidedAt: null },
+      where: { id, bill: { residentId: ctx.residentId }, voidedAt: null },
     });
     if (!payment) throw new NotFoundException('Payment not found');
     return toPaymentResponse(payment);
@@ -368,7 +369,7 @@ export class PortalService {
 
   async streamPaymentProof(ctx: PortalAccountContext, id: string): Promise<string> {
     const row = await this.tenantPrisma.client.payment.findFirst({
-      where: { id, bill: { lease: { residentId: ctx.residentId } }, voidedAt: null },
+      where: { id, bill: { residentId: ctx.residentId }, voidedAt: null },
       select: { receiptKey: true },
     });
     if (!row?.receiptKey) throw new NotFoundException('Proof not found');

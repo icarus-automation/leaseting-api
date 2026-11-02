@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 
+import { billSourceUnit, billSourceUnitSelect } from '../../bills/bill-source';
 import { CONFIRMED_PAYMENT_WHERE } from '../../bills/confirmed-payment.const';
 import { fullName } from '../../reports/report-format.util';
 import { formatValue } from './dataset-format.util';
@@ -72,6 +73,7 @@ export const onTimePayersDataset = defineDataset({
       where: propertyScope.billWhere({
         organizationId,
         dueDate: { gte: periodFrom, lte: asOf },
+        // The cohort is tenants: bills under a lease still in force on asOf.
         lease: {
           terminatedAt: null,
           startDate: { lte: asOf },
@@ -89,18 +91,15 @@ export const onTimePayersDataset = defineDataset({
           orderBy: { paidOn: 'asc' },
           select: { amount: true, paidOn: true },
         },
-        lease: {
-          select: {
-            resident: { select: { id: true, firstName: true, lastName: true } },
-            unit: { select: { unitNo: true, property: { select: { name: true } } } },
-          },
-        },
+        resident: { select: { id: true, firstName: true, lastName: true } },
+        ...billSourceUnitSelect({ unitNo: true, property: { select: { name: true } } }),
       },
     });
 
     const byResident = new Map<string, PayerState>();
     for (const bill of bills) {
-      const resident = bill.lease.resident;
+      const resident = bill.resident;
+      const unit = billSourceUnit(bill);
       const state = byResident.get(resident.id) ?? {
         residentName: fullName(resident),
         propertyNames: new Set<string>(),
@@ -114,8 +113,8 @@ export const onTimePayersDataset = defineDataset({
       };
 
       const paidOn = settledOn(bill.amount, bill.payments);
-      state.propertyNames.add(bill.lease.unit.property.name);
-      state.unitNos.add(bill.lease.unit.unitNo);
+      state.propertyNames.add(unit.property.name);
+      state.unitNos.add(unit.unitNo);
       state.months.add(monthKey(bill.dueDate));
       state.billsReviewed += 1;
       state.amountPaid = state.amountPaid.plus(bill.amount);

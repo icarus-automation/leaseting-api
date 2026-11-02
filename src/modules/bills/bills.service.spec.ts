@@ -1,5 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { BillStatus, PricingBasis, Prisma } from '@prisma/client';
+import { BillStatus, BillType, PricingBasis, Prisma } from '@prisma/client';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
@@ -58,11 +58,116 @@ describe('BillsService', () => {
 
   beforeEach(() => jest.clearAllMocks());
 
+  /** A bill row as the database returns it now, with the resident column bills gained. */
+  const listRow = {
+    id: 'bill-1',
+    type: 'RENT',
+    amount,
+    dueDate: new Date('2026-11-05'),
+    status: BillStatus.UNPAID,
+    paidAt: null,
+    notes: null,
+    utilityDetail: null,
+    billingPeriod: new Date('2026-11-01'),
+    chargeName: null,
+    sourceRentBillId: null,
+    organizationId: 'org-1',
+    residentId: 'resident-1',
+    leaseId: 'lease-1',
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    payments: [],
+    lease: {
+      id: 'lease-1',
+      resident: { id: 'resident-1', firstName: 'Maria', lastName: 'Santos' },
+      unit: { id: 'unit-1', unitNo: '102', property: { id: 'property-1', name: 'Brickstone' } },
+    },
+  };
+  const STAFF_BILL_KEYS = [
+    'amount', 'balance', 'billingPeriod', 'chargeName', 'createdAt', 'dueDate', 'id', 'label', 'lease', 'leaseId',
+    'notes', 'organizationId', 'paidAmount', 'paidAt', 'sourceRentBillId', 'status', 'type', 'updatedAt', 'utilityDetail',
+  ];
+
+  describe('staff bill response shape', () => {
+    it('keeps GET /bills rows to the fields they had before bills carried a resident', async () => {
+      client.bill.findMany.mockResolvedValue([listRow]);
+      client.bill.count.mockResolvedValue(1);
+
+      const page = await service.getAllBills({ page: 1, limit: 10 });
+
+      expect(Object.keys(page.data[0]).sort()).toEqual(STAFF_BILL_KEYS);
+    });
+
+    it('keeps GET /bills/:id to the fields it had before', async () => {
+      client.bill.findFirst.mockResolvedValue({
+        ...listRow,
+        lease: { ...listRow.lease, monthlyRent: amount, rentPricingBasis: PricingBasis.FIXED, rentFloorAreaSqm: null, rentRatePerSqm: null },
+      });
+
+      const detail = await service.getBill('bill-1');
+
+      expect(Object.keys(detail).sort()).toEqual([...STAFF_BILL_KEYS, 'payments'].sort());
+    });
+  });
+
+  describe('createBill', () => {
+    const leaseWith = (billing: { billsElectricity: boolean; billsWater: boolean }) => ({
+      id: 'lease-1',
+      residentId: 'resident-1',
+      unit: { propertyId: 'property-1' },
+      ...billing,
+    });
+
+    it("refuses an electricity bill on a lease where Leaseting doesn't bill electricity", async () => {
+      client.lease.findFirst.mockResolvedValue(leaseWith({ billsElectricity: false, billsWater: true }));
+
+      await expect(
+        service.createBill('lease-1', { type: BillType.ELECTRICITY, amount: 900, dueDate: '2026-11-05' }),
+      ).rejects.toThrow("Leaseting doesn't bill electricity on this lease. Turn it on under the lease's utility billing first.");
+      expect(client.bill.create).not.toHaveBeenCalled();
+    });
+
+    it('still raises the utilities the lease bills, and every other charge', async () => {
+      client.lease.findFirst.mockResolvedValue(leaseWith({ billsElectricity: false, billsWater: true }));
+      client.bill.create.mockResolvedValue(listRow);
+
+      await service.createBill('lease-1', { type: BillType.WATER, amount: 245, dueDate: '2026-11-05' });
+      await service.createBill('lease-1', { type: BillType.INTERNET, amount: 1200, dueDate: '2026-11-05' });
+
+      expect(client.bill.create).toHaveBeenCalledTimes(2);
+      expect(client.bill.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ residentId: 'resident-1', leaseId: 'lease-1' }) as object }),
+      );
+    });
+  });
+
   describe('updateBill', () => {
     it('rejects edits to paid bills', async () => {
       client.bill.findFirst.mockResolvedValue(paidBill);
 
       await expect(service.updateBill('bill-1', { amount: 100 })).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    const unpaidOn = (type: BillType) => ({
+      ...listRow,
+      type,
+      lease: { billsElectricity: false, billsWater: true, unit: { propertyId: 'property-1' } },
+    });
+
+    it("refuses turning a bill into electricity on a lease where Leaseting doesn't bill it", async () => {
+      client.bill.findFirst.mockResolvedValue(unpaidOn(BillType.OTHER));
+
+      await expect(service.updateBill('bill-1', { type: BillType.ELECTRICITY })).rejects.toBeInstanceOf(ConflictException);
+      expect(client.bill.update).not.toHaveBeenCalled();
+    });
+
+    it('keeps an electricity bill raised before the setting was turned off editable', async () => {
+      client.bill.findFirst.mockResolvedValue(unpaidOn(BillType.ELECTRICITY));
+      client.bill.update.mockResolvedValue({ ...listRow, type: BillType.ELECTRICITY });
+
+      await service.updateBill('bill-1', { notes: 'Reading confirmed' });
+
+      expect(client.bill.update).toHaveBeenCalled();
     });
   });
 
@@ -166,10 +271,10 @@ describe('BillsService', () => {
       const detail = await service.getBill('bill-1');
 
       expect(detail.amount.toNumber()).toBe(5000);
-      expect(detail.lease.monthlyRent.toNumber()).toBe(5000);
-      expect(detail.lease.rentPricingBasis).toBe(PricingBasis.PER_SQM);
-      expect(detail.lease.rentFloorAreaSqm).toBe(25);
-      expect(detail.lease.rentRatePerSqm).toBe(200);
+      expect(detail.lease?.monthlyRent.toNumber()).toBe(5000);
+      expect(detail.lease?.rentPricingBasis).toBe(PricingBasis.PER_SQM);
+      expect(detail.lease?.rentFloorAreaSqm).toBe(25);
+      expect(detail.lease?.rentRatePerSqm).toBe(200);
     });
   });
 });

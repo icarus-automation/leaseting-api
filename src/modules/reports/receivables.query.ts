@@ -1,5 +1,6 @@
 import { BillStatus, Prisma } from '@prisma/client';
 
+import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
 import { CONFIRMED_PAYMENT_WHERE } from '../bills/confirmed-payment.const';
 
 import { PropertyScope } from '../../core/auth/property-scope';
@@ -23,18 +24,14 @@ export async function fetchOutstandingBills(
 ): Promise<OutstandingBill[]> {
   const { organizationId, asOf, propertyId, residentId, residentIds, propertyScope = PropertyScope.ALL } = filter;
 
-  const lease: Prisma.LeaseWhereInput = {
-    ...(propertyId ? { unit: { propertyId } } : {}),
-    ...(residentId ? { residentId } : {}),
-    ...(residentIds ? { residentId: { in: residentIds } } : {}),
-  };
-
   const bills = await client.bill.findMany({
     where: propertyScope.billWhere({
       ...(organizationId ? { organizationId } : {}),
       createdAt: { lt: nextDay(asOf) },
       OR: [{ status: BillStatus.UNPAID }, { payments: { some: { paidOn: { gt: asOf }, ...CONFIRMED_PAYMENT_WHERE } } }],
-      ...(Object.keys(lease).length > 0 ? { lease } : {}),
+      ...(residentId ? { residentId } : {}),
+      ...(residentIds ? { residentId: { in: residentIds } } : {}),
+      ...(propertyId ? { AND: [billSourceUnitWhere({ propertyId })] } : {}),
     }),
     select: {
       id: true,
@@ -43,34 +40,33 @@ export async function fetchOutstandingBills(
       dueDate: true,
       notes: true,
       billingPeriod: true,
+      leaseId: true,
       payments: { where: { paidOn: { lte: asOf }, ...CONFIRMED_PAYMENT_WHERE }, select: { amount: true } },
-      lease: {
-        select: {
-          id: true,
-          resident: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
-          unit: { select: { id: true, unitNo: true, property: { select: { name: true } } } },
-        },
-      },
+      resident: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
+      ...billSourceUnitSelect({ id: true, unitNo: true, property: { select: { name: true } } }),
     },
   });
 
   return bills
-    .map((bill) => ({
-      billId: bill.id,
-      residentId: bill.lease.resident.id,
-      residentName: fullName(bill.lease.resident),
-      contactNo: bill.lease.resident.contactNo,
-      leaseId: bill.lease.id,
-      unitId: bill.lease.unit.id,
-      unitNo: bill.lease.unit.unitNo,
-      propertyName: bill.lease.unit.property.name,
-      type: bill.type,
-      dueDate: bill.dueDate,
-      amount: bill.amount,
-      paid: bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0)),
-      billingPeriod: bill.billingPeriod,
-      notes: bill.notes,
-    }))
+    .map((bill) => {
+      const unit = billSourceUnit(bill);
+      return {
+        billId: bill.id,
+        residentId: bill.resident.id,
+        residentName: fullName(bill.resident),
+        contactNo: bill.resident.contactNo,
+        leaseId: bill.leaseId,
+        unitId: unit.id,
+        unitNo: unit.unitNo,
+        propertyName: unit.property.name,
+        type: bill.type,
+        dueDate: bill.dueDate,
+        amount: bill.amount,
+        paid: bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0)),
+        billingPeriod: bill.billingPeriod,
+        notes: bill.notes,
+      };
+    })
     .filter((bill) => bill.amount.minus(bill.paid).greaterThan(0));
 }
 

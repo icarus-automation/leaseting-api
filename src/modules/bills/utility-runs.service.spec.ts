@@ -3,7 +3,7 @@ import { BillType, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
-import { CreateUtilityRunDTO } from './dto/utility-run.dto';
+import { CreateUtilityRunDTO, PreviewUtilityRunDTO } from './dto/utility-run.dto';
 import { UtilityRunsService } from './utility-runs.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
@@ -13,6 +13,8 @@ jest.mock('../../core/database/tenant-context', () => ({
 }));
 
 interface CreatedBillData {
+  residentId: string;
+  leaseId: string;
   amount: Prisma.Decimal;
   billingPeriod: Date;
   dueDate: Date;
@@ -25,6 +27,60 @@ const firstCreatedBill = (mock: jest.Mock): CreatedBillData =>
 const LEASE_A = '11111111-1111-4111-8111-111111111111';
 const LEASE_B = '22222222-2222-4222-8222-222222222222';
 const PROPERTY = '33333333-3333-4333-8333-333333333333';
+
+interface StoredLease {
+  id: string;
+  residentId: string;
+  dueDay: number;
+  billsElectricity: boolean;
+  billsWater: boolean;
+  unit: { unitNo: string; propertyId: string };
+  resident: { firstName: string; lastName: string };
+}
+
+interface LeaseQuery {
+  where: { billsElectricity?: boolean; billsWater?: boolean; unit: { propertyId: string } };
+}
+
+const storedLeases = (): StoredLease[] => [
+  {
+    id: LEASE_A,
+    residentId: 'resident-a',
+    dueDay: 15,
+    billsElectricity: true,
+    billsWater: true,
+    unit: { unitNo: '103', propertyId: PROPERTY },
+    resident: { firstName: 'Mark', lastName: 'Bello' },
+  },
+  {
+    id: LEASE_B,
+    residentId: 'resident-b',
+    dueDay: 5,
+    billsElectricity: true,
+    billsWater: true,
+    unit: { unitNo: '1A', propertyId: PROPERTY },
+    resident: { firstName: 'Felix', lastName: 'Dela Cruz' },
+  },
+];
+
+/** Answers `lease.findMany` the way the database would for the utility filter and the property. */
+function leaseStore(leases: StoredLease[]): jest.Mock {
+  return jest.fn(({ where }: LeaseQuery) =>
+    Promise.resolve(
+      leases
+        .filter((lease) => lease.unit.propertyId === where.unit.propertyId)
+        .filter((lease) => where.billsElectricity === undefined || lease.billsElectricity === where.billsElectricity)
+        .filter((lease) => where.billsWater === undefined || lease.billsWater === where.billsWater)
+        .map(({ id, residentId, dueDay, unit, resident }) => ({
+          id,
+          residentId,
+          dueDay,
+          unit: { unitNo: unit.unitNo },
+          resident,
+        })),
+    ),
+  );
+}
 
 const basePayload = (): CreateUtilityRunDTO =>
   Object.assign(new CreateUtilityRunDTO(), {
@@ -44,29 +100,35 @@ const basePayload = (): CreateUtilityRunDTO =>
     ],
   });
 
-describe('UtilityRunsService.createRun', () => {
-  const setup = (options: { existing?: { leaseId: string }[] } = {}) => {
-    txMock = {
-      bill: {
-        findMany: jest.fn().mockResolvedValue(options.existing ?? []),
-        create: jest.fn().mockResolvedValue({}),
-      },
-    };
-    const tenantPrisma = {
-      organizationId: 'org-1',
-      client: {
-        lease: {
-          findMany: jest.fn().mockResolvedValue([
-            { id: LEASE_A, dueDay: 15, unit: { unitNo: '103' }, resident: { firstName: 'Mark', lastName: 'Bello' } },
-            { id: LEASE_B, dueDay: 5, unit: { unitNo: '1A' }, resident: { firstName: 'Felix', lastName: 'Dela Cruz' } },
-          ]),
-        },
-      },
-    } as unknown as TenantPrismaService;
-
-    return { service: new UtilityRunsService(tenantPrisma, {} as PrismaService, propertyScopeServiceFor()) };
+const setup = (options: { existing?: { leaseId: string }[]; leases?: StoredLease[] } = {}) => {
+  txMock = {
+    bill: {
+      findMany: jest.fn().mockResolvedValue(options.existing ?? []),
+      create: jest.fn().mockResolvedValue({}),
+    },
   };
+  const leases = options.leases ?? storedLeases();
+  const leaseFindMany = leaseStore(leases);
+  const tenantPrisma = {
+    organizationId: 'org-1',
+    client: {
+      property: { findFirst: jest.fn().mockResolvedValue({ id: PROPERTY }) },
+      lease: { findMany: leaseFindMany },
+      bill: { findMany: jest.fn().mockResolvedValue([]) },
+    },
+  } as unknown as TenantPrismaService;
 
+  return {
+    service: new UtilityRunsService(tenantPrisma, {} as PrismaService, propertyScopeServiceFor()),
+    leases,
+    leaseFindMany,
+  };
+};
+
+const preview = (type: BillType): PreviewUtilityRunDTO =>
+  Object.assign(new PreviewUtilityRunDTO(), { propertyId: PROPERTY, type });
+
+describe('UtilityRunsService.createRun', () => {
   it('derives the rate from the provider totals and creates one bill per row', async () => {
     const { service } = setup();
     const result = await service.createRun(basePayload());
@@ -80,6 +142,15 @@ describe('UtilityRunsService.createRun', () => {
     expect(first.utilityDetail['multiplier']).toBe('145.4705');
     expect(first.utilityDetail['adminFeeRate']).toBe('0.03');
     expect(first.utilityDetail['totalBillAmount']).toBe('27493.93');
+  });
+
+  it("raises each bill for the lease's resident, with the lease as its billing source", async () => {
+    const { service } = setup();
+    await service.createRun(basePayload());
+
+    const first = firstCreatedBill(txMock.bill.create);
+    expect(first.residentId).toBe('resident-a');
+    expect(first.leaseId).toBe(LEASE_A);
   });
 
   it('rejects both rate sources at once, and neither', async () => {
@@ -101,6 +172,17 @@ describe('UtilityRunsService.createRun', () => {
     await expect(service.createRun(payload)).rejects.toThrow(BadRequestException);
   });
 
+  it('refuses a row for a lease where Leaseting does not bill that utility, and creates nothing', async () => {
+    const leases = storedLeases();
+    leases[1].billsWater = false;
+    const { service } = setup({ leases });
+
+    await expect(service.createRun(basePayload())).rejects.toThrow(
+      'Every row must be an active lease of the selected property where Leaseting bills water',
+    );
+    expect(txMock.bill.create).not.toHaveBeenCalled();
+  });
+
   it('reports already-billed rows as skipped instead of double-billing', async () => {
     const { service } = setup({ existing: [{ leaseId: LEASE_A }] });
     const result = await service.createRun(basePayload());
@@ -119,5 +201,57 @@ describe('UtilityRunsService.createRun', () => {
 
     expect(result.created).toBe(0);
     expect(result.skipped[0].reason).toBe('Computed amount is zero');
+  });
+});
+
+describe('UtilityRunsService.previewRun', () => {
+  const unitsListed = async (service: UtilityRunsService, type: BillType) =>
+    (await service.previewRun(preview(type))).map((row) => row.unitNo);
+
+  it('asks only for leases where Leaseting bills the utility being run', async () => {
+    const { service, leaseFindMany } = setup();
+
+    await service.previewRun(preview(BillType.ELECTRICITY));
+    await service.previewRun(preview(BillType.WATER));
+
+    const [[electricity], [water]] = leaseFindMany.mock.calls as [[LeaseQuery], [LeaseQuery]];
+    expect(electricity.where).toMatchObject({ billsElectricity: true, unit: { propertyId: PROPERTY } });
+    expect(electricity.where).not.toHaveProperty('billsWater');
+    expect(water.where).toMatchObject({ billsWater: true, unit: { propertyId: PROPERTY } });
+    expect(water.where).not.toHaveProperty('billsElectricity');
+  });
+
+  it('leaves a lease with electricity off out of the electricity run but keeps it in the water run', async () => {
+    const leases = storedLeases();
+    leases[0].billsElectricity = false;
+    const { service } = setup({ leases });
+
+    expect(await unitsListed(service, BillType.ELECTRICITY)).toEqual(['1A']);
+    expect(await unitsListed(service, BillType.WATER)).toEqual(['103', '1A']);
+  });
+
+  it('brings the lease back into the electricity run once electricity is billed again', async () => {
+    const leases = storedLeases();
+    leases[0].billsElectricity = false;
+    const { service } = setup({ leases });
+    expect(await unitsListed(service, BillType.ELECTRICITY)).toEqual(['1A']);
+
+    leases[0].billsElectricity = true;
+
+    expect(await unitsListed(service, BillType.ELECTRICITY)).toEqual(['103', '1A']);
+  });
+
+  it('lists nothing when no lease at the property bills the utility', async () => {
+    const leases = storedLeases().map((lease) => ({ ...lease, billsWater: false }));
+    const { service } = setup({ leases });
+
+    expect(await service.previewRun(preview(BillType.WATER))).toEqual([]);
+  });
+
+  it('refuses a run for a bill type that is not a metered utility', async () => {
+    const { service, leaseFindMany } = setup();
+
+    await expect(service.previewRun(preview(BillType.RENT))).rejects.toThrow(BadRequestException);
+    expect(leaseFindMany).not.toHaveBeenCalled();
   });
 });

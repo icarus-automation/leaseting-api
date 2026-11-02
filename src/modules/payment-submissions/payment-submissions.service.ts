@@ -19,6 +19,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
+import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere, leaseSourceId } from '../bills/bill-source';
 import {
   lockBill,
   recomputeBillSettlement,
@@ -51,29 +52,23 @@ export interface PaymentSubmissionResponse {
   createdAt: Date;
   updatedAt: Date;
   resident?: { id: string; firstName: string; lastName: string };
-  bill?: {
-    id: string;
-    type: string;
-    amount: Prisma.Decimal;
-    dueDate: Date;
-    status: string;
-    lease: {
-      unit: { unitNo: string; property: { id: string; name: string } };
-    };
-  };
+  bill?: SubmissionBill;
   payment?: PaymentResponse | null;
+}
+
+/** `lease` is the bill's lease source: set on every bill today, null for another source kind. */
+interface SubmissionBill {
+  id: string;
+  type: string;
+  amount: Prisma.Decimal;
+  dueDate: Date;
+  status: string;
+  lease: { unit: { unitNo: string; property: { id: string; name: string } } } | null;
 }
 
 type SubmissionWithRelations = PaymentSubmission & {
   resident?: { id: string; firstName: string; lastName: string };
-  bill?: {
-    id: string;
-    type: string;
-    amount: Prisma.Decimal;
-    dueDate: Date;
-    status: string;
-    lease: { unit: { unitNo: string; property: { id: string; name: string } } };
-  };
+  bill?: SubmissionBill;
   payment?: Payment | null;
 };
 
@@ -86,11 +81,7 @@ const reviewInclude = {
       amount: true,
       dueDate: true,
       status: true,
-      lease: {
-        select: {
-          unit: { select: { unitNo: true, property: { select: { id: true, name: true } } } },
-        },
-      },
+      ...billSourceUnitSelect({ unitNo: true, property: { select: { id: true, name: true } } }),
     },
   },
   payment: true,
@@ -140,7 +131,7 @@ export class PaymentSubmissionsService {
       ...(query.status && { status: query.status }),
       ...(query.residentId && { residentId: query.residentId }),
       ...(query.billId && { billId: query.billId }),
-      ...(query.propertyId && { bill: { lease: { unit: { propertyId: query.propertyId } } } }),
+      ...(query.propertyId && { bill: billSourceUnitWhere({ propertyId: query.propertyId }) }),
     });
 
     const [rows, total] = await Promise.all([
@@ -171,7 +162,7 @@ export class PaymentSubmissionsService {
       include: reviewInclude,
     });
     if (!submission) throw new NotFoundException('Payment submission not found');
-    await this.propertyScope.assertProperty(submission.bill.lease.unit.property.id);
+    await this.propertyScope.assertProperty(billSourceUnit(submission.bill).property.id);
     return submission;
   }
 
@@ -194,13 +185,13 @@ export class PaymentSubmissionsService {
     }
 
     const bill = await this.tenantPrisma.client.bill.findFirst({
-      where: { id: body.billId, lease: { residentId } },
-      include: { lease: { select: { id: true, unit: { select: { propertyId: true } } } } },
+      where: { id: body.billId, residentId },
+      include: billSourceUnitSelect({ propertyId: true }),
     });
     if (!bill) throw new NotFoundException('Bill not found');
 
     const propertyDestinations = await this.tenantPrisma.client.paymentDestination.findMany({
-      where: { propertyId: bill.lease.unit.propertyId, isEnabled: true },
+      where: { propertyId: billSourceUnit(bill).propertyId, isEnabled: true },
     });
     const fallback = await this.tenantPrisma.client.paymentDestination.findMany({
       where: { propertyId: null, isEnabled: true },
@@ -225,7 +216,7 @@ export class PaymentSubmissionsService {
             data: {
               organizationId: this.tenantPrisma.organizationId,
               residentId,
-              leaseId: bill.leaseId,
+              leaseId: leaseSourceId(bill),
               billId: bill.id,
               destinationId: destination.id,
               amount,

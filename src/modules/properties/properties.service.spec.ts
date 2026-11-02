@@ -1,8 +1,11 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
+import { CreatePropertyDTO } from './dto/create-property.dto';
 import { PropertiesService } from './properties.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
@@ -159,6 +162,71 @@ describe('PropertiesService', () => {
       expect(client.property.update).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ defaultRatePerSqm: null }) as unknown }),
       );
+    });
+  });
+
+  describe('utility billing defaults', () => {
+    const multipartBody = (fields: Record<string, string>) =>
+      plainToInstance(CreatePropertyDTO, {
+        name: 'Brickstone Boarding House',
+        propertyTypeId: '5f0c6a8e-2b1d-4c3e-9f7a-1d2e3f4a5b6c',
+        addressLine: '624 Quezon Ave.',
+        city: 'Quezon City',
+        ...fields,
+      });
+
+    it('reads the multipart text "true" and "false" as booleans, and refuses anything else', async () => {
+      const body = multipartBody({ billsElectricityByDefault: 'false', billsWaterByDefault: 'true' });
+
+      expect(await validate(body)).toEqual([]);
+      expect(body.billsElectricityByDefault).toBe(false);
+      expect(body.billsWaterByDefault).toBe(true);
+      expect(await validate(multipartBody({ billsWaterByDefault: 'maybe' }))).toHaveLength(1);
+    });
+
+    it('creates the property with the chosen defaults and returns them', async () => {
+      client.propertyType.findFirst.mockResolvedValue({ id: 'type-1' });
+      // Like the database: a column left undefined takes its default (billed).
+      client.property.create.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
+        Promise.resolve({
+          ...baseProperty,
+          defaultRatePerSqm: null,
+          ...data,
+          billsElectricityByDefault: data.billsElectricityByDefault ?? true,
+          billsWaterByDefault: data.billsWaterByDefault ?? true,
+        }),
+      );
+
+      const result = await service.createProperty(
+        { name: 'Brickstone', propertyTypeId: 'type-1', addressLine: 'A', city: 'B', billsWaterByDefault: false },
+        undefined,
+      );
+
+      expect(client.property.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ billsWaterByDefault: false }) as unknown }),
+      );
+      expect(result.billsElectricityByDefault).toBe(true);
+      expect(result.billsWaterByDefault).toBe(false);
+    });
+
+    it("changes only the property's defaults, never its existing leases", async () => {
+      client.property.findFirst.mockResolvedValue({ ...baseProperty, defaultRatePerSqm: null });
+      client.property.update.mockResolvedValue({
+        ...baseProperty,
+        defaultRatePerSqm: null,
+        billsElectricityByDefault: false,
+        billsWaterByDefault: true,
+      });
+
+      const result = await service.updateProperty('prop-1', { billsElectricityByDefault: false }, undefined);
+
+      expect(client.property.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ billsElectricityByDefault: false, billsWaterByDefault: undefined }) as unknown,
+        }),
+      );
+      expect(client.lease.findFirst).not.toHaveBeenCalled();
+      expect(result.billsElectricityByDefault).toBe(false);
     });
   });
 

@@ -2,6 +2,7 @@ import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { BillStatus, BillType, Prisma } from '@prisma/client';
 
+import { billSourceOf } from '../bills/bill-source';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { PropertyScope } from '../../core/auth/property-scope';
@@ -90,6 +91,7 @@ export class LateFeePostingService implements OnApplicationBootstrap {
       }),
       select: {
         id: true,
+        residentId: true,
         leaseId: true,
         amount: true,
         payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
@@ -106,7 +108,7 @@ export class LateFeePostingService implements OnApplicationBootstrap {
       }
       rows.push({
         organizationId,
-        leaseId: bill.leaseId,
+        ...billSourceOf(bill),
         type: rule.chargeItem.billType,
         chargeName: rule.chargeItem.name,
         amount: fee,

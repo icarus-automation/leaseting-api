@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { BillType, KitEventStatus, KitEventType, KitSeverity, Prisma } from '@prisma/client';
 
 import { activeLeaseFilter, overdueBillFilter } from '../../leases/lease-filters.util';
+import { billSourceUnit, billSourceUnitSelect } from '../../bills/bill-source';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../bills/confirmed-payment.const';
 import { AiService } from '../../../core/ai/ai.service';
 import { FLAVOR_PROMPT, MAX_FLAVOR_CHARS, flavorSchema } from './kit-flavor.prompt';
@@ -165,12 +166,8 @@ export class KitRulesService implements OnApplicationBootstrap {
         amount: true,
         dueDate: true,
         payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
-        lease: {
-          select: {
-            resident: { select: { id: true, firstName: true, lastName: true } },
-            unit: { select: { unitNo: true, propertyId: true } },
-          },
-        },
+        resident: { select: { id: true, firstName: true, lastName: true } },
+        ...billSourceUnitSelect({ unitNo: true, propertyId: true }),
       },
     });
 
@@ -179,11 +176,12 @@ export class KitRulesService implements OnApplicationBootstrap {
       const outstanding = bill.amount.minus(paid);
       if (outstanding.lessThanOrEqualTo(0)) return [];
 
+      const unit = billSourceUnit(bill);
       return [{
-        residentId: bill.lease.resident.id,
-        residentName: `${bill.lease.resident.firstName} ${bill.lease.resident.lastName}`.trim(),
-        unitNo: bill.lease.unit.unitNo,
-        propertyId: bill.lease.unit.propertyId,
+        residentId: bill.resident.id,
+        residentName: `${bill.resident.firstName} ${bill.resident.lastName}`.trim(),
+        unitNo: unit.unitNo,
+        propertyId: unit.propertyId,
         daysOverdue: diffDaysUtc(bill.dueDate, today),
         outstanding,
       }];

@@ -42,10 +42,8 @@ describe('PaymentRemindersService.runForAllOrganizations', () => {
     amount: new Prisma.Decimal(12000),
     dueDate: utc('2026-07-15'),
     payments: [],
-    lease: {
-      resident: { firstName: 'Juan', contactNo: '09171234567' },
-      unit: { unitNo: '2B' },
-    },
+    resident: { firstName: 'Juan', contactNo: '09171234567' },
+    lease: { unit: { unitNo: '2B' } },
     ...overrides,
   });
 
@@ -168,7 +166,7 @@ describe('PaymentRemindersService.runForAllOrganizations', () => {
   it('skips tenants without a valid PH mobile number, silently', async () => {
     const { service, sendSms, smsLogCreate } = setup({
       today: '2026-07-15',
-      bills: [bill({ lease: { resident: { firstName: 'Juan', contactNo: '123' }, unit: { unitNo: '2B' } } })],
+      bills: [bill({ resident: { firstName: 'Juan', contactNo: '123' } })],
     });
     await service.runForAllOrganizations();
 
@@ -184,10 +182,8 @@ describe('PaymentRemindersService.sendManualReminder', () => {
     amount: new Prisma.Decimal(12000),
     dueDate: utc('2026-07-15'),
     payments: [],
-    lease: {
-      resident: { firstName: 'Juan', contactNo: '09171234567' },
-      unit: { unitNo: '2B' },
-    },
+    resident: { firstName: 'Juan', contactNo: '09171234567' },
+    lease: { unit: { unitNo: '2B' } },
     ...overrides,
   });
 
@@ -287,7 +283,7 @@ describe('PaymentRemindersService.sendManualReminder', () => {
   it('refuses a number no SMS can reach, and says which', async () => {
     const { service, sendSms } = setup({
       today: '2026-07-15',
-      bill: bill({ lease: { resident: { firstName: 'Juan', contactNo: '123' }, unit: { unitNo: '2B' } } }),
+      bill: bill({ resident: { firstName: 'Juan', contactNo: '123' } }),
     });
 
     await expect(service.sendManualReminder('org-1', 'bill-1')).rejects.toThrow(/123/);

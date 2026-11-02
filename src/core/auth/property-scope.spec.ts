@@ -103,6 +103,9 @@ describe('PropertyScope', () => {
       expect(scope.leaseWhere()).toEqual({ AND: [{}, { unit: { propertyId: inA } }] });
       expect(scope.billWhere()).toEqual({ AND: [{}, { lease: { unit: { propertyId: inA } } }] });
       expect(scope.paymentWhere()).toEqual({ AND: [{}, { bill: { lease: { unit: { propertyId: inA } } } }] });
+      expect(scope.paymentSubmissionWhere()).toEqual({
+        AND: [{}, { bill: { lease: { unit: { propertyId: inA } } } }],
+      });
       expect(scope.parkingSessionWhere()).toEqual({ AND: [{}, { terminal: { propertyId: inA } }] });
     });
 

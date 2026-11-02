@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { BillStatus, Prisma } from '@prisma/client';
 
+import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
 import { BILL_TYPE_LABELS } from '../bills/bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -103,11 +104,15 @@ export class CalendarService {
         take: MAX_SOURCE_ROWS + 1,
       }),
       db.bill.findMany({
-        where: scope.billWhere({ organizationId, dueDate: range, lease: { unit: unitFilter } }),
+        where: scope.billWhere({
+          organizationId, dueDate: range,
+          ...(query.propertyId && billSourceUnitWhere({ propertyId: query.propertyId })),
+        }),
         select: {
           id: true, type: true, dueDate: true, status: true, amount: true, leaseId: true,
           payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
-          lease: { select: relations },
+          resident: relations.resident,
+          ...billSourceUnitSelect(relations.unit.select),
         },
         take: MAX_SOURCE_ROWS + 1,
       }),
@@ -165,7 +170,7 @@ export class CalendarService {
       const statusLabel = status === 'PAID' ? 'Paid' : status === 'OVERDUE' ? 'Overdue'
         : status === 'TODAY' ? 'Due today' : 'Due';
       events.push({
-        ...context(bill.lease), id: `bill-due:${bill.id}`, type: 'BILL_DUE',
+        ...context({ resident: bill.resident, unit: billSourceUnit(bill) }), id: `bill-due:${bill.id}`, type: 'BILL_DUE',
         title: `${BILL_TYPE_LABELS[bill.type]} due`, date: day, status, statusLabel,
         sourceId: bill.id, leaseId: bill.leaseId,
         amount: bill.amount.toFixed(2), balance: balance.toFixed(2),

@@ -27,7 +27,7 @@ describe('CalendarService', () => {
   const bill = {
     id: 'bill-1', type: 'RENT', dueDate: new Date('2026-09-05'), status: 'UNPAID',
     amount: new Prisma.Decimal('8000.25'), payments: [{ amount: new Prisma.Decimal('2000.10') }],
-    leaseId: 'lease-1', lease: { resident, unit },
+    leaseId: 'lease-1', resident, lease: { unit },
   };
   const onboarding = {
     id: 'walk-1', resident, unit,
@@ -88,6 +88,13 @@ describe('CalendarService', () => {
     expect(walkQuery.where.OR).toEqual(['overview', 'lease-terms'].map((step) => ({
       stepsState: { path: [step, 'data', 'startDate'], gte: range.start, lt: range.end },
     })));
+  });
+
+  it('reads every bill due in the range, not only lease bills, when no property is picked', async () => {
+    await service.getEvents(range);
+    expect(client.bill.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { organizationId: 'org-1', dueDate: { gte: new Date(range.start), lt: new Date(range.end) } },
+    }));
   });
 
   it('does not produce a milestone outside the range just because its lease was fetched', async () => {

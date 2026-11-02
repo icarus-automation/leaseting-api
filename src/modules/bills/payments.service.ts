@@ -15,6 +15,7 @@ import {
 
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { overdueBillFilter } from '../leases/lease-filters.util';
+import { billSourceUnit, billSourceUnitSelect } from './bill-source';
 import { CONFIRMED_PAYMENT_WHERE } from './confirmed-payment.const';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -35,7 +36,7 @@ export async function retireOverdueNotice(
       ...overdueBillFilter(dateOnlyToday()),
       type: BillType.RENT,
       id: { not: settledBillId },
-      lease: { residentId },
+      residentId,
     },
   });
   if (stillOverdue > 0) return;
@@ -57,7 +58,7 @@ export async function sumConfirmedPayments(
   return _sum.amount ?? new Prisma.Decimal(0);
 }
 
-const billPropertySelect = { lease: { select: { unit: { select: { propertyId: true } } } } } as const;
+const billPropertySelect = billSourceUnitSelect({ propertyId: true });
 
 export async function lockBill(tx: Prisma.TransactionClient, billId: string): Promise<void> {
   // ids are TEXT (Prisma String @default(uuid())), not Postgres uuid.
@@ -68,10 +69,7 @@ export async function recomputeBillSettlement(
   tx: Prisma.TransactionClient,
   billId: string,
 ): Promise<void> {
-  const bill = await tx.bill.findFirstOrThrow({
-    where: { id: billId },
-    include: { lease: { select: { residentId: true } } },
-  });
+  const bill = await tx.bill.findFirstOrThrow({ where: { id: billId } });
   const paid = await sumConfirmedPayments(tx, billId);
   if (paid.gte(bill.amount)) {
     if (bill.status !== BillStatus.PAID) {
@@ -80,7 +78,7 @@ export async function recomputeBillSettlement(
         data: { status: BillStatus.PAID, paidAt: new Date() },
       });
     }
-    await retireOverdueNotice(tx, bill.lease.residentId, billId);
+    await retireOverdueNotice(tx, bill.residentId, billId);
     return;
   }
 
@@ -150,7 +148,7 @@ export class PaymentsService {
 
     const bill = await this.tenantPrisma.client.bill.findFirst({ where: { id: billId }, include: billPropertySelect });
     if (!bill) throw new NotFoundException('Bill not found');
-    await this.propertyScope.assertProperty(bill.lease.unit.propertyId);
+    await this.propertyScope.assertProperty(billSourceUnit(bill).propertyId);
     if (bill.status === BillStatus.PAID) {
       throw new ConflictException('Bill is already settled');
     }
@@ -197,7 +195,7 @@ export class PaymentsService {
       select: { id: true, ...billPropertySelect },
     });
     if (!bill) throw new NotFoundException('Bill not found');
-    await this.propertyScope.assertProperty(bill.lease.unit.propertyId);
+    await this.propertyScope.assertProperty(billSourceUnit(bill).propertyId);
 
     const payments = await this.tenantPrisma.client.payment.findMany({
       where: { billId },
@@ -213,7 +211,7 @@ export class PaymentsService {
     });
     if (!found) throw new NotFoundException('Payment not found');
     const { bill, ...payment } = found;
-    await this.propertyScope.assertProperty(bill.lease.unit.propertyId);
+    await this.propertyScope.assertProperty(billSourceUnit(bill).propertyId);
     return payment;
   }
 

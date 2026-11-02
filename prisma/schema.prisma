@@ -742,6 +742,10 @@ model Property {
   imageKey          String?  @map("image_key")
   isArchived        Boolean  @default(false) @map("is_archived")
   defaultRatePerSqm Decimal? @map("default_rate_per_sqm") @db.Decimal(12, 2)
+  // Whether Leaseting bills a new lease's electricity and water here. A lease
+  // copies these when it is created and keeps its own setting from then on.
+  billsElectricityByDefault Boolean @default(true) @map("bills_electricity_by_default")
+  billsWaterByDefault       Boolean @default(true) @map("bills_water_by_default")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -832,6 +836,7 @@ model Resident {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   leases      Lease[]
+  bills       Bill[]
   documents   ResidentDocument[]
   onboardings ResidentOnboarding[]
   account     ResidentAccount?
@@ -874,6 +879,12 @@ model Lease {
   rentCharges  Json?     @map("rent_charges")
   terminatedAt DateTime? @map("terminated_at")
   notes        String?
+  // Whether Leaseting bills this lease's electricity and water. A utility run
+  // lists only the leases that bill that utility. Set from the property's
+  // defaults when the lease is created; changing it never touches bills
+  // already raised.
+  billsElectricity Boolean @default(true) @map("bills_electricity")
+  billsWater       Boolean @default(true) @map("bills_water")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -891,6 +902,9 @@ model Lease {
   submissions   PaymentSubmission[]
   maintenanceRequests MaintenanceRequest[]
 
+  // Lets a bill reference (lease, resident) so a lease's bills always belong
+  // to the lease's own resident (see Bill.lease).
+  @@unique([id, residentId])
   @@index([organizationId])
   @@index([unitId])
   @@index([residentId])
@@ -906,8 +920,9 @@ model Bill {
   paidAt        DateTime?  @map("paid_at")
   notes         String?
   utilityDetail Json?      @map("utility_detail")
-  // Postgres treats NULLs as distinct, so the unique below only bites when
-  // billingPeriod is set — idempotency without a partial index.
+  // Set on rent and utility bills. The one-bill-per-source-type-and-period
+  // guard lives in prisma/rls/tenant-policies.sql (Prisma has no partial
+  // index); bills without a period, such as manual charges, are not limited.
   billingPeriod DateTime?  @map("billing_period") @db.Date
   chargeName    String?    @map("charge_name")
   sourceRentBillId String? @unique @map("source_rent_bill_id")
@@ -919,17 +934,26 @@ model Bill {
 
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  leaseId        String       @map("lease_id")
-  lease          Lease        @relation(fields: [leaseId], references: [id], onDelete: Cascade)
+  // A bill belongs to a resident plus exactly one billing source. The only
+  // source today is a lease; unit ownerships join later as a second nullable
+  // source column. The check that exactly one source is set lives in
+  // prisma/rls/tenant-policies.sql. Read a bill's unit or property through
+  // src/modules/bills/bill-source.ts, never through `lease` directly.
+  residentId     String       @map("resident_id")
+  resident       Resident     @relation(fields: [residentId], references: [id], onDelete: Restrict)
+  leaseId        String?      @map("lease_id")
+  // Keyed on (lease, resident), so a lease's bill always belongs to the
+  // lease's own resident.
+  lease          Lease?       @relation(fields: [leaseId, residentId], references: [id, residentId], onDelete: Cascade)
 
   payments    Payment[]
   smsLogs     SmsLog[]
   submissions PaymentSubmission[]
 
-  @@unique([leaseId, type, billingPeriod])
   @@index([organizationId])
   @@index([organizationId, type, status, dueDate])
   @@index([leaseId, status])
+  @@index([residentId, status])
   @@map("bills")
 }
 

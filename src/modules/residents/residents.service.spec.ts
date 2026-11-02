@@ -10,6 +10,7 @@ describe('ResidentsService', () => {
   const client = {
     resident: { create: jest.fn(), findMany: jest.fn(), findFirst: jest.fn(), update: jest.fn(), count: jest.fn() },
     lease: { findFirst: jest.fn() },
+    bill: { findMany: jest.fn().mockResolvedValue([]) },
   };
   const storage = {
     uploadObject: jest.fn(),
@@ -124,5 +125,22 @@ describe('ResidentsService', () => {
     expect(resident.leases[0].rentPricingBasis).toBe(PricingBasis.PER_SQM);
     expect(resident.leases[0].rentFloorAreaSqm).toBe(45.5);
     expect(resident.leases[0].rentRatePerSqm).toBe(650);
+  });
+
+  it('sums every unpaid bill the resident owes, read by resident rather than through their leases', async () => {
+    client.resident.findFirst.mockResolvedValue({ ...baseResident, documents: [], leases: [] });
+    client.bill.findMany.mockResolvedValueOnce([
+      { amount: new Prisma.Decimal(4500), dueDate: new Date('2026-10-05') },
+      { amount: new Prisma.Decimal(820), dueDate: new Date('2026-09-28') },
+    ]);
+
+    const resident = await service.getResident('resident-1');
+
+    expect(client.bill.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: { residentId: 'resident-1', status: 'UNPAID' } }),
+    );
+    expect(resident.outstandingBalance.toNumber()).toBe(5320);
+    expect(resident.unpaidBillCount).toBe(2);
+    expect(resident.nextDueDate).toEqual(new Date('2026-09-28'));
   });
 });

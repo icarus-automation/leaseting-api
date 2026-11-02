@@ -30,7 +30,8 @@ const bill = (
     amount: new Prisma.Decimal(payment.amount),
     paidOn: new Date(payment.paidOn),
   })),
-  lease,
+  resident: lease.resident,
+  lease: { unit: lease.unit },
 });
 
 describe('onTimePayersDataset', () => {

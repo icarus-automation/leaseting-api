@@ -67,18 +67,19 @@ describe('OnboardingsService', () => {
     updatedAt: new Date(),
   };
 
-  const mockCompletionLookups = (): void => {
+  const mockCompletionLookups = (unitOverrides: Record<string, unknown> = {}): void => {
     client.unit.findFirst.mockResolvedValue({
       id: UNIT_ID,
       pricingBasis: PricingBasis.FIXED,
       floorAreaSqm: null,
       ratePerSqmOverride: null,
-      property: { defaultRatePerSqm: null },
+      property: { defaultRatePerSqm: null, billsElectricityByDefault: true, billsWaterByDefault: true },
+      ...unitOverrides,
     });
     client.resident.findFirst.mockResolvedValue({ id: RESIDENT_ID });
     client.residentDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
     client.lease.findFirst.mockResolvedValue(null);
-    client.lease.create.mockResolvedValue({ id: 'lease-1' });
+    client.lease.create.mockResolvedValue({ id: 'lease-1', residentId: RESIDENT_ID });
     client.bill.create.mockImplementation(({ data }: { data: { notes: string } }) =>
       Promise.resolve({ id: `bill-${data.notes}` }),
     );
@@ -232,6 +233,31 @@ describe('OnboardingsService', () => {
         expect.objectContaining({ billType: 'RENT', amount: 5000 }),
         expect.objectContaining({ name: 'Parking', billType: 'OTHER', amount: 1500 }),
       ]);
+    });
+
+    it('saves the utility billing chosen at lease terms', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue({
+        ...inProgressRow,
+        stepsState: { overview: completedState.overview },
+      });
+      client.unit.findFirst.mockResolvedValue({
+        pricingBasis: PricingBasis.FIXED,
+        floorAreaSqm: null,
+        ratePerSqmOverride: null,
+        property: { defaultRatePerSqm: null },
+      });
+      client.residentOnboarding.update.mockResolvedValue({ ...inProgressRow, resident: null, unit: null });
+
+      await service.updateOnboardingStep('ob-1', 'lease-terms', {
+        ...termsData,
+        billsElectricity: false,
+        billsWater: true,
+      });
+
+      const [[update]] = client.residentOnboarding.update.mock.calls as [
+        [{ data: { stepsState: Record<string, { data: Record<string, unknown> }> } }],
+      ];
+      expect(update.data.stepsState['lease-terms'].data).toMatchObject({ billsElectricity: false, billsWater: true });
     });
 
     it('rejects two rent lines on a per-sqm unit', async () => {
@@ -397,6 +423,43 @@ describe('OnboardingsService', () => {
         where: { residentId: RESIDENT_ID, label: ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL },
         select: { id: true },
       });
+    });
+
+    it("gives the new lease the property's utility billing when lease terms leave it out", async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      mockCompletionLookups({
+        property: { defaultRatePerSqm: null, billsElectricityByDefault: false, billsWaterByDefault: true },
+      });
+
+      await service.completeOnboarding('ob-1');
+
+      expect(client.lease.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ billsElectricity: false, billsWater: true }) as object,
+      });
+    });
+
+    it('keeps the utility billing chosen at lease terms over the property defaults', async () => {
+      const chosen = { ...completedState, 'lease-terms': { completedAt: at, data: { ...termsData, billsWater: false } } };
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: chosen });
+      mockCompletionLookups();
+
+      await service.completeOnboarding('ob-1');
+
+      expect(client.lease.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ billsElectricity: true, billsWater: false }) as object,
+      });
+    });
+
+    it('raises the opening bills for the onboarded resident, under the new lease', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      mockCompletionLookups();
+
+      await service.completeOnboarding('ob-1');
+
+      expect(client.bill.create.mock.calls).toHaveLength(2);
+      for (const [{ data }] of client.bill.create.mock.calls as [{ data: Record<string, unknown> }][]) {
+        expect(data).toMatchObject({ residentId: RESIDENT_ID, leaseId: 'lease-1' });
+      }
     });
 
     it('posts the advance and deposit bills, then marks COMPLETED', async () => {

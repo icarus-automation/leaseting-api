@@ -1,5 +1,7 @@
-import { Type } from 'class-transformer';
-import { IsNumber, IsOptional, IsString, IsUUID, MaxLength, Min, MinLength } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { IsBoolean, IsNumber, IsOptional, IsString, IsUUID, MaxLength, Min, MinLength } from 'class-validator';
+
+import { toBoolean } from '../../../common/dto/query-transforms';
 
 export class CreatePropertyDTO {
   @IsString()
@@ -25,4 +27,16 @@ export class CreatePropertyDTO {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   defaultRatePerSqm?: number;
+
+  /** Whether Leaseting bills electricity on this property's new leases. Left out: yes. Sent as multipart text. */
+  @IsOptional()
+  @Transform(toBoolean)
+  @IsBoolean()
+  billsElectricityByDefault?: boolean;
+
+  /** Whether Leaseting bills water on this property's new leases. Left out: yes. Sent as multipart text. */
+  @IsOptional()
+  @Transform(toBoolean)
+  @IsBoolean()
+  billsWaterByDefault?: boolean;
 }

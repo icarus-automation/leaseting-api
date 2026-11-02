@@ -113,6 +113,16 @@ export class LeaseTermsStepDTO {
   @ValidateNested({ each: true })
   @Type(() => ChargeLineDTO)
   charges!: ChargeLineDTO[];
+
+  /** Whether Leaseting bills the new lease's electricity. Left out: the property's default. */
+  @IsOptional()
+  @IsBoolean()
+  billsElectricity?: boolean;
+
+  /** Whether Leaseting bills the new lease's water. Left out: the property's default. */
+  @IsOptional()
+  @IsBoolean()
+  billsWater?: boolean;
 }
 
 export class DepositStepDTO {

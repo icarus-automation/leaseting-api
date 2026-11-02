@@ -16,6 +16,7 @@ import { addDaysUtc } from '../bills/billing-period.util';
 import { CreateLeaseDTO } from './dto/create-lease.dto';
 import { FilterLeasesDTO } from './dto/filter-leases.dto';
 import { UpdateLeaseDTO } from './dto/update-lease.dto';
+import { PROPERTY_UTILITY_DEFAULTS_SELECT, resolveLeaseUtilityBilling } from './lease-utility-billing.util';
 import { assertLeaseRentEditable, snapshotLeaseRent, toLeaseRentWire } from '../properties/rent-pricing';
 
 export interface LeaseResponse {
@@ -30,6 +31,8 @@ export interface LeaseResponse {
   dueDay: number;
   terminatedAt: Date | null;
   notes: string | null;
+  billsElectricity: boolean;
+  billsWater: boolean;
   unitId: string;
   residentId: string;
   createdAt: Date;
@@ -149,7 +152,7 @@ export class LeasesService {
             pricingBasis: true,
             floorAreaSqm: true,
             ratePerSqmOverride: true,
-            property: { select: { defaultRatePerSqm: true } },
+            property: { select: { defaultRatePerSqm: true, ...PROPERTY_UTILITY_DEFAULTS_SELECT } },
           },
         }),
         tx.resident.findFirst({ where: { id: body.residentId, isArchived: false }, select: { id: true } }),
@@ -184,6 +187,7 @@ export class LeasesService {
           rentPricingBasis: snapshot.rentPricingBasis,
           rentFloorAreaSqm: snapshot.rentFloorAreaSqm,
           rentRatePerSqm: snapshot.rentRatePerSqm,
+          ...resolveLeaseUtilityBilling(unit.property, body),
         },
         include: leaseRelationsSelect,
       });
@@ -252,6 +256,9 @@ export class LeasesService {
         monthlyRent: existing.rentPricingBasis === PricingBasis.PER_SQM ? undefined : body.monthlyRent,
         dueDay: body.dueDay,
         notes: body.notes,
+        // Only future utility runs read these: bills already raised stay as they are.
+        billsElectricity: body.billsElectricity,
+        billsWater: body.billsWater,
       },
       include: leaseRelationsSelect,
     });

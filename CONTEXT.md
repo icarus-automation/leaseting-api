@@ -25,14 +25,18 @@ The unit a resident occupies through a lease and experiences as their home in Re
 _Avoid_: Property, organization
 
 **Lease**:
-The agreement connecting one resident to one unit for a defined term and setting the recurring rent obligation.
+The agreement connecting one resident to one unit for a defined term, setting the recurring rent obligation and whether Leaseting bills the unit's electricity and water.
 _Avoid_: Residence, resident account
 
 ## Billing and collections
 
 **Bill**:
-A dated amount owed under one lease for rent, utilities, dues, or another charge.
+A dated amount a resident owes under one billing source for rent, utilities, dues, or another charge.
 _Avoid_: Payment, invoice, submission
+
+**Billing Source**:
+What a bill is raised under. Today that is always a lease; unit ownerships (condo sales) are planned as a second source.
+_Avoid_: Owner, account
 
 **Payment Destination**:
 An organization-configured account or wallet, such as GCash or a bank account, to which a resident is instructed to send money.

@@ -38,7 +38,9 @@ describe('PaymentsService', () => {
     id: 'bill-1',
     status: BillStatus.UNPAID,
     amount: new Prisma.Decimal(100),
-    lease: { residentId: 'resident-1', unit: { propertyId: 'property-1' } },
+    residentId: 'resident-1',
+    leaseId: 'lease-1',
+    lease: { unit: { propertyId: 'property-1' } },
   });
   const payment = {
     id: 'pay-1',
@@ -118,7 +120,7 @@ describe('PaymentsService', () => {
       });
       expect(tx.bill.count).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: expect.objectContaining({ id: { not: 'bill-1' }, lease: { residentId: 'resident-1' } }) as object,
+          where: expect.objectContaining({ id: { not: 'bill-1' }, residentId: 'resident-1' }) as object,
         }),
       );
       expect(tx.kitEvent.updateMany).toHaveBeenCalledWith({

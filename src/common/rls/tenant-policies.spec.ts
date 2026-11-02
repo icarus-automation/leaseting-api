@@ -1,8 +1,29 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
+const PRISMA_DIR = join(__dirname, '../../../prisma');
+
+/** The text of every migration, in the order Prisma applies them. A folder without a migration.sql is Prisma's to report. */
+function migrationsSql(): string[] {
+  const dir = join(PRISMA_DIR, 'migrations');
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && existsSync(join(dir, entry.name, 'migration.sql')))
+    .map((entry) => entry.name)
+    .sort()
+    .map((name) => readFileSync(join(dir, name, 'migration.sql'), 'utf8'));
+}
+
+/** The lines of `sql` from the one starting with `first` through the one starting with `last`. */
+function block(sql: string, first: string, last: string): string {
+  const lines = sql.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.startsWith(first));
+  const end = lines.findIndex((line, index) => index >= start && line.startsWith(last));
+  if (start === -1 || end === -1) throw new Error(`No block from "${first}" to "${last}"`);
+  return lines.slice(start, end + 1).join('\n');
+}
+
 describe('tenant RLS policies', () => {
-  const sql = readFileSync(join(__dirname, '../../../prisma/rls/tenant-policies.sql'), 'utf8');
+  const sql = readFileSync(join(PRISMA_DIR, 'rls/tenant-policies.sql'), 'utf8');
 
   it.each([
     'resident_accounts',
@@ -51,6 +72,49 @@ describe('tenant RLS policies', () => {
     expect(sql).toContain('BEFORE UPDATE OR DELETE ON "audit_events"');
     expect(sql).toContain('BEFORE TRUNCATE ON "audit_events"');
     expect(sql).toContain("RAISE EXCEPTION 'audit_events is append-only: % is not allowed', TG_OP");
+  });
+
+  describe('bill billing source', () => {
+    const sourceCheck = () =>
+      block(sql, 'ALTER TABLE "bills" ADD CONSTRAINT "bills_one_billing_source"', ');');
+    const sourceGuard = () =>
+      block(sql, 'CREATE UNIQUE INDEX "bills_one_per_source_type_period"', '  WHERE "billing_period" IS NOT NULL;');
+
+    it('refuses a bill without exactly one billing source', () => {
+      expect(sourceCheck()).toContain('num_nonnulls("lease_id") = 1');
+      expect(sql).toContain('ALTER TABLE "bills" DROP CONSTRAINT IF EXISTS "bills_one_billing_source";');
+    });
+
+    it('keeps one rent or utility bill per billing source, type and period', () => {
+      expect(sourceGuard()).toContain('ON "bills" ("lease_id", "type", "billing_period") NULLS NOT DISTINCT');
+      expect(sourceGuard()).toContain('WHERE "billing_period" IS NOT NULL');
+      expect(sql).toContain('DROP INDEX IF EXISTS "bills_one_per_source_type_period";');
+    });
+
+    it('is applied by a migration exactly as written here', () => {
+      const applying = migrationsSql().filter((migration) => migration.includes('bills_one_billing_source'));
+
+      expect(applying).toHaveLength(1);
+      expect(block(applying[0], 'ALTER TABLE "bills" ADD CONSTRAINT "bills_one_billing_source"', ');')).toBe(
+        sourceCheck(),
+      );
+      expect(
+        block(applying[0], 'CREATE UNIQUE INDEX "bills_one_per_source_type_period"', '  WHERE "billing_period" IS NOT NULL;'),
+      ).toBe(sourceGuard());
+    });
+
+    it('drops the lease-only unique it replaces', () => {
+      const applying = migrationsSql().find((migration) => migration.includes('bills_one_billing_source'));
+
+      expect(applying).toContain('DROP INDEX "bills_lease_id_type_billing_period_key";');
+    });
+
+    it('keeps one late fee per rent bill through the unique source rent bill', () => {
+      const migrations = migrationsSql();
+
+      expect(migrations.some((sql) => sql.includes('CREATE UNIQUE INDEX "bills_source_rent_bill_id_key"'))).toBe(true);
+      expect(migrations.some((sql) => /DROP INDEX[^;]*"bills_source_rent_bill_id_key"/.test(sql))).toBe(false);
+    });
   });
 
   it('refuses a maintenance request whose status skips a step or carries more than three photos', () => {

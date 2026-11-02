@@ -1,5 +1,6 @@
 import { BillStatus, BillType, PaymentMethod, Prisma, SmsLogStatus } from '@prisma/client';
 
+import { leaseBillSource } from '../../src/modules/bills/bill-source';
 import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.util';
 import { ReminderBill, buildReminderBody } from '../../src/modules/bills/payment-reminders.service';
 import { UtilityDetailDTO } from '../../src/modules/bills/dto/utility-detail.dto';
@@ -91,6 +92,7 @@ export async function ensureParkingCatalog(
 
 export interface RentLease {
   id: string;
+  residentId: string;
   dueDay: number;
   startDate: Date;
   endDate: Date;
@@ -122,7 +124,7 @@ export async function billRent(
   const bill = await ctx.tx.bill.create({
     data: {
       organizationId: ctx.organizationId,
-      leaseId: lease.id,
+      ...leaseBillSource(lease),
       type: BillType.RENT,
       amount,
       dueDate,
@@ -203,7 +205,7 @@ export async function billMonths(
 
 export async function billUtility(
   ctx: SeedContext,
-  lease: { id: string; dueDay: number },
+  lease: { id: string; residentId: string; dueDay: number },
   type: BillType,
   period: Date,
   detail: UtilityDetailDTO,
@@ -218,7 +220,7 @@ export async function billUtility(
   const bill = await ctx.tx.bill.create({
     data: {
       organizationId: ctx.organizationId,
-      leaseId: lease.id,
+      ...leaseBillSource(lease),
       type,
       amount: breakdown.netDue,
       dueDate,
@@ -326,7 +328,8 @@ export async function seedReminderLadder(
     amount: new Prisma.Decimal(bill.amount),
     dueDate: bill.dueDate,
     payments: paidSoFar > 0 ? [{ amount: new Prisma.Decimal(paidSoFar) }] : [],
-    lease: { resident, unit: { unitNo } },
+    resident,
+    lease: { unit: { unitNo } },
   };
 
   for (const { stage, at } of stages) {

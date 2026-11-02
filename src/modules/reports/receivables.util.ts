@@ -29,7 +29,8 @@ export interface OutstandingBill {
   residentId: string;
   residentName: string;
   contactNo: string;
-  leaseId: string;
+  /** The bill's lease source; null for a bill from another source kind. */
+  leaseId: string | null;
   unitId: string;
   unitNo: string;
   propertyName: string;
@@ -43,7 +44,7 @@ export interface OutstandingBill {
 
 export interface AgingBillRow {
   billId: string;
-  leaseId: string;
+  leaseId: string | null;
   unitId: string;
   dueDate: string;
   daysOverdue: number;

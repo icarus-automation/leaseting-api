@@ -1,5 +1,16 @@
 import { Type } from 'class-transformer';
-import { IsDateString, IsInt, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
+import {
+  IsBoolean,
+  IsDateString,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 export class CreateLeaseDTO {
   @IsUUID()
@@ -29,4 +40,14 @@ export class CreateLeaseDTO {
   @IsString()
   @MaxLength(2000)
   notes?: string;
+
+  /** Whether Leaseting bills this lease's electricity. Left out: the property's default. */
+  @IsOptional()
+  @IsBoolean()
+  billsElectricity?: boolean;
+
+  /** Whether Leaseting bills this lease's water. Left out: the property's default. */
+  @IsOptional()
+  @IsBoolean()
+  billsWater?: boolean;
 }

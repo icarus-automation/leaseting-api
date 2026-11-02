@@ -24,6 +24,8 @@ import {
 } from './dto/onboarding-step.dto';
 import { normalizeLegacyStepsState } from './legacy-steps.util';
 import { priceOnboardingCharges, type UnitPricingInput } from '../properties/rent-pricing';
+import { leaseBillSource } from '../bills/bill-source';
+import { PROPERTY_UTILITY_DEFAULTS_SELECT, resolveLeaseUtilityBilling } from '../leases/lease-utility-billing.util';
 
 interface StepEntry {
   completedAt: string;
@@ -196,7 +198,7 @@ export class OnboardingsService {
             pricingBasis: true,
             floorAreaSqm: true,
             ratePerSqmOverride: true,
-            property: { select: { defaultRatePerSqm: true } },
+            property: { select: { defaultRatePerSqm: true, ...PROPERTY_UTILITY_DEFAULTS_SELECT } },
           },
         }),
         tx.resident.findFirst({ where: { id: residentId, isArchived: false }, select: { id: true } }),
@@ -235,13 +237,14 @@ export class OnboardingsService {
           rentFloorAreaSqm: pricedAgain.snapshot.rentFloorAreaSqm,
           rentRatePerSqm: pricedAgain.snapshot.rentRatePerSqm,
           notes: 'Created by tenant onboarding',
+          ...resolveLeaseUtilityBilling(unit.property, terms),
         },
       });
 
       const advanceMonths = this.advanceMonths(deposit);
       const depositMonths = this.depositMonths(deposit);
 
-      await this.postOpeningBill(tx, lease.id, {
+      await this.postOpeningBill(tx, lease, {
         type: BillType.RENT,
         total: monthlyRent.times(advanceMonths),
         label: `Move-in advance (${this.monthsLabel(advanceMonths)} rent)`,
@@ -249,7 +252,7 @@ export class OnboardingsService {
         startDate,
         moveIn,
       });
-      await this.postOpeningBill(tx, lease.id, {
+      await this.postOpeningBill(tx, lease, {
         type: BillType.OTHER,
         total: monthlyRent.times(depositMonths),
         label: `Security deposit (${this.monthsLabel(depositMonths)} rent)`,
@@ -408,7 +411,7 @@ export class OnboardingsService {
 
   private async postOpeningBill(
     tx: Prisma.TransactionClient,
-    leaseId: string,
+    lease: { id: string; residentId: string },
     posting: {
       type: BillType;
       total: Prisma.Decimal;
@@ -424,7 +427,7 @@ export class OnboardingsService {
     const bill = await tx.bill.create({
       data: {
         organizationId: this.tenantPrisma.organizationId,
-        leaseId,
+        ...leaseBillSource(lease),
         type: posting.type,
         amount: posting.total,
         dueDate: posting.startDate,

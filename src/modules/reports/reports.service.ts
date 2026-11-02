@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { BillStatus, Prisma } from '@prisma/client';
 
+import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT, CONFIRMED_PAYMENT_WHERE } from '../bills/confirmed-payment.const';
 
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -164,7 +165,7 @@ export class ReportsService {
     const bills = await this.tenantPrisma.client.bill.findMany({
       where: scope.billWhere({
         dueDate: { gte: from, lte: to },
-        ...(propertyId ? { lease: { unit: { propertyId } } } : {}),
+        ...(propertyId ? billSourceUnitWhere({ propertyId }) : {}),
       }),
       select: {
         id: true,
@@ -174,26 +175,23 @@ export class ReportsService {
         notes: true,
         billingPeriod: true,
         payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
-        lease: {
-          select: {
-            resident: { select: { id: true, firstName: true, lastName: true } },
-            unit: { select: { unitNo: true, property: { select: { name: true } } } },
-          },
-        },
+        resident: { select: { id: true, firstName: true, lastName: true } },
+        ...billSourceUnitSelect({ unitNo: true, property: { select: { name: true } } }),
       },
     });
 
     return bills.map((bill) => {
       const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
+      const unit = billSourceUnit(bill);
       return {
-        residentId: bill.lease.resident.id,
-        residentName: fullName(bill.lease.resident),
+        residentId: bill.resident.id,
+        residentName: fullName(bill.resident),
         row: {
           id: bill.id,
           date: toDateOnly(bill.dueDate),
           kind: billTypeLabel(bill.type),
           memo: billMemo(bill.type, bill.billingPeriod, bill.notes),
-          unitLabel: unitLabel(bill.lease.unit.unitNo, bill.lease.unit.property.name),
+          unitLabel: unitLabel(unit.unitNo, unit.property.name),
           amount: bill.amount.toFixed(2),
           paid: paid.toFixed(2),
           balance: bill.amount.minus(paid).toFixed(2),
@@ -208,7 +206,7 @@ export class ReportsService {
       where: scope.paymentWhere({
         paidOn: { gte: from, lte: to },
         ...CONFIRMED_PAYMENT_WHERE,
-        ...(propertyId ? { bill: { lease: { unit: { propertyId } } } } : {}),
+        ...(propertyId ? { bill: billSourceUnitWhere({ propertyId }) } : {}),
       }),
       select: {
         id: true,
@@ -221,32 +219,31 @@ export class ReportsService {
           select: {
             type: true,
             billingPeriod: true,
-            lease: {
-              select: {
-                resident: { select: { id: true, firstName: true, lastName: true } },
-                unit: { select: { unitNo: true, property: { select: { name: true } } } },
-              },
-            },
+            resident: { select: { id: true, firstName: true, lastName: true } },
+            ...billSourceUnitSelect({ unitNo: true, property: { select: { name: true } } }),
           },
         },
       },
     });
 
-    return payments.map((payment) => ({
-      residentId: payment.bill.lease.resident.id,
-      residentName: fullName(payment.bill.lease.resident),
-      row: {
-        id: payment.id,
-        date: toDateOnly(payment.paidOn),
-        kind: paymentMethodLabel(payment.method),
-        memo: paymentMemo(payment.notes, payment.bill.type, payment.bill.billingPeriod),
-        unitLabel: unitLabel(payment.bill.lease.unit.unitNo, payment.bill.lease.unit.property.name),
-        amount: payment.amount.toFixed(2),
-        paid: null,
-        balance: null,
-        referenceNo: payment.referenceNo,
-      },
-    }));
+    return payments.map((payment) => {
+      const unit = billSourceUnit(payment.bill);
+      return {
+        residentId: payment.bill.resident.id,
+        residentName: fullName(payment.bill.resident),
+        row: {
+          id: payment.id,
+          date: toDateOnly(payment.paidOn),
+          kind: paymentMethodLabel(payment.method),
+          memo: paymentMemo(payment.notes, payment.bill.type, payment.bill.billingPeriod),
+          unitLabel: unitLabel(unit.unitNo, unit.property.name),
+          amount: payment.amount.toFixed(2),
+          paid: null,
+          balance: null,
+          referenceNo: payment.referenceNo,
+        },
+      };
+    });
   }
 }
 

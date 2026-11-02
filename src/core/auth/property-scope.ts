@@ -1,6 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
+import { billSourceUnitWhere } from '../../modules/bills/bill-source';
 import { roleNamesOf } from './permissions';
 
 const OWNER_ROLE = 'owner';
@@ -103,12 +104,13 @@ export class PropertyScope {
     return this.ids === null ? where : { AND: [where, this.leaseInScope()] };
   }
 
+  /** A bill belongs to the property of its billing source's unit. */
   billWhere(where: Prisma.BillWhereInput = {}): Prisma.BillWhereInput {
-    return this.ids === null ? where : { AND: [where, { lease: this.leaseInScope() }] };
+    return this.ids === null ? where : { AND: [where, this.billInScope()] };
   }
 
   paymentWhere(where: Prisma.PaymentWhereInput = {}): Prisma.PaymentWhereInput {
-    return this.ids === null ? where : { AND: [where, { bill: { lease: this.leaseInScope() } }] };
+    return this.ids === null ? where : { AND: [where, { bill: this.billInScope() }] };
   }
 
   /**
@@ -134,8 +136,9 @@ export class PropertyScope {
     return this.ids === null ? where : { AND: [where, { unit: { propertyId: this.inScope() } }] };
   }
 
+  /** A submission belongs to the property of the bill it pays. */
   paymentSubmissionWhere(where: Prisma.PaymentSubmissionWhereInput = {}): Prisma.PaymentSubmissionWhereInput {
-    return this.ids === null ? where : { AND: [where, { lease: this.leaseInScope() }] };
+    return this.ids === null ? where : { AND: [where, { bill: this.billInScope() }] };
   }
 
   soaStatementWhere(where: Prisma.SoaStatementWhereInput = {}): Prisma.SoaStatementWhereInput {
@@ -186,6 +189,10 @@ export class PropertyScope {
 
   private leaseInScope(): Prisma.LeaseWhereInput {
     return { unit: { propertyId: this.inScope() } };
+  }
+
+  private billInScope(): Prisma.BillWhereInput {
+    return billSourceUnitWhere({ propertyId: this.inScope() });
   }
 
   private residentInScope(): Prisma.ResidentWhereInput {

@@ -34,6 +34,8 @@ describe('LeasesService', () => {
     rentRatePerSqm: Prisma.Decimal | null;
     notes?: string;
     dueDay?: number;
+    billsElectricity?: boolean;
+    billsWater?: boolean;
   }
   const writtenLease = (mock: jest.Mock): WrittenLease =>
     (mock.mock.calls as [[{ data: WrittenLease }]])[0][0].data;
@@ -80,7 +82,7 @@ describe('LeasesService', () => {
         pricingBasis: PricingBasis.FIXED,
         floorAreaSqm: null,
         ratePerSqmOverride: null,
-        property: { defaultRatePerSqm: null },
+        property: { defaultRatePerSqm: null, billsElectricityByDefault: true, billsWaterByDefault: true },
         ...unit,
       });
       client.resident.findFirst.mockResolvedValue({ id: 'resident-1' });
@@ -99,6 +101,30 @@ describe('LeasesService', () => {
         ...data,
       }));
     }
+
+    it("takes the property's utility billing defaults when the body leaves them out", async () => {
+      readyUnit({
+        property: { defaultRatePerSqm: null, billsElectricityByDefault: false, billsWaterByDefault: true },
+      });
+
+      const lease = await service.createLease(createBody);
+
+      const data = writtenLease(client.lease.create);
+      expect(data.billsElectricity).toBe(false);
+      expect(data.billsWater).toBe(true);
+      expect(lease.billsElectricity).toBe(false);
+      expect(lease.billsWater).toBe(true);
+    });
+
+    it("keeps the body's utility billing over the property's defaults", async () => {
+      readyUnit({});
+
+      await service.createLease({ ...createBody, billsWater: false });
+
+      const data = writtenLease(client.lease.create);
+      expect(data.billsElectricity).toBe(true);
+      expect(data.billsWater).toBe(false);
+    });
 
     it('stores the client amount and a null breakdown for a fixed unit', async () => {
       readyUnit({ floorAreaSqm: dec('22.5'), property: { defaultRatePerSqm: dec(200) } });
@@ -303,6 +329,26 @@ describe('LeasesService', () => {
       expect(writtenLease(client.lease.update).monthlyRent).toBe(5000);
       expect(lease.monthlyRent).toBe(5000);
       expect(lease.rentFloorAreaSqm).toBeNull();
+    });
+
+    it('turns one utility off and back on, leaving the other setting alone', async () => {
+      client.lease.findFirst.mockResolvedValue({ ...signed, billsElectricity: true, billsWater: true });
+      client.lease.update.mockImplementation(({ data }: { data: Record<string, unknown> }) => Promise.resolve({
+        ...signed,
+        ...data,
+        resident: { id: 'resident-1', firstName: 'Mina', lastName: 'Santos' },
+        unit: { id: 'unit-1', unitNo: '108', property: { id: 'property-1', name: 'Brickstone' } },
+      }));
+
+      await service.updateLease('lease-1', { billsElectricity: false });
+      await service.updateLease('lease-1', { billsElectricity: true });
+
+      const [[off], [on]] = client.lease.update.mock.calls as [[{ data: WrittenLease }], [{ data: WrittenLease }]];
+      expect(off.data.billsElectricity).toBe(false);
+      expect(on.data.billsElectricity).toBe(true);
+      expect(off.data.billsWater).toBeUndefined();
+      expect(on.data.billsWater).toBeUndefined();
+      expect(off.data.monthlyRent).toBeUndefined();
     });
   });
 

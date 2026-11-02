@@ -1,6 +1,7 @@
-import { PaymentMethod } from '@prisma/client';
+import { PaymentMethod, Prisma } from '@prisma/client';
 import { z } from 'zod';
 
+import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../../bills/bill-source';
 import { billTypeLabel, fullName, paymentMethodLabel } from '../../reports/report-format.util';
 import { formatValue, toNumber } from './dataset-format.util';
 import { addDays, dateSchema, defineDataset, idSchema, resolveAsOf, resolveDate } from './dataset.types';
@@ -55,14 +56,18 @@ export const paymentsDataset = defineDataset({
     const to = resolveAsOf(filters.to);
     const from = resolveDate(filters.from, addDays(to, -DEFAULT_WINDOW_DAYS));
 
+    const billWhere: Prisma.BillWhereInput = {
+      ...(filters.propertyId ? billSourceUnitWhere({ propertyId: filters.propertyId }) : {}),
+      ...(filters.residentId ? { residentId: filters.residentId } : {}),
+    };
+
     const payments = await client.payment.findMany({
       where: propertyScope.paymentWhere({
         organizationId,
         paidOn: { gte: from, lte: to },
         voidedAt: null,
         ...(filters.method ? { method: filters.method } : {}),
-        ...(filters.propertyId ? { bill: { lease: { unit: { propertyId: filters.propertyId } } } } : {}),
-        ...(filters.residentId ? { bill: { lease: { residentId: filters.residentId } } } : {}),
+        ...(Object.keys(billWhere).length > 0 ? { bill: billWhere } : {}),
       }),
       orderBy: { paidOn: 'desc' },
       take: limit,
@@ -75,27 +80,26 @@ export const paymentsDataset = defineDataset({
         bill: {
           select: {
             type: true,
-            lease: {
-              select: {
-                resident: { select: { firstName: true, lastName: true } },
-                unit: { select: { unitNo: true, property: { select: { name: true } } } },
-              },
-            },
+            resident: { select: { firstName: true, lastName: true } },
+            ...billSourceUnitSelect({ unitNo: true, property: { select: { name: true } } }),
           },
         },
       },
     });
 
-    return payments.map((payment) => ({
-      paidOn: payment.paidOn,
-      residentName: fullName(payment.bill.lease.resident),
-      propertyName: payment.bill.lease.unit.property.name,
-      unitNo: payment.bill.lease.unit.unitNo,
-      billType: billTypeLabel(payment.bill.type),
-      amount: toNumber(payment.amount),
-      method: paymentMethodLabel(payment.method),
-      referenceNo: payment.referenceNo,
-      notes: payment.notes,
-    }));
+    return payments.map((payment) => {
+      const unit = billSourceUnit(payment.bill);
+      return {
+        paidOn: payment.paidOn,
+        residentName: fullName(payment.bill.resident),
+        propertyName: unit.property.name,
+        unitNo: unit.unitNo,
+        billType: billTypeLabel(payment.bill.type),
+        amount: toNumber(payment.amount),
+        method: paymentMethodLabel(payment.method),
+        referenceNo: payment.referenceNo,
+        notes: payment.notes,
+      };
+    });
   },
 });

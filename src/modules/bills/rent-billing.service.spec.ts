@@ -9,6 +9,7 @@ jest.mock('../../core/database/tenant-context', () => ({
 
 interface LeaseRow {
   id: string;
+  residentId: string;
   monthlyRent: Prisma.Decimal;
   dueDay: number;
   startDate: Date;
@@ -20,6 +21,7 @@ const firstCallRows = (mock: jest.Mock): Prisma.BillCreateManyInput[] =>
 
 const lease = (overrides: Partial<LeaseRow> = {}): LeaseRow => ({
   id: 'lease-1',
+  residentId: 'resident-1',
   monthlyRent: new Prisma.Decimal(12000),
   dueDay: 15,
   startDate: new Date('2026-01-01'),
@@ -66,6 +68,8 @@ describe('RentBillingService.runForOrganization', () => {
     expect((rows[0].dueDate as Date).toISOString().slice(0, 10)).toBe('2026-07-15');
     expect((rows[0].billingPeriod as Date).toISOString().slice(0, 10)).toBe('2026-07-01');
     expect(rows[0].type).toBe('RENT');
+    expect(rows[0].residentId).toBe('resident-1');
+    expect(rows[0].leaseId).toBe('lease-1');
   });
 
   it('does nothing when the due date is still beyond the lead window', async () => {

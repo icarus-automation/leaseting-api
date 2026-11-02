@@ -7,6 +7,7 @@ import { activeLeaseFilter } from '../leases/lease-filters.util';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { PrismaService } from '../../core/database/prisma.service';
 import { withTenantContext } from '../../core/database/tenant-context';
+import { leaseBillSource } from './bill-source';
 import { addDaysUtc, candidatePeriods, monthKey, rentDueDate } from './billing-period.util';
 
 export interface RentRunResult {
@@ -73,7 +74,7 @@ export class RentBillingService implements OnApplicationBootstrap {
 
     const leases = await db.lease.findMany({
       where: scope.leaseWhere(activeLeaseFilter(today)),
-      select: { id: true, monthlyRent: true, dueDay: true, startDate: true, endDate: true },
+      select: { id: true, residentId: true, monthlyRent: true, dueDay: true, startDate: true, endDate: true },
     });
     if (leases.length === 0) return { created: 0, skipped: 0 };
 
@@ -85,7 +86,9 @@ export class RentBillingService implements OnApplicationBootstrap {
       },
       select: { leaseId: true, dueDate: true },
     });
-    const billedMonths = new Set(existing.map((bill) => monthKey(bill.leaseId, bill.dueDate)));
+    const billedMonths = new Set(
+      existing.flatMap((bill) => (bill.leaseId ? [monthKey(bill.leaseId, bill.dueDate)] : [])),
+    );
 
     const rows: Prisma.BillCreateManyInput[] = [];
     let skipped = 0;
@@ -100,7 +103,7 @@ export class RentBillingService implements OnApplicationBootstrap {
         }
         rows.push({
           organizationId,
-          leaseId: lease.id,
+          ...leaseBillSource(lease),
           type: BillType.RENT,
           amount: lease.monthlyRent,
           dueDate,

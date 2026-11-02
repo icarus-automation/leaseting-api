@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { BillStatus, BillType, LateFeeBasis, PaymentMethod, PricingBasis, Prisma, ResidentAccountStatus } from '@prisma/client';
 
+import { billSourceOf, billSourceUnitWhere } from '../../src/modules/bills/bill-source';
 import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.util';
 import { createCredentialUser } from '../../src/core/auth/provisioning';
-import { ensureParkingFloor } from './parking-floor';
 import { env } from '../../src/core/config/env.config';
+import { resolveLeaseUtilityBilling, type LeaseUtilityBilling } from '../../src/modules/leases/lease-utility-billing.util';
+import { ensureParkingFloor } from './parking-floor';
 import { prisma } from '../../src/core/database/prisma.client';
 import { ensureDefaultChargeItems } from '../../src/modules/charge-items/charge-item.defaults';
 import { snapshotLeaseRent, viewUnitRent, type UnitPricingInput } from '../../src/modules/properties/rent-pricing';
@@ -34,6 +38,15 @@ import {
 
 function settledLate(pattern: readonly number[]): RentState[] {
   return pattern.map((lateBy) => ({ lateBy }));
+}
+
+/**
+ * The meter usage a utility bill for `billingPeriod` covers: the month before
+ * it, read on the 1st. A reading never lands after today, so the utility run
+ * carries a real previous reading date forward.
+ */
+function usagePeriod(billingPeriod: Date): [Date, Date] {
+  return [periodAfter(billingPeriod, -1), billingPeriod];
 }
 
 function billingPeriodsThrough(firstPeriod: Date, dueDate: Date): Date[] {
@@ -197,13 +210,11 @@ const ELECTRICITY_CYCLES: ProviderCycle[] = [
   { rate: 12.91, totalConsumption: 1342 },
 ];
 
-const SEED_QR_PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
-  'base64',
-);
+const SEED_MAYA_QR_PATH = join(process.cwd(), 'prisma', 'seeds', 'assets', 'maya-qr.png');
 
-async function uploadSeedGcashQr(): Promise<string> {
-  const key = `payment-destination-qr/${randomUUID()}.png`;
+async function uploadSeedMayaQr(): Promise<string> {
+  const key = `payment-destination-qr/maya-${randomUUID()}.png`;
+  const body = await readFile(SEED_MAYA_QR_PATH);
   const s3 = new S3Client({
     region: 'auto',
     endpoint: `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
@@ -216,7 +227,7 @@ async function uploadSeedGcashQr(): Promise<string> {
     new PutObjectCommand({
       Bucket: env.R2_BUCKET,
       Key: key,
-      Body: SEED_QR_PNG,
+      Body: body,
       ContentType: 'image/png',
     }),
   );
@@ -288,15 +299,7 @@ export async function seedProdData(): Promise<void> {
     ace: addDaysUtc(today, DEMO_RENT_DUE_OFFSET_DAYS.aceDueToday),
   };
 
-  let qrImageKey = 'payment-destination-qr/seed-gcash.png';
-  try {
-    qrImageKey = await uploadSeedGcashQr();
-  } catch (error) {
-    console.warn(
-      'Could not upload the seed GCash QR to R2. Replace it in Settings after go-live.',
-      error instanceof Error ? error.message : error,
-    );
-  }
+  const qrImageKey = await uploadSeedMayaQr();
 
   await prisma.$transaction(async (tx) => {
     const ctx: SeedContext = { tx, organizationId: organization.id };
@@ -358,11 +361,11 @@ export async function seedProdData(): Promise<void> {
     await tx.paymentDestination.create({
       data: {
         organizationId: organization.id,
-        displayName: 'Brickstone GCash',
-        method: PaymentMethod.GCASH,
-        accountName: 'Brickstone Boarding House',
-        accountNumber: '09178000001',
-        instructions: 'Send via GCash. Put your unit number in the message.',
+        displayName: 'Brickstone Maya',
+        method: PaymentMethod.OTHER,
+        accountName: 'Ace Gabriel Pasiliao',
+        accountNumber: '09917897907',
+        instructions: 'Send via Maya. Put your unit number in the message.',
         isEnabled: true,
         displayOrder: 0,
         propertyId: null,
@@ -387,8 +390,9 @@ export async function seedProdData(): Promise<void> {
       endDate: Date;
       dueDay: number;
       notes?: string;
+      utilityBilling?: Partial<LeaseUtilityBilling>;
     }) => {
-      const { unitNo, ...rest } = data;
+      const { unitNo, utilityBilling, ...rest } = data;
       const offered = new Prisma.Decimal(UNIT_RENTS[unitNo]);
       const snapshot = snapshotLeaseRent(brickstonePricing(unitNo), offered);
       if (!snapshot.monthlyRent.equals(offered)) {
@@ -406,13 +410,14 @@ export async function seedProdData(): Promise<void> {
           rentRatePerSqm: snapshot.rentRatePerSqm,
           rentCharges: singleRentCharge(UNIT_RENTS[unitNo]),
           createdAt: data.startDate,
+          ...resolveLeaseUtilityBilling(property, utilityBilling),
           ...rest,
         },
       });
     };
 
     const billElectricity = (
-      lease: { id: string; dueDay: number },
+      lease: { id: string; residentId: string; dueDay: number },
       period: Date,
       cycle: ProviderCycle,
       previousReading: number,
@@ -425,7 +430,7 @@ export async function seedProdData(): Promise<void> {
         lease,
         BillType.ELECTRICITY,
         period,
-        electricity(period, periodAfter(period, 1), previousReading, presentReading, cycle),
+        electricity(...usagePeriod(period), previousReading, presentReading, cycle),
         paid && settledOn <= today ? settledOn : undefined,
       );
     };
@@ -492,32 +497,40 @@ export async function seedProdData(): Promise<void> {
     }
     await provisionResidenceCare(tx, organization.id, maria, 'maria.santos@gmail.com', 'maria102rent');
 
-    const joseStart = addDaysUtc(today, -42);
-    const jose = await createResident({
+    const laurenStart = addDaysUtc(today, -42);
+    const lauren = await createResident({
       firstName: 'Lauren',
       lastName: 'Tan',
-      email: 'poteto@gmail.com',
+      email: 'lauren.tan@gmail.com',
       contactNo: '09193456789',
-      createdAt: joseStart,
+      createdAt: laurenStart,
     });
-    const joseLease = await createLease({
+    const laurenLease = await createLease({
       unitNo: '103',
-      residentId: jose.id,
-      startDate: joseStart,
-      endDate: yearsAfter(joseStart, 1),
+      residentId: lauren.id,
+      startDate: laurenStart,
+      endDate: yearsAfter(laurenStart, 1),
       dueDay: demoRentDueDates.lauren.getUTCDate(),
+      notes: 'Unit 103 has its own prepaid electric meter. Leaseting bills water only.',
+      utilityBilling: { billsElectricity: false },
     });
     const laurenPeriods = billingPeriodsThrough(opened, demoRentDueDates.lauren);
     await billMonths(
       ctx,
-      joseLease,
+      laurenLease,
       UNIT_RENTS['103'],
       laurenPeriods,
       today,
       rentStatesEndingWith(laurenPeriods, DEMO_RENT_PATTERNS.stable, { lateBy: -1 }),
       { method: PaymentMethod.BANK_TRANSFER, referenceNo: 'BPI-449021' },
     );
-    await provisionResidenceCare(tx, organization.id, jose, 'jose.ramirez@gmail.com', 'jose103rent');
+    await provisionResidenceCare(
+      tx,
+      organization.id,
+      lauren,
+      'lauren.tan@gmail.com',
+      'lauren103rent',
+    );
 
     const anaEnd = addDaysUtc(today, 12);
     const anaStart = monthsBefore(anaEnd, 3);
@@ -535,7 +548,8 @@ export async function seedProdData(): Promise<void> {
       startDate: anaStart,
       endDate: anaEnd,
       dueDay: demoRentDueDates.ana.getUTCDate(),
-      notes: 'Three-month contract. Renewal not yet discussed.',
+      notes: 'Three-month contract. Renewal not yet discussed. Water is included in the rent.',
+      utilityBilling: { billsWater: false },
     });
     const anaPeriods = billingPeriodsThrough(opened, demoRentDueDates.ana);
     await billMonths(
@@ -624,7 +638,7 @@ export async function seedProdData(): Promise<void> {
       aceLease,
       BillType.WATER,
       acePeriod,
-      water(acePeriod, periodAfter(acePeriod, 1), 168, 175),
+      water(...usagePeriod(acePeriod), 168, 175),
     );
     await provisionResidenceCare(tx, organization.id, ace, 'acegabriel0809@gmail.com', 'pogingace');
   });
@@ -637,11 +651,12 @@ export async function seedProdData(): Promise<void> {
   console.log('  101 vacant · 102 eight days overdue (chased by text) · 103 paid');
   console.log('  104 due in three days/lease ending · 105 part-paid · 106 due today (Residence Care)');
   console.log('  101/107/108 vacant · 105 Payment drift · 106 Stable');
+  console.log('  Utility billing: 103 electricity not billed (own meter) · 104 water not billed (in the rent)');
   console.log('  Rooms are priced 4,200 to 5,000 a month, and electricity is split off the house bill.');
-  console.log('  Organization GCash destination seeded (replace the placeholder QR in Settings).');
+  console.log('  Organization Maya destination and QR image seeded for Ace Gabriel Pasiliao.');
   console.log('  Staff login: admin@leaseting.com / admin123');
   console.log('  Residence Care: acegabriel0809@gmail.com / pogingace');
-  console.log('  Other portal passwords: maria102rent · jose103rent · ana104rent · mark105rent');
+  console.log('  Other portal passwords: maria102rent · lauren103rent · ana104rent · mark105rent');
   console.log('  Charge catalogue seeded, and every lease carries an itemised rent breakdown.');
   console.log('  Late fees on: ₱500 after 5 days, posted as Late fee. 102 Maria has one sample bill.');
   console.log(
@@ -698,18 +713,18 @@ async function seedLateFeeDemo(ctx: SeedContext, today: Date): Promise<void> {
       status: BillStatus.UNPAID,
       dueDate: { lte: addDaysUtc(today, -LATE_FEE_GRACE_DAYS) },
       lateFeeBill: { is: null },
-      lease: { unit: { unitNo: LATE_FEE_DEMO_UNIT } },
+      ...billSourceUnitWhere({ unitNo: LATE_FEE_DEMO_UNIT }),
     },
     orderBy: { dueDate: 'asc' },
     take: 1,
-    select: { id: true, leaseId: true, dueDate: true },
+    select: { id: true, residentId: true, leaseId: true, dueDate: true },
   });
 
   const rows = rents.map((rent) => {
     const dueDate = addDaysUtc(rent.dueDate, LATE_FEE_GRACE_DAYS);
     return {
       organizationId: ctx.organizationId,
-      leaseId: rent.leaseId,
+      ...billSourceOf(rent),
       type: chargeItem.billType,
       chargeName: chargeItem.name,
       amount: LATE_FEE_AMOUNT,

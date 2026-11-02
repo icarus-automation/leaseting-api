@@ -136,7 +136,7 @@ export class LeaseRiskService {
 
   private async readRentHistory(residentId: string, scope: PropertyScope): Promise<RentEvent[]> {
     const bills = await this.tenantPrisma.client.bill.findMany({
-      where: scope.billWhere({ lease: { residentId }, type: BillType.RENT }),
+      where: scope.billWhere({ residentId, type: BillType.RENT }),
       orderBy: { dueDate: 'desc' },
       take: RENT_HISTORY_LIMIT,
       select: {
@@ -155,7 +155,7 @@ export class LeaseRiskService {
   private async readConsumptionHistory(residentId: string, scope: PropertyScope): Promise<ConsumptionEvent[]> {
     const bills = await this.tenantPrisma.client.bill.findMany({
       where: scope.billWhere({
-        lease: { residentId },
+        residentId,
         type: { in: [BillType.ELECTRICITY, BillType.WATER] },
         utilityDetail: { not: Prisma.DbNull },
       }),
