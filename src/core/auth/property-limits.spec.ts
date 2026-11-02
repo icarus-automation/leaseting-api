@@ -97,6 +97,7 @@ function portfolio() {
     addressLine: '1 Main St.',
     city: 'Makati',
     imageKey: null,
+    mode: 'RENTAL',
     defaultRatePerSqm: null,
     propertyType,
     floors: [],
@@ -121,6 +122,7 @@ function portfolio() {
     mapCoordinates: null,
     notes: null,
     leases: [] as Row[],
+    ownerships: [] as Row[],
     createdAt: today,
     updatedAt: today,
   });

@@ -76,7 +76,10 @@ describe('CalendarService', () => {
     expect(client.bill.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: {
         organizationId: 'org-1', dueDate: { gte: new Date(range.start), lt: new Date(range.end) },
-        lease: { unit: { propertyId: 'property-1' } },
+        OR: [
+          { lease: { unit: { propertyId: 'property-1' } } },
+          { ownership: { unit: { propertyId: 'property-1' } } },
+        ],
       },
       select: expect.objectContaining({ payments: { where: { voidedAt: null }, select: { amount: true } } }) as unknown,
     }));

@@ -38,24 +38,3 @@ CREATE UNIQUE INDEX "leases_id_resident_id_key" ON "leases"("id", "resident_id")
 
 -- AddForeignKey
 ALTER TABLE "bills" ADD CONSTRAINT "bills_lease_id_resident_id_fkey" FOREIGN KEY ("lease_id", "resident_id") REFERENCES "leases"("id", "resident_id") ON DELETE CASCADE ON UPDATE CASCADE;
-
--- Copied from prisma/rls/tenant-policies.sql: Prisma cannot express CHECK
--- constraints or partial indexes.
--- A bill belongs to a resident plus exactly one billing source. The only
--- source today is a lease. A later source column (unit ownerships) joins both
--- lists below. Prisma has no CHECK or partial-index concept, so these live here.
-ALTER TABLE "bills" DROP CONSTRAINT IF EXISTS "bills_one_billing_source";
-ALTER TABLE "bills" ADD CONSTRAINT "bills_one_billing_source" CHECK (
-  num_nonnulls("lease_id") = 1
-);
-
--- The rent and utility runs' idempotency guard: one bill per billing source,
--- type and billing period. Bills without a period (manual charges, late fees)
--- are not limited here; a late fee is one per rent bill through
--- "source_rent_bill_id". NULLS NOT DISTINCT keeps the guard whole once a
--- second source column joins the key: the unset source compares equal and the
--- set one tells bills apart.
-DROP INDEX IF EXISTS "bills_one_per_source_type_period";
-CREATE UNIQUE INDEX "bills_one_per_source_type_period"
-  ON "bills" ("lease_id", "type", "billing_period") NULLS NOT DISTINCT
-  WHERE "billing_period" IS NOT NULL;

@@ -57,6 +57,21 @@ CREATE POLICY "tenant_isolation" ON "leases"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
+ALTER TABLE "unit_ownerships" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "unit_ownerships" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "unit_ownerships";
+CREATE POLICY "tenant_isolation" ON "unit_ownerships"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+-- One open ownership per unit. Ended rows stay in the table, so a resale can
+-- store the transfer date on the closed end_date and the new start_date.
+DROP INDEX IF EXISTS "unit_ownerships_one_current_per_unit";
+CREATE UNIQUE INDEX "unit_ownerships_one_current_per_unit"
+  ON "unit_ownerships" ("unit_id")
+  WHERE "end_date" IS NULL;
+
 ALTER TABLE "bills" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "bills" FORCE ROW LEVEL SECURITY;
 
@@ -65,23 +80,21 @@ CREATE POLICY "tenant_isolation" ON "bills"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
--- A bill belongs to a resident plus exactly one billing source. The only
--- source today is a lease. A later source column (unit ownerships) joins both
--- lists below. Prisma has no CHECK or partial-index concept, so these live here.
+-- A bill belongs to a resident plus exactly one billing source, a lease or a
+-- unit ownership. Prisma has no CHECK or partial-index concept, so these live here.
 ALTER TABLE "bills" DROP CONSTRAINT IF EXISTS "bills_one_billing_source";
 ALTER TABLE "bills" ADD CONSTRAINT "bills_one_billing_source" CHECK (
-  num_nonnulls("lease_id") = 1
+  num_nonnulls("lease_id", "ownership_id") = 1
 );
 
--- The rent and utility runs' idempotency guard: one bill per billing source,
--- type and billing period. Bills without a period (manual charges, late fees)
--- are not limited here; a late fee is one per rent bill through
--- "source_rent_bill_id". NULLS NOT DISTINCT keeps the guard whole once a
--- second source column joins the key: the unset source compares equal and the
--- set one tells bills apart.
+-- One bill per billing source, type, and period. Bills without a period
+-- (manual charges, late fees) are not limited here; a late fee is one per rent
+-- bill through "source_rent_bill_id". NULLS NOT DISTINCT makes two ownership
+-- bills for the same ownership, type, and period collide even though lease_id
+-- is null on both. A lease bill and an ownership bill in the same period do not.
 DROP INDEX IF EXISTS "bills_one_per_source_type_period";
 CREATE UNIQUE INDEX "bills_one_per_source_type_period"
-  ON "bills" ("lease_id", "type", "billing_period") NULLS NOT DISTINCT
+  ON "bills" ("lease_id", "ownership_id", "type", "billing_period") NULLS NOT DISTINCT
   WHERE "billing_period" IS NOT NULL;
 
 ALTER TABLE "property_types" ENABLE ROW LEVEL SECURITY;

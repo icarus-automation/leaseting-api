@@ -1,5 +1,5 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { BillStatus, BillType, PricingBasis, Prisma, Unit } from '@prisma/client';
+import { BillStatus, BillType, PricingBasis, Prisma, PropertyMode, Unit } from '@prisma/client';
 
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
@@ -10,7 +10,7 @@ import { CreateUnitDTO } from './dto/create-unit.dto';
 import { toRentCharges, type LeaseRentCharge } from '../leases/lease-rent-charges.util';
 import { FilterUnitsDTO } from './dto/filter-units.dto';
 import { UpdateUnitDTO } from './dto/update-unit.dto';
-import { UnitOccupancyStatus } from './unit-status.util';
+import { resolveUnitDisplay, UnitWireStatus } from './unit-status.util';
 import { acceptUnitPricing, toLeaseRentWire, viewUnitRent, type UnitPricingInput } from './rent-pricing';
 
 export interface UnitResponse {
@@ -59,17 +59,36 @@ export interface UnitActiveLease {
   outstandingBills: UnitOutstandingBill[];
 }
 
+export interface UnitCurrentOwnership {
+  id: string;
+  startDate: Date;
+  endDate: Date | null;
+  price: Prisma.Decimal | null;
+  note: string | null;
+  billsElectricity: boolean;
+  billsWater: boolean;
+  resident: {
+    id: string;
+    firstName: string;
+    lastName: string;
+    email: string | null;
+    contactNo: string;
+  };
+}
+
 export interface UnitDetail extends UnitResponse {
-  status: UnitOccupancyStatus;
+  mode: PropertyMode;
+  status: UnitWireStatus;
   hasOverdueBills: boolean;
   activeLease: UnitActiveLease | null;
+  currentOwnership: UnitCurrentOwnership | null;
 }
 
 export interface UnitPickerItem {
   id: string;
   unitNo: string;
   monthlyRent: Prisma.Decimal | null;
-  status: UnitOccupancyStatus;
+  status: UnitWireStatus;
   floor: { id: string; level: number };
   property: { id: string; name: string };
   pricingBasis: PricingBasis;
@@ -152,8 +171,9 @@ export class UnitsService {
       orderBy: [{ property: { name: 'asc' } }, { unitNo: 'asc' }],
       include: {
         floor: { select: { id: true, level: true } },
-        property: { select: { id: true, name: true, defaultRatePerSqm: true } },
+        property: { select: { id: true, name: true, defaultRatePerSqm: true, mode: true } },
         leases: { where: activeLeaseFilter(today), take: 1, select: { id: true } },
+        ownerships: { where: { endDate: null }, take: 1, select: { id: true } },
       },
     });
 
@@ -161,7 +181,11 @@ export class UnitsService {
       id: unit.id,
       unitNo: unit.unitNo,
       monthlyRent: unit.monthlyRent,
-      status: unit.leases.length > 0 ? 'OCCUPIED' : 'VACANT',
+      status: resolveUnitDisplay(
+        unit.property.mode,
+        unit.leases.map(() => ({ bills: [] })),
+        unit.ownerships[0] ?? null,
+      ).status,
       floor: unit.floor,
       property: { id: unit.property.id, name: unit.property.name },
       ...viewUnitRent(pricingOf(unit, unit.property.defaultRatePerSqm)),
@@ -174,7 +198,7 @@ export class UnitsService {
     const unit = await this.tenantPrisma.client.unit.findFirst({
       where: { id, isArchived: false },
       include: {
-        property: { select: { defaultRatePerSqm: true } },
+        property: { select: { mode: true, defaultRatePerSqm: true } },
         leases: {
           where: activeLeaseFilter(today),
           take: 1,
@@ -187,35 +211,63 @@ export class UnitsService {
             },
           },
         },
+        ownerships: {
+          where: { endDate: null },
+          take: 1,
+          include: {
+            resident: { select: { id: true, firstName: true, lastName: true, email: true, contactNo: true } },
+          },
+        },
       },
     });
     if (!unit) throw new NotFoundException('Unit not found');
     await this.propertyScope.assertProperty(unit.propertyId);
 
     const lease = unit.leases[0];
+    const ownership = unit.ownerships[0] ?? null;
     const outstandingBills = lease?.bills ?? [];
+    const overdueBills = outstandingBills.filter((bill) => bill.dueDate < today);
+    const state = resolveUnitDisplay(
+      unit.property.mode,
+      lease ? [{ bills: overdueBills }] : [],
+      ownership,
+    );
 
     return {
       ...this.toUnitResponse(unit, unit.property?.defaultRatePerSqm ?? null),
-      status: lease ? 'OCCUPIED' : 'VACANT',
-      hasOverdueBills: outstandingBills.some((bill) => bill.dueDate < today),
-      activeLease: lease
-        ? {
-            id: lease.id,
-            startDate: lease.startDate,
-            endDate: lease.endDate,
-            monthlyRent: lease.monthlyRent,
-            rentCharges: toRentCharges(lease.rentCharges),
-            dueDay: lease.dueDay,
-            resident: lease.resident,
-            outstandingBills,
-            ...toLeaseRentWire({
-              rentPricingBasis: lease.rentPricingBasis ?? PricingBasis.FIXED,
-              rentFloorAreaSqm: lease.rentFloorAreaSqm ?? null,
-              rentRatePerSqm: lease.rentRatePerSqm ?? null,
-            }),
-          }
-        : null,
+      mode: unit.property.mode,
+      ...state,
+      activeLease:
+        state.status === 'OCCUPIED' && lease
+          ? {
+              id: lease.id,
+              startDate: lease.startDate,
+              endDate: lease.endDate,
+              monthlyRent: lease.monthlyRent,
+              rentCharges: toRentCharges(lease.rentCharges),
+              dueDay: lease.dueDay,
+              resident: lease.resident,
+              outstandingBills,
+              ...toLeaseRentWire({
+                rentPricingBasis: lease.rentPricingBasis ?? PricingBasis.FIXED,
+                rentFloorAreaSqm: lease.rentFloorAreaSqm ?? null,
+                rentRatePerSqm: lease.rentRatePerSqm ?? null,
+              }),
+            }
+          : null,
+      currentOwnership:
+        state.status === 'SOLD' && ownership
+          ? {
+              id: ownership.id,
+              startDate: ownership.startDate,
+              endDate: ownership.endDate,
+              price: ownership.price,
+              note: ownership.note,
+              billsElectricity: ownership.billsElectricity,
+              billsWater: ownership.billsWater,
+              resident: ownership.resident,
+            }
+          : null,
     };
   }
 
@@ -262,16 +314,24 @@ export class UnitsService {
     const today = dateOnlyToday();
     const existing = await this.tenantPrisma.client.unit.findFirst({
       where: { id, isArchived: false },
-      include: { property: { select: { defaultRatePerSqm: true } } },
+      include: { property: { select: { mode: true, defaultRatePerSqm: true } } },
     });
     if (!existing) throw new NotFoundException('Unit not found');
     await this.propertyScope.assertProperty(existing.propertyId);
 
-    const activeLease = await this.tenantPrisma.client.lease.findFirst({
-      where: { unitId: id, ...activeLeaseFilter(today) },
-      select: { id: true },
-    });
-    if (activeLease) throw new ConflictException('Cannot archive a unit with an active lease');
+    if (existing.property.mode === PropertyMode.CONDO) {
+      const openOwnership = await this.tenantPrisma.client.unitOwnership.findFirst({
+        where: { unitId: id, endDate: null },
+        select: { id: true },
+      });
+      if (openOwnership) throw new ConflictException('Cannot archive a unit that has an owner');
+    } else {
+      const activeLease = await this.tenantPrisma.client.lease.findFirst({
+        where: { unitId: id, ...activeLeaseFilter(today) },
+        select: { id: true },
+      });
+      if (activeLease) throw new ConflictException('Cannot archive a unit with an active lease');
+    }
 
     const unit = await this.tenantPrisma.client.unit.update({
       where: { id },

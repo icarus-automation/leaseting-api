@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { BillType, PricingBasis, Prisma } from '@prisma/client';
+import { BillType, PricingBasis, Prisma, PropertyMode } from '@prisma/client';
 
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -66,7 +66,11 @@ describe('LeasesService', () => {
     });
 
     it('rejects overlapping leases on the same unit', async () => {
-      client.unit.findFirst.mockResolvedValue({ id: 'unit-1' });
+      client.unit.findFirst.mockResolvedValue({
+        id: 'unit-1',
+        propertyId: 'property-1',
+        property: { mode: PropertyMode.RENTAL },
+      });
       client.resident.findFirst.mockResolvedValue({ id: 'resident-1' });
       client.lease.findFirst.mockResolvedValue({ id: 'existing-lease' });
 
@@ -74,16 +78,32 @@ describe('LeasesService', () => {
       expect(client.lease.create).not.toHaveBeenCalled();
     });
 
+    it('rejects a lease on a condo unit', async () => {
+      readyUnit({ property: { mode: PropertyMode.CONDO } });
+      client.resident.findFirst.mockResolvedValue({ id: 'resident-1' });
+
+      await expect(service.createLease(createBody)).rejects.toThrow('A condo unit cannot have a lease');
+      expect(client.lease.create).not.toHaveBeenCalled();
+    });
+
     const dec = (value: number | string) => new Prisma.Decimal(value);
 
-    function readyUnit(unit: Record<string, unknown>): void {
+    function readyUnit(unit: Record<string, unknown> = {}): void {
+      const { property: propertyOverride, ...rest } = unit;
       client.unit.findFirst.mockResolvedValue({
         id: 'unit-1',
+        propertyId: 'property-1',
         pricingBasis: PricingBasis.FIXED,
         floorAreaSqm: null,
         ratePerSqmOverride: null,
-        property: { defaultRatePerSqm: null, billsElectricityByDefault: true, billsWaterByDefault: true },
-        ...unit,
+        ...rest,
+        property: {
+          mode: PropertyMode.RENTAL,
+          defaultRatePerSqm: null,
+          billsElectricityByDefault: true,
+          billsWaterByDefault: true,
+          ...(propertyOverride as object | undefined),
+        },
       });
       client.resident.findFirst.mockResolvedValue({ id: 'resident-1' });
       client.lease.findFirst.mockResolvedValue(null);

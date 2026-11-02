@@ -59,8 +59,21 @@ export interface ResidentLeaseItem {
   bills: ResidentLeaseBillItem[];
 }
 
+export interface ResidentOwnershipItem {
+  id: string;
+  startDate: Date;
+  endDate: Date | null;
+  price: Prisma.Decimal | null;
+  unit: {
+    id: string;
+    unitNo: string;
+    property: { id: string; name: string };
+  };
+}
+
 export interface ResidentDetail extends ResidentResponse {
   leases: ResidentLeaseItem[];
+  ownerships: ResidentOwnershipItem[];
   documents: ResidentDocumentResponse[];
   outstandingBalance: Prisma.Decimal;
   unpaidBillCount: number;
@@ -212,6 +225,22 @@ export class ResidentsService {
           },
         },
         documents: { orderBy: { createdAt: 'desc' } },
+        ownerships: {
+          orderBy: { startDate: 'desc' },
+          select: {
+            id: true,
+            startDate: true,
+            endDate: true,
+            price: true,
+            unit: {
+              select: {
+                id: true,
+                unitNo: true,
+                property: { select: { id: true, name: true } },
+              },
+            },
+          },
+        },
       },
     });
     if (!resident) throw new NotFoundException('Tenant not found');
@@ -223,7 +252,7 @@ export class ResidentsService {
       select: { amount: true, dueDate: true },
     });
 
-    const { leases, documents, ...rest } = resident;
+    const { leases, documents, ownerships, ...rest } = resident;
 
     return {
       ...this.toResidentResponse(rest),
@@ -231,6 +260,7 @@ export class ResidentsService {
         ...lease,
         ...toLeaseRentWire(lease),
       })),
+      ownerships: ownerships ?? [],
       documents: documents.map((document) => toResidentDocumentResponse(document, this.storage)),
       outstandingBalance: unpaidBills.reduce(
         (sum, bill) => sum.plus(bill.amount),

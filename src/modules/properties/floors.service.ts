@@ -12,7 +12,7 @@ import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { CreateFloorDTO } from './dto/create-floor.dto';
 import { UpdateFloorDTO } from './dto/update-floor.dto';
 import { viewUnitRent } from './rent-pricing';
-import { deriveUnitState, summarizeUnits, UnitOccupancyStatus, UnitSummary } from './unit-status.util';
+import { resolveUnitDisplay, summarizeUnits, UnitSummary, UnitWireStatus } from './unit-status.util';
 
 export interface FloorResponse {
   id: string;
@@ -31,9 +31,10 @@ export interface FloorUnitItem {
   monthlyRent: Prisma.Decimal | null;
   mapCoordinates: Prisma.JsonValue;
   notes: string | null;
-  status: UnitOccupancyStatus;
+  status: UnitWireStatus;
   hasOverdueBills: boolean;
   activeLease: { id: string; residentName: string } | null;
+  currentOwner: { id: string; residentName: string } | null;
   pricingBasis: PricingBasis;
   floorAreaSqm: number | null;
   ratePerSqmOverride: number | null;
@@ -92,7 +93,7 @@ export class FloorsService {
     const floor = await this.tenantPrisma.client.floor.findFirst({
       where: { id },
       include: {
-        property: { select: { defaultRatePerSqm: true } },
+        property: { select: { mode: true, defaultRatePerSqm: true } },
         units: {
           where: { isArchived: false },
           orderBy: { unitNo: 'asc' },
@@ -106,6 +107,14 @@ export class FloorsService {
                 bills: { where: overdueBillFilter(today), take: 1, select: { id: true } },
               },
             },
+            ownerships: {
+              where: { endDate: null },
+              take: 1,
+              select: {
+                id: true,
+                resident: { select: { firstName: true, lastName: true } },
+              },
+            },
           },
         },
       },
@@ -115,7 +124,8 @@ export class FloorsService {
 
     const defaultRatePerSqm = floor.property?.defaultRatePerSqm ?? null;
     const units = floor.units.map((unit): FloorUnitItem => {
-      const state = deriveUnitState(unit.leases);
+      const ownership = unit.ownerships[0] ?? null;
+      const state = resolveUnitDisplay(floor.property.mode, unit.leases, ownership);
       const activeLease = unit.leases[0];
       return {
         id: unit.id,
@@ -130,9 +140,20 @@ export class FloorsService {
           defaultRatePerSqm,
         }),
         ...state,
-        activeLease: activeLease
-          ? { id: activeLease.id, residentName: `${activeLease.resident.firstName} ${activeLease.resident.lastName}` }
-          : null,
+        activeLease:
+          state.status === 'OCCUPIED' && activeLease
+            ? {
+                id: activeLease.id,
+                residentName: `${activeLease.resident.firstName} ${activeLease.resident.lastName}`,
+              }
+            : null,
+        currentOwner:
+          state.status === 'SOLD' && ownership
+            ? {
+                id: ownership.id,
+                residentName: `${ownership.resident.firstName} ${ownership.resident.lastName}`,
+              }
+            : null,
       };
     });
 

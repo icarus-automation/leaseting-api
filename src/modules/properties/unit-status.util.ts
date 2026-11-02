@@ -1,7 +1,11 @@
+import { PropertyMode } from '@prisma/client';
+
 export type UnitOccupancyStatus = 'OCCUPIED' | 'VACANT';
 
+export type UnitWireStatus = UnitOccupancyStatus | 'SOLD' | 'AVAILABLE';
+
 export interface UnitDisplayState {
-  status: UnitOccupancyStatus;
+  status: UnitWireStatus;
   hasOverdueBills: boolean;
 }
 
@@ -18,10 +22,22 @@ export function deriveUnitState(activeLeases: { bills: { id: string }[] }[]): Un
   return { status: 'OCCUPIED', hasOverdueBills: activeLease.bills.length > 0 };
 }
 
+/** Condo reads the open ownership. Rental reads the active lease. Callers pass both and do not branch. */
+export function resolveUnitDisplay(
+  mode: PropertyMode,
+  activeLeases: { bills: { id: string }[] }[],
+  openOwnership: { id: string } | null,
+): UnitDisplayState {
+  if (mode === PropertyMode.CONDO) {
+    return { status: openOwnership ? 'SOLD' : 'AVAILABLE', hasOverdueBills: false };
+  }
+  return deriveUnitState(activeLeases);
+}
+
 export function summarizeUnits(states: UnitDisplayState[]): UnitSummary {
   return states.reduce<UnitSummary>(
     (summary, state) => {
-      if (state.status === 'VACANT') summary.vacant += 1;
+      if (state.status === 'VACANT' || state.status === 'AVAILABLE') summary.vacant += 1;
       else if (state.hasOverdueBills) summary.overdue += 1;
       else summary.settled += 1;
       return summary;

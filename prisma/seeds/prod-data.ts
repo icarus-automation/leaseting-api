@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { BillStatus, BillType, LateFeeBasis, PaymentMethod, PricingBasis, Prisma, ResidentAccountStatus } from '@prisma/client';
+import { BillStatus, BillType, LateFeeBasis, PaymentMethod, PricingBasis, Prisma, PropertyMode, ResidentAccountStatus } from '@prisma/client';
 
 import { billSourceOf, billSourceUnitWhere } from '../../src/modules/bills/bill-source';
 import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.util';
@@ -321,6 +321,7 @@ export async function seedProdData(): Promise<void> {
         propertyTypeId: boardingHouseTypeId,
         addressLine: '624 Quezon Ave.',
         city: 'Quezon City',
+        mode: PropertyMode.RENTAL,
         defaultRatePerSqm: BRICKSTONE_RATE,
         createdAt: opened,
       },
@@ -717,7 +718,7 @@ async function seedLateFeeDemo(ctx: SeedContext, today: Date): Promise<void> {
     },
     orderBy: { dueDate: 'asc' },
     take: 1,
-    select: { id: true, residentId: true, leaseId: true, dueDate: true },
+    select: { id: true, residentId: true, leaseId: true, ownershipId: true, dueDate: true },
   });
 
   const rows = rents.map((rent) => {
@@ -746,4 +747,131 @@ async function seedParkingFloor(organizationId: string): Promise<void> {
     },
     { timeout: 180_000, maxWait: 30_000 },
   );
+}
+
+export const MARIPOSA = 'Mariposa Residences';
+
+/** Condo fixture for icarus-automation. Runs even when Brickstone was seeded earlier. */
+export async function seedCondoProperty(): Promise<void> {
+  const organization = await prisma.organization.findUnique({ where: { slug: ORG_SLUG } });
+  if (!organization) {
+    throw new Error(`Organization "${ORG_SLUG}" not found. Run prisma/seeds/index.ts first.`);
+  }
+
+  const existing = await prisma.property.findFirst({
+    where: { organizationId: organization.id, name: MARIPOSA },
+    select: { id: true },
+  });
+  if (existing) {
+    console.log(`"${MARIPOSA}" is already seeded for "${ORG_SLUG}".`);
+    return;
+  }
+
+  const today = dateOnly(new Date());
+  const purchased = addDaysUtc(today, -400);
+  const transfer = today;
+
+  await prisma.$transaction(async (tx) => {
+    const ctx: SeedContext = { tx, organizationId: organization.id };
+    await useOrganizationContext(ctx);
+    const condoTypeId = await ensurePropertyType(tx, organization.id, 'Condo', today);
+
+    const property = await tx.property.create({
+      data: {
+        organizationId: organization.id,
+        name: MARIPOSA,
+        propertyTypeId: condoTypeId,
+        addressLine: '48 Mariposa Street',
+        city: 'Makati',
+        mode: PropertyMode.CONDO,
+        createdAt: today,
+      },
+    });
+    const floor = await tx.floor.create({
+      data: {
+        organizationId: organization.id,
+        propertyId: property.id,
+        level: 3,
+        name: 'Third Floor',
+        createdAt: today,
+      },
+    });
+
+    const unitIds: Record<string, string> = {};
+    for (const unitNo of ['301', '302', '303', '304', '305']) {
+      const unit = await tx.unit.create({
+        data: {
+          organizationId: organization.id,
+          propertyId: property.id,
+          floorId: floor.id,
+          unitNo,
+          createdAt: today,
+        },
+      });
+      unitIds[unitNo] = unit.id;
+    }
+
+    const elena = await tx.resident.create({
+      data: {
+        organizationId: organization.id,
+        firstName: 'Elena',
+        lastName: 'Cruz',
+        contactNo: '09170003001',
+        createdAt: purchased,
+      },
+    });
+    const paolo = await tx.resident.create({
+      data: {
+        organizationId: organization.id,
+        firstName: 'Paolo',
+        lastName: 'Ramos',
+        contactNo: '09170003002',
+        createdAt: purchased,
+      },
+    });
+    const liza = await tx.resident.create({
+      data: {
+        organizationId: organization.id,
+        firstName: 'Liza',
+        lastName: 'Navarro',
+        contactNo: '09170003003',
+        createdAt: purchased,
+      },
+    });
+    const miguel = await tx.resident.create({
+      data: {
+        organizationId: organization.id,
+        firstName: 'Miguel',
+        lastName: 'Santos',
+        contactNo: '09170003004',
+        createdAt: transfer,
+      },
+    });
+
+    const sell = (
+      unitNo: string,
+      residentId: string,
+      startDate: Date,
+      endDate: Date | null,
+      price: number,
+    ) =>
+      tx.unitOwnership.create({
+        data: {
+          organizationId: organization.id,
+          unitId: unitIds[unitNo],
+          residentId,
+          startDate,
+          endDate,
+          price,
+          createdAt: startDate,
+        },
+      });
+
+    await sell('301', elena.id, purchased, null, 4200000);
+    await sell('303', paolo.id, purchased, null, 3900000);
+    await sell('302', liza.id, purchased, transfer, 4500000);
+    await sell('302', miguel.id, transfer, null, 5100000);
+  });
+
+  console.log(`Seeded "${MARIPOSA}" for "${ORG_SLUG}".`);
 }

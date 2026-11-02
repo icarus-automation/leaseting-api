@@ -1,5 +1,5 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, Property } from '@prisma/client';
+import { Prisma, Property, PropertyMode } from '@prisma/client';
 
 import { constrainSourceImage } from '../../core/media/constrain-source-image';
 import { publicMediaUrl } from '../../core/media/media-registry';
@@ -13,7 +13,7 @@ import { activeLeaseFilter, overdueBillFilter } from '../leases/lease-filters.ut
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { CreatePropertyDTO } from './dto/create-property.dto';
 import { UpdatePropertyDTO } from './dto/update-property.dto';
-import { deriveUnitState, summarizeUnits, UnitSummary } from './unit-status.util';
+import { resolveUnitDisplay, summarizeUnits, UnitSummary } from './unit-status.util';
 
 export interface PropertyResponse {
   id: string;
@@ -25,6 +25,7 @@ export interface PropertyResponse {
   defaultRatePerSqm: number | null;
   billsElectricityByDefault: boolean;
   billsWaterByDefault: boolean;
+  mode: PropertyMode;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -71,6 +72,7 @@ export class PropertiesService {
           propertyTypeId: body.propertyTypeId,
           addressLine: body.addressLine,
           city: body.city,
+          mode: body.mode,
           imageKey,
           defaultRatePerSqm: body.defaultRatePerSqm ?? null,
           billsElectricityByDefault: body.billsElectricityByDefault,
@@ -107,6 +109,7 @@ export class PropertiesService {
                 take: 1,
                 select: { bills: { where: overdueBillFilter(today), take: 1, select: { id: true } } },
               },
+              ownerships: { where: { endDate: null }, take: 1, select: { id: true } },
             },
           },
         },
@@ -116,7 +119,9 @@ export class PropertiesService {
 
     const data = properties.map(({ units, ...property }) => ({
       ...this.toPropertyResponse(property),
-      unitSummary: summarizeUnits(units.map((unit) => deriveUnitState(unit.leases))),
+      unitSummary: summarizeUnits(
+        units.map((unit) => resolveUnitDisplay(property.mode, unit.leases, unit.ownerships[0] ?? null)),
+      ),
     }));
 
     return toPaginated(data, total, query);
@@ -193,11 +198,19 @@ export class PropertiesService {
     const existing = await this.tenantPrisma.client.property.findFirst({ where: { id, isArchived: false } });
     if (!existing) throw new NotFoundException('Property not found');
 
-    const activeLease = await this.tenantPrisma.client.lease.findFirst({
-      where: { unit: { propertyId: id }, ...activeLeaseFilter(today) },
-      select: { id: true },
-    });
-    if (activeLease) throw new ConflictException('Cannot archive a property that has active leases');
+    if (existing.mode === PropertyMode.CONDO) {
+      const openOwnership = await this.tenantPrisma.client.unitOwnership.findFirst({
+        where: { unit: { propertyId: id }, endDate: null },
+        select: { id: true },
+      });
+      if (openOwnership) throw new ConflictException('Cannot archive a property that has an owner');
+    } else {
+      const activeLease = await this.tenantPrisma.client.lease.findFirst({
+        where: { unit: { propertyId: id }, ...activeLeaseFilter(today) },
+        select: { id: true },
+      });
+      if (activeLease) throw new ConflictException('Cannot archive a property that has active leases');
+    }
 
     const property = await this.tenantPrisma.client.property.update({
       where: { id },
@@ -226,6 +239,7 @@ export class PropertiesService {
       defaultRatePerSqm: property.defaultRatePerSqm == null ? null : property.defaultRatePerSqm.toNumber(),
       billsElectricityByDefault: property.billsElectricityByDefault,
       billsWaterByDefault: property.billsWaterByDefault,
+      mode: property.mode,
       createdAt: property.createdAt,
       updatedAt: property.updatedAt,
     };

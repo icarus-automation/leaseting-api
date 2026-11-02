@@ -50,6 +50,10 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'POST /roles/:roleId/duplicate': ['owner', 'admin'],
   'PATCH /roles/:roleId/active': ['owner', 'admin'],
   'DELETE /roles/:roleId': ['owner', 'admin'],
+  'POST /units/:unitId/ownerships': ['owner', 'admin', 'member'],
+  'POST /units/:unitId/ownerships/resale': ['owner', 'admin', 'member'],
+  'GET /units/:unitId/ownerships': ['owner', 'admin', 'member'],
+  'PATCH /ownerships/:id': ['owner', 'admin', 'member'],
 };
 
 const reflector = new Reflector();

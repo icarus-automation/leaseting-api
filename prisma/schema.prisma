@@ -134,6 +134,7 @@ model Organization {
   residents          Resident[]
   residentDocuments  ResidentDocument[]
   leases           Lease[]
+  unitOwnerships   UnitOwnership[]
   bills            Bill[]
   lateFeeRule      LateFeeRule?
   payments         Payment[]
@@ -292,6 +293,12 @@ model AuditEvent {
 enum PricingBasis {
   FIXED
   PER_SQM
+}
+
+// Chosen when the property is created. A later edit cannot switch it.
+enum PropertyMode {
+  RENTAL
+  CONDO
 }
 
 enum BillType {
@@ -739,6 +746,7 @@ model Property {
   name        String
   addressLine String  @map("address_line")
   city        String
+  mode        PropertyMode
   imageKey          String?  @map("image_key")
   isArchived        Boolean  @default(false) @map("is_archived")
   defaultRatePerSqm Decimal? @map("default_rate_per_sqm") @db.Decimal(12, 2)
@@ -810,6 +818,7 @@ model Unit {
   floor          Floor        @relation(fields: [floorId], references: [id], onDelete: Cascade)
 
   leases      Lease[]
+  ownerships  UnitOwnership[]
   onboardings ResidentOnboarding[]
   maintenanceRequests MaintenanceRequest[]
 
@@ -836,6 +845,7 @@ model Resident {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   leases      Lease[]
+  ownerships  UnitOwnership[]
   bills       Bill[]
   documents   ResidentDocument[]
   onboardings ResidentOnboarding[]
@@ -911,6 +921,42 @@ model Lease {
   @@map("leases")
 }
 
+// A condo sale. Current means endDate is null. History is every other row.
+// The one-open-row rule is the partial index in prisma/rls/tenant-policies.sql.
+// A resale may store the transfer date on the closed endDate and the new
+// startDate together. That shared date is history, not an overlap.
+model UnitOwnership {
+  id        String    @id @default(uuid())
+  startDate DateTime  @map("start_date") @db.Date
+  endDate   DateTime? @map("end_date") @db.Date
+  price     Decimal?  @db.Decimal(12, 2)
+  note      String?
+  // Copied from the property when the ownership is created. A later change
+  // never touches bills already raised.
+  billsElectricity Boolean @default(true) @map("bills_electricity")
+  billsWater       Boolean @default(true) @map("bills_water")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  unitId         String       @map("unit_id")
+  unit           Unit         @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  residentId     String       @map("resident_id")
+  resident       Resident     @relation(fields: [residentId], references: [id], onDelete: Restrict)
+
+  bills Bill[]
+
+  // Lets a bill reference (ownership, resident) the way a lease bill references
+  // (lease, resident).
+  @@unique([id, residentId])
+  @@index([organizationId])
+  @@index([unitId])
+  @@index([residentId])
+  @@map("unit_ownerships")
+}
+
 model Bill {
   id            String     @id @default(uuid())
   type          BillType
@@ -934,17 +980,18 @@ model Bill {
 
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  // A bill belongs to a resident plus exactly one billing source. The only
-  // source today is a lease; unit ownerships join later as a second nullable
-  // source column. The check that exactly one source is set lives in
+  // A bill belongs to a resident plus exactly one billing source: a lease or a
+  // unit ownership. The check that exactly one source is set lives in
   // prisma/rls/tenant-policies.sql. Read a bill's unit or property through
-  // src/modules/bills/bill-source.ts, never through `lease` directly.
+  // src/modules/bills/bill-source.ts, never through `lease` or `ownership` directly.
   residentId     String       @map("resident_id")
   resident       Resident     @relation(fields: [residentId], references: [id], onDelete: Restrict)
   leaseId        String?      @map("lease_id")
   // Keyed on (lease, resident), so a lease's bill always belongs to the
   // lease's own resident.
   lease          Lease?       @relation(fields: [leaseId, residentId], references: [id, residentId], onDelete: Cascade)
+  ownershipId    String?      @map("ownership_id")
+  ownership      UnitOwnership? @relation(fields: [ownershipId, residentId], references: [id, residentId], onDelete: Cascade)
 
   payments    Payment[]
   smsLogs     SmsLog[]
