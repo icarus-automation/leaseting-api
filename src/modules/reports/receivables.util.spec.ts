@@ -15,6 +15,7 @@ const bill = (overrides: Partial<OutstandingBill> = {}): OutstandingBill => {
     residentName: 'Ana Reyes',
     contactNo: '09171234567',
     leaseId: 'lease-1',
+    ownershipId: null,
     unitId: 'unit-1',
     unitNo: '3B',
     propertyName: 'Sunrise Tower',

@@ -11,10 +11,18 @@ import { PaymentsController } from './payments.controller';
 import { PaymentsService } from './payments.service';
 import { RentBillingService } from './rent-billing.service';
 import { UtilityRunsService } from './utility-runs.service';
+import { AssociationDuesBillingService } from './association-dues-billing.service';
 
 @Module({
   imports: [SmsModule, AiModule, LateFeesModule],
   controllers: [BillingRunsController, BillsController, PaymentsController],
-  providers: [BillsService, PaymentsService, RentBillingService, PaymentRemindersService, UtilityRunsService],
+  providers: [
+    BillsService,
+    PaymentsService,
+    RentBillingService,
+    AssociationDuesBillingService,
+    PaymentRemindersService,
+    UtilityRunsService,
+  ],
 })
 export class BillsModule {}

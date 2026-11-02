@@ -36,18 +36,31 @@ export interface SoaResponse {
   statementDate: Date;
   totalDue: Prisma.Decimal;
   smsStatus: SoaSmsStatus;
-  leaseId: string;
+  leaseId: string | null;
+  ownershipId: string | null;
   createdAt: Date;
   lines: SoaLine[];
   lease: {
     id: string;
     resident: { id: string; firstName: string; lastName: string };
     unit: { id: string; unitNo: string; property: { id: string; name: string } };
-  };
+  } | null;
+  ownership: {
+    id: string;
+    resident: { id: string; firstName: string; lastName: string };
+    unit: { id: string; unitNo: string; property: { id: string; name: string } };
+  } | null;
 }
 
-const soaLeaseSelect = {
+const soaSourceSelect = {
   lease: {
+    select: {
+      id: true,
+      resident: { select: { id: true, firstName: true, lastName: true } },
+      unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
+    },
+  },
+  ownership: {
     select: {
       id: true,
       resident: { select: { id: true, firstName: true, lastName: true } },
@@ -56,9 +69,9 @@ const soaLeaseSelect = {
   },
 } as const;
 
-type SoaWithLease = Prisma.SoaStatementGetPayload<{ include: typeof soaLeaseSelect }>;
+type SoaWithSource = Prisma.SoaStatementGetPayload<{ include: typeof soaSourceSelect }>;
 
-function toSoaResponse(statement: SoaWithLease): SoaResponse {
+function toSoaResponse(statement: SoaWithSource): SoaResponse {
   return {
     id: statement.id,
     soaNo: statement.soaNo,
@@ -66,10 +79,20 @@ function toSoaResponse(statement: SoaWithLease): SoaResponse {
     totalDue: statement.totalDue,
     smsStatus: statement.smsStatus,
     leaseId: statement.leaseId,
+    ownershipId: statement.ownershipId,
     createdAt: statement.createdAt,
     lines: statement.lines as unknown as SoaLine[],
     lease: statement.lease,
+    ownership: statement.ownership,
   };
+}
+
+interface StatementSource {
+  kind: 'lease' | 'ownership';
+  id: string;
+  rentCharges: Prisma.JsonValue | null;
+  resident: { id: string; firstName: string; lastName: string; contactNo: string };
+  unit: { unitNo: string; propertyId: string; property: { name: string } };
 }
 
 @Injectable()
@@ -95,18 +118,60 @@ export class SoaService {
       },
     });
     if (!lease) throw new NotFoundException('Lease not found');
-    await this.propertyScope.assertProperty(lease.unit.propertyId);
+    return this.generateForSource(
+      { kind: 'lease', id: lease.id, rentCharges: lease.rentCharges, resident: lease.resident, unit: lease.unit },
+      body,
+      preparedBy,
+    );
+  }
+
+  async generateOwnershipSoa(
+    ownershipId: string,
+    body: GenerateSoaDTO,
+    preparedBy: string,
+  ): Promise<SoaResponse> {
+    const ownership = await this.tenantPrisma.client.unitOwnership.findFirst({
+      where: { id: ownershipId },
+      include: {
+        resident: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
+        unit: { select: { unitNo: true, propertyId: true, property: { select: { name: true } } } },
+      },
+    });
+    if (!ownership) throw new NotFoundException('Ownership not found');
+    return this.generateForSource(
+      {
+        kind: 'ownership',
+        id: ownership.id,
+        rentCharges: null,
+        resident: ownership.resident,
+        unit: ownership.unit,
+      },
+      body,
+      preparedBy,
+    );
+  }
+
+  private async generateForSource(
+    source: StatementSource,
+    body: GenerateSoaDTO,
+    preparedBy: string,
+  ): Promise<SoaResponse> {
+    await this.propertyScope.assertProperty(source.unit.propertyId);
 
     const bills = await this.tenantPrisma.client.bill.findMany({
-      where: { id: { in: body.billIds }, leaseId, status: BillStatus.UNPAID },
+      where: {
+        id: { in: body.billIds },
+        ...(source.kind === 'lease' ? { leaseId: source.id } : { ownershipId: source.id }),
+        status: BillStatus.UNPAID,
+      },
       orderBy: { dueDate: 'asc' },
       include: { payments: CONFIRMED_PAYMENT_AMOUNT_SELECT },
     });
     if (bills.length !== body.billIds.length) {
-      throw new BadRequestException('Every selected bill must be an unpaid bill of this lease');
+      throw new BadRequestException('Every selected bill must be an unpaid bill of this billing account');
     }
 
-    const rentCharges = toRentCharges(lease.rentCharges);
+    const rentCharges = toRentCharges(source.rentCharges);
 
     const lines: SoaLine[] = bills.map((bill) => {
       const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
@@ -173,9 +238,9 @@ export class SoaService {
       organizationName: organization?.name ?? 'Property Management',
       soaNo,
       statementDate: formatDate(statementDate),
-      propertyName: lease.unit.property.name,
-      unitNo: lease.unit.unitNo,
-      residentName: `${lease.resident.firstName} ${lease.resident.lastName}`,
+      propertyName: source.unit.property.name,
+      unitNo: source.unit.unitNo,
+      residentName: `${source.resident.firstName} ${source.resident.lastName}`,
       lines,
       totalDue: totalDue.toFixed(2),
       preparedBy,
@@ -191,19 +256,20 @@ export class SoaService {
       'soa',
     );
 
-    let statement: SoaWithLease;
+    let statement: SoaWithSource;
     try {
       statement = await this.tenantPrisma.client.soaStatement.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
-          leaseId,
+          leaseId: source.kind === 'lease' ? source.id : null,
+          ownershipId: source.kind === 'ownership' ? source.id : null,
           soaNo,
           statementDate,
           totalDue,
           lines: lines as unknown as Prisma.InputJsonArray,
           fileKey,
         },
-        include: soaLeaseSelect,
+        include: soaSourceSelect,
       });
     } catch (error) {
       await this.storage.deleteObject(fileKey);
@@ -211,8 +277,8 @@ export class SoaService {
     }
 
     if (body.sendSms) {
-      const smsStatus = await this.sendSummarySms(statement, lease.resident.contactNo, {
-        unitNo: lease.unit.unitNo,
+      const smsStatus = await this.sendSummarySms(statement, source.resident.contactNo, {
+        unitNo: source.unit.unitNo,
         organizationName: organization?.name ?? 'Property Management',
         dueDate: earliestDueDate(bills.map((bill) => bill.dueDate)),
       });
@@ -226,7 +292,10 @@ export class SoaService {
     const scope = await this.propertyScope.resolve();
     const where: Prisma.SoaStatementWhereInput = scope.soaStatementWhere({
       ...(query.leaseId && { leaseId: query.leaseId }),
-      ...(query.residentId && { lease: { residentId: query.residentId } }),
+      ...(query.ownershipId && { ownershipId: query.ownershipId }),
+      ...(query.residentId && {
+        OR: [{ lease: { residentId: query.residentId } }, { ownership: { residentId: query.residentId } }],
+      }),
     });
 
     const [statements, total] = await Promise.all([
@@ -235,7 +304,7 @@ export class SoaService {
         orderBy: { createdAt: 'desc' },
         skip: (query.page - 1) * query.limit,
         take: query.limit,
-        include: soaLeaseSelect,
+        include: soaSourceSelect,
       }),
       this.tenantPrisma.client.soaStatement.count({ where }),
     ]);
@@ -246,10 +315,15 @@ export class SoaService {
   async openSoaFile(id: string): Promise<{ stream: Readable; fileName: string; contentType: string }> {
     const statement = await this.tenantPrisma.client.soaStatement.findFirst({
       where: { id },
-      include: { lease: { select: { unit: { select: { propertyId: true } } } } },
+      include: {
+        lease: { select: { unit: { select: { propertyId: true } } } },
+        ownership: { select: { unit: { select: { propertyId: true } } } },
+      },
     });
     if (!statement) throw new NotFoundException('Statement not found');
-    await this.propertyScope.assertProperty(statement.lease.unit.propertyId);
+    const unit = statement.lease?.unit ?? statement.ownership?.unit;
+    if (!unit) throw new NotFoundException('Statement billing source not found');
+    await this.propertyScope.assertProperty(unit.propertyId);
 
     const object = await this.storage.getObject(statement.fileKey);
     if (!object) throw new NotFoundException('Statement file is missing from storage');
@@ -260,25 +334,34 @@ export class SoaService {
     const statement = await this.tenantPrisma.client.soaStatement.findFirst({
       where: { id },
       include: {
-        ...soaLeaseSelect,
         lease: {
           select: {
-            ...soaLeaseSelect.lease.select,
+            id: true,
             resident: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
+            unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
+          },
+        },
+        ownership: {
+          select: {
+            id: true,
+            resident: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
+            unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
           },
         },
       },
     });
     if (!statement) throw new NotFoundException('Statement not found');
-    await this.propertyScope.assertProperty(statement.lease.unit.property.id);
+    const source = statement.lease ?? statement.ownership;
+    if (!source) throw new NotFoundException('Statement billing source not found');
+    await this.propertyScope.assertProperty(source.unit.property.id);
 
     const organization = await this.tenantPrisma.client.organization.findUnique({
       where: { id: this.tenantPrisma.organizationId },
       select: { name: true },
     });
 
-    const smsStatus = await this.sendSummarySms(statement, statement.lease.resident.contactNo, {
-      unitNo: statement.lease.unit.unitNo,
+    const smsStatus = await this.sendSummarySms(statement, source.resident.contactNo, {
+      unitNo: source.unit.unitNo,
       organizationName: organization?.name ?? 'Property Management',
       dueDate: null,
     });

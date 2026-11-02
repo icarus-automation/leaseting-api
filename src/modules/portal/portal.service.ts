@@ -34,13 +34,20 @@ export interface PortalMeResponse {
   role: 'resident';
   mustChangePassword: boolean;
   organization: { id: string; name: string; logo: string | null };
-  residence: {
+  residence: ({
     leaseId: string;
     propertyId: string;
     propertyName: string;
     unitId: string;
     unitNo: string;
-  } | null;
+  } | {
+    ownershipId: string;
+    startDate: Date;
+    propertyId: string;
+    propertyName: string;
+    unitId: string;
+    unitNo: string;
+  }) | null;
 }
 
 export interface PortalDashboardResponse {
@@ -85,6 +92,17 @@ export class PortalService {
         unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
       },
     });
+    const ownership = lease
+      ? null
+      : await this.tenantPrisma.client.unitOwnership.findFirst({
+          where: { residentId: ctx.residentId, startDate: { lte: today }, endDate: null },
+          orderBy: { startDate: 'desc' },
+          select: {
+            id: true,
+            startDate: true,
+            unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
+          },
+        });
 
     return {
       residentId: ctx.residentId,
@@ -102,7 +120,16 @@ export class PortalService {
             unitId: lease.unit.id,
             unitNo: lease.unit.unitNo,
           }
-        : null,
+        : ownership
+          ? {
+              ownershipId: ownership.id,
+              startDate: ownership.startDate,
+              propertyId: ownership.unit.property.id,
+              propertyName: ownership.unit.property.name,
+              unitId: ownership.unit.id,
+              unitNo: ownership.unit.unitNo,
+            }
+          : null,
     };
   }
 
@@ -242,6 +269,13 @@ export class PortalService {
             unit: { select: { unitNo: true, property: { select: { id: true, name: true } } } },
           },
         },
+        ownership: {
+          select: {
+            id: true,
+            startDate: true,
+            unit: { select: { unitNo: true, property: { select: { id: true, name: true } } } },
+          },
+        },
       },
     });
     if (!bill) throw new NotFoundException('Bill not found');
@@ -261,7 +295,7 @@ export class PortalService {
       paidAt: bill.paidAt,
       notes: bill.notes,
       utilityDetail: bill.utilityDetail,
-      lease: bill.lease,
+      ...(bill.lease ? { lease: bill.lease } : { ownership: bill.ownership }),
       payments: bill.payments.filter((payment) => payment.voidedAt === null).map(toPaymentResponse),
       submissions: bill.submissions.map((row) => toSubmissionResponse(row)),
     };
@@ -289,11 +323,7 @@ export class PortalService {
             amount: true,
             dueDate: true,
             status: true,
-            lease: {
-              select: {
-                unit: { select: { unitNo: true, property: { select: { id: true, name: true } } } },
-              },
-            },
+            ...billSourceUnitSelect({ unitNo: true, property: { select: { id: true, name: true } } }),
           },
         },
         payment: true,
@@ -314,11 +344,7 @@ export class PortalService {
             amount: true,
             dueDate: true,
             status: true,
-            lease: {
-              select: {
-                unit: { select: { unitNo: true, property: { select: { id: true, name: true } } } },
-              },
-            },
+            ...billSourceUnitSelect({ unitNo: true, property: { select: { id: true, name: true } } }),
           },
         },
         payment: true,
@@ -382,11 +408,22 @@ export class PortalService {
     });
     if (!destination) throw new NotFoundException('Payment destination not found');
 
-    const leases = await this.tenantPrisma.client.lease.findMany({
-      where: { residentId: ctx.residentId, terminatedAt: null },
-      select: { unit: { select: { propertyId: true } } },
-    });
-    const propertyIds = [...new Set(leases.map((lease) => lease.unit.propertyId))];
+    const [leases, ownerships] = await Promise.all([
+      this.tenantPrisma.client.lease.findMany({
+        where: { residentId: ctx.residentId, terminatedAt: null },
+        select: { unit: { select: { propertyId: true } } },
+      }),
+      this.tenantPrisma.client.unitOwnership.findMany({
+        where: { residentId: ctx.residentId, endDate: null },
+        select: { unit: { select: { propertyId: true } } },
+      }),
+    ]);
+    const propertyIds = [
+      ...new Set([
+        ...leases.map((lease) => lease.unit.propertyId),
+        ...ownerships.map((ownership) => ownership.unit.propertyId),
+      ]),
+    ];
     const effective = (
       await Promise.all(propertyIds.map((propertyId) => this.destinations.getEffectiveDestinations(propertyId)))
     ).flat();

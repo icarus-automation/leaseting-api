@@ -155,6 +155,31 @@ describe('PaymentsService', () => {
 
       expect(tx.bill.update).not.toHaveBeenCalled();
     });
+
+    it('records the same payment flow for an ownership bill', async () => {
+      const ownerBill = {
+        ...bill(),
+        leaseId: null,
+        ownershipId: 'ownership-1',
+        lease: null,
+        ownership: { unit: { propertyId: 'property-1' } },
+      };
+      client.bill.findFirst.mockResolvedValue(ownerBill);
+      tx.payment.aggregate.mockResolvedValueOnce(sumOf(40)).mockResolvedValueOnce(sumOf(100));
+      tx.payment.create.mockResolvedValue(payment);
+      tx.bill.findFirstOrThrow.mockResolvedValue(ownerBill);
+      tx.bill.count.mockResolvedValue(0);
+
+      await service.recordPayment('bill-1', body, 'user-1');
+
+      expect(tx.payment.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ billId: 'bill-1' }) as object }),
+      );
+      expect(tx.bill.update).toHaveBeenCalledWith({
+        where: { id: 'bill-1' },
+        data: { status: BillStatus.PAID, paidAt: expect.any(Date) as Date },
+      });
+    });
   });
 
   describe('voidPayment', () => {

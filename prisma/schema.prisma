@@ -27,21 +27,21 @@ model User {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  sessions           Session[]
-  accounts           Account[]
-  members            Member[]
-  invitations        Invitation[]
-  dismissedKitEvents KitEvent[]
-  kitConversations   KitConversation[]
-  residentAccount      ResidentAccount?
-  recordedPayments    Payment[]            @relation("PaymentRecordedBy")
-  voidedPayments      Payment[]            @relation("PaymentVoidedBy")
-  reviewedSubmissions PaymentSubmission[]  @relation("SubmissionReviewedBy")
-  parkingShifts          ParkingShift[]    @relation("ParkingShiftAttendant")
-  confirmedParkingShifts ParkingShift[]    @relation("ParkingShiftConfirmedBy")
-  parkingEntries         ParkingSession[]  @relation("ParkingSessionEntryAttendant")
-  parkingExits           ParkingSession[]  @relation("ParkingSessionExitAttendant")
-  voidedParkingSessions  ParkingSession[]  @relation("ParkingSessionVoidedBy")
+  sessions                    Session[]
+  accounts                    Account[]
+  members                     Member[]
+  invitations                 Invitation[]
+  dismissedKitEvents          KitEvent[]
+  kitConversations            KitConversation[]
+  residentAccount             ResidentAccount?
+  recordedPayments            Payment[]            @relation("PaymentRecordedBy")
+  voidedPayments              Payment[]            @relation("PaymentVoidedBy")
+  reviewedSubmissions         PaymentSubmission[]  @relation("SubmissionReviewedBy")
+  parkingShifts               ParkingShift[]       @relation("ParkingShiftAttendant")
+  confirmedParkingShifts      ParkingShift[]       @relation("ParkingShiftConfirmedBy")
+  parkingEntries              ParkingSession[]     @relation("ParkingSessionEntryAttendant")
+  parkingExits                ParkingSession[]     @relation("ParkingSessionExitAttendant")
+  voidedParkingSessions       ParkingSession[]     @relation("ParkingSessionVoidedBy")
   startedMaintenanceRequests  MaintenanceRequest[] @relation("MaintenanceRequestStartedBy")
   resolvedMaintenanceRequests MaintenanceRequest[] @relation("MaintenanceRequestResolvedBy")
 
@@ -113,11 +113,11 @@ model Organization {
 
   createdAt DateTime @default(now()) @map("created_at")
 
-  members          Member[]
-  invitations      Invitation[]
-  roles            OrganizationRole[]
-  propertyTypes    PropertyType[]
-  chargeItems      ChargeItem[]
+  members                     Member[]
+  invitations                 Invitation[]
+  roles                       OrganizationRole[]
+  propertyTypes               PropertyType[]
+  chargeItems                 ChargeItem[]
   vehicleTypes                VehicleType[]
   ratePlans                   RatePlan[]
   ratePlanAmounts             RatePlanAmount[]
@@ -128,28 +128,28 @@ model Organization {
   parkingTerminals            ParkingTerminal[]
   parkingShifts               ParkingShift[]
   parkingSessions             ParkingSession[]
-  properties       Property[]
-  floors           Floor[]
-  units            Unit[]
-  residents          Resident[]
-  residentDocuments  ResidentDocument[]
-  leases           Lease[]
-  unitOwnerships   UnitOwnership[]
-  bills            Bill[]
-  lateFeeRule      LateFeeRule?
-  payments         Payment[]
-  soaStatements    SoaStatement[]
-  smsLogs          SmsLog[]
-  onboardings      ResidentOnboarding[]
-  kitEvents        KitEvent[]
-  kitConversations KitConversation[]
-  kitMessages      KitMessage[]
-  kitDocuments         KitDocument[]
-  kitAiCalls           KitAiCall[]
-  residentAccounts       ResidentAccount[]
-  paymentDestinations  PaymentDestination[]
-  paymentSubmissions   PaymentSubmission[]
-  maintenanceRequests  MaintenanceRequest[]
+  properties                  Property[]
+  floors                      Floor[]
+  units                       Unit[]
+  residents                   Resident[]
+  residentDocuments           ResidentDocument[]
+  leases                      Lease[]
+  unitOwnerships              UnitOwnership[]
+  bills                       Bill[]
+  lateFeeRule                 LateFeeRule?
+  payments                    Payment[]
+  soaStatements               SoaStatement[]
+  smsLogs                     SmsLog[]
+  onboardings                 ResidentOnboarding[]
+  kitEvents                   KitEvent[]
+  kitConversations            KitConversation[]
+  kitMessages                 KitMessage[]
+  kitDocuments                KitDocument[]
+  kitAiCalls                  KitAiCall[]
+  residentAccounts            ResidentAccount[]
+  paymentDestinations         PaymentDestination[]
+  paymentSubmissions          PaymentSubmission[]
+  maintenanceRequests         MaintenanceRequest[]
 
   @@map("organizations")
 }
@@ -190,11 +190,11 @@ model Member {
 }
 
 model Invitation {
-  id        String   @id @default(uuid())
-  email     String
-  role      String?
-  status    String   @default("pending")
-  expiresAt DateTime @map("expires_at")
+  id          String   @id @default(uuid())
+  email       String
+  role        String?
+  status      String   @default("pending")
+  expiresAt   DateTime @map("expires_at")
   // The property limits the membership gets on accept. Empty means every property.
   propertyIds String[] @default([]) @map("property_ids")
 
@@ -513,13 +513,13 @@ model VehicleType {
 }
 
 model RatePlan {
-  id            String              @id @default(uuid())
-  name          String
-  billingBasis  ParkingBillingBasis @map("billing_basis")
-  increment     Int                 @default(1)
-  windowStartMinute Int?            @map("window_start_minute")
-  windowEndMinute   Int?            @map("window_end_minute")
-  isArchived    Boolean             @default(false) @map("is_archived")
+  id                String              @id @default(uuid())
+  name              String
+  billingBasis      ParkingBillingBasis @map("billing_basis")
+  increment         Int                 @default(1)
+  windowStartMinute Int?                @map("window_start_minute")
+  windowEndMinute   Int?                @map("window_end_minute")
+  isArchived        Boolean             @default(false) @map("is_archived")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -527,11 +527,11 @@ model RatePlan {
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
-  amounts                 RatePlanAmount[]
-  durationTiers           RatePlanDurationTier[]
-  overtimeAmounts         RatePlanOvertimeAmount[]
-  parkingSessions         ParkingSession[] @relation("ParkingSessionRatePlan")
-  defaultForParkingRules  ParkingRules[]   @relation("ParkingRulesDefaultTransientPlan")
+  amounts                RatePlanAmount[]
+  durationTiers          RatePlanDurationTier[]
+  overtimeAmounts        RatePlanOvertimeAmount[]
+  parkingSessions        ParkingSession[]         @relation("ParkingSessionRatePlan")
+  defaultForParkingRules ParkingRules[]           @relation("ParkingRulesDefaultTransientPlan")
 
   @@unique([organizationId, name])
   @@index([organizationId])
@@ -619,18 +619,18 @@ model RatePlanOvertimeAmount {
 }
 
 model ParkingRules {
-  id                         String               @id @default(uuid())
-  graceMinutes               Int                  @default(0) @map("grace_minutes")
-  roundingMode               ParkingRoundingMode  @default(CEIL) @map("rounding_mode")
-  lostTicketFee              Decimal?             @map("lost_ticket_fee") @db.Decimal(12, 2)
-  defaultTransientRatePlanId String?              @map("default_transient_rate_plan_id")
+  id                         String              @id @default(uuid())
+  graceMinutes               Int                 @default(0) @map("grace_minutes")
+  roundingMode               ParkingRoundingMode @default(CEIL) @map("rounding_mode")
+  lostTicketFee              Decimal?            @map("lost_ticket_fee") @db.Decimal(12, 2)
+  defaultTransientRatePlanId String?             @map("default_transient_rate_plan_id")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  organizationId             String       @unique @map("organization_id")
-  organization               Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  defaultTransientRatePlan   RatePlan?    @relation("ParkingRulesDefaultTransientPlan", fields: [defaultTransientRatePlanId], references: [id], onDelete: SetNull)
+  organizationId           String       @unique @map("organization_id")
+  organization             Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  defaultTransientRatePlan RatePlan?    @relation("ParkingRulesDefaultTransientPlan", fields: [defaultTransientRatePlanId], references: [id], onDelete: SetNull)
 
   @@index([defaultTransientRatePlanId])
   @@map("parking_rules")
@@ -742,18 +742,24 @@ model ParkingSession {
 }
 
 model Property {
-  id          String  @id @default(uuid())
-  name        String
-  addressLine String  @map("address_line")
-  city        String
-  mode        PropertyMode
-  imageKey          String?  @map("image_key")
-  isArchived        Boolean  @default(false) @map("is_archived")
-  defaultRatePerSqm Decimal? @map("default_rate_per_sqm") @db.Decimal(12, 2)
+  id                        String       @id @default(uuid())
+  name                      String
+  addressLine               String       @map("address_line")
+  city                      String
+  mode                      PropertyMode
+  imageKey                  String?      @map("image_key")
+  isArchived                Boolean      @default(false) @map("is_archived")
+  defaultRatePerSqm         Decimal?     @map("default_rate_per_sqm") @db.Decimal(12, 2)
+  // Condo association-dues defaults. The applicable amount is snapshotted on
+  // each generated bill, so changing these settings never rewrites old bills.
+  duesPricingBasis          PricingBasis @default(FIXED) @map("dues_pricing_basis")
+  duesAmount                Decimal?     @map("dues_amount") @db.Decimal(12, 2)
+  duesRatePerSqm            Decimal?     @map("dues_rate_per_sqm") @db.Decimal(12, 2)
+  duesDueDay                Int          @default(1) @map("dues_due_day")
   // Whether Leaseting bills a new lease's electricity and water here. A lease
   // copies these when it is created and keeps its own setting from then on.
-  billsElectricityByDefault Boolean @default(true) @map("bills_electricity_by_default")
-  billsWaterByDefault       Boolean @default(true) @map("bills_water_by_default")
+  billsElectricityByDefault Boolean      @default(true) @map("bills_electricity_by_default")
+  billsWaterByDefault       Boolean      @default(true) @map("bills_water_by_default")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -797,15 +803,15 @@ model Floor {
 }
 
 model Unit {
-  id             String   @id @default(uuid())
+  id                 String       @id @default(uuid())
   unitNo             String       @map("unit_no")
   monthlyRent        Decimal?     @map("monthly_rent") @db.Decimal(12, 2)
   pricingBasis       PricingBasis @default(FIXED) @map("pricing_basis")
   floorAreaSqm       Decimal?     @map("floor_area_sqm") @db.Decimal(10, 2)
   ratePerSqmOverride Decimal?     @map("rate_per_sqm_override") @db.Decimal(12, 2)
   mapCoordinates     Json?        @map("map_coordinates")
-  notes          String?
-  isArchived     Boolean  @default(false) @map("is_archived")
+  notes              String?
+  isArchived         Boolean      @default(false) @map("is_archived")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -817,9 +823,9 @@ model Unit {
   floorId        String       @map("floor_id")
   floor          Floor        @relation(fields: [floorId], references: [id], onDelete: Cascade)
 
-  leases      Lease[]
-  ownerships  UnitOwnership[]
-  onboardings ResidentOnboarding[]
+  leases              Lease[]
+  ownerships          UnitOwnership[]
+  onboardings         ResidentOnboarding[]
   maintenanceRequests MaintenanceRequest[]
 
   @@unique([propertyId, unitNo])
@@ -844,13 +850,13 @@ model Resident {
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
-  leases      Lease[]
-  ownerships  UnitOwnership[]
-  bills       Bill[]
-  documents   ResidentDocument[]
-  onboardings ResidentOnboarding[]
-  account     ResidentAccount?
-  submissions PaymentSubmission[]
+  leases              Lease[]
+  ownerships          UnitOwnership[]
+  bills               Bill[]
+  documents           ResidentDocument[]
+  onboardings         ResidentOnboarding[]
+  account             ResidentAccount?
+  submissions         PaymentSubmission[]
   maintenanceRequests MaintenanceRequest[]
 
   @@index([organizationId])
@@ -869,8 +875,8 @@ model ResidentDocument {
 
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  residentId       String       @map("resident_id")
-  resident         Resident       @relation(fields: [residentId], references: [id], onDelete: Cascade)
+  residentId     String       @map("resident_id")
+  resident       Resident     @relation(fields: [residentId], references: [id], onDelete: Cascade)
 
   @@index([organizationId])
   @@index([residentId])
@@ -878,23 +884,23 @@ model ResidentDocument {
 }
 
 model Lease {
-  id           String    @id @default(uuid())
-  startDate    DateTime  @map("start_date") @db.Date
-  endDate      DateTime  @map("end_date") @db.Date
+  id               String       @id @default(uuid())
+  startDate        DateTime     @map("start_date") @db.Date
+  endDate          DateTime     @map("end_date") @db.Date
   monthlyRent      Decimal      @map("monthly_rent") @db.Decimal(12, 2)
-  rentPricingBasis PricingBasis  @default(FIXED) @map("rent_pricing_basis")
+  rentPricingBasis PricingBasis @default(FIXED) @map("rent_pricing_basis")
   rentFloorAreaSqm Decimal?     @map("rent_floor_area_sqm") @db.Decimal(10, 2)
   rentRatePerSqm   Decimal?     @map("rent_rate_per_sqm") @db.Decimal(12, 2)
   dueDay           Int          @map("due_day")
-  rentCharges  Json?     @map("rent_charges")
-  terminatedAt DateTime? @map("terminated_at")
-  notes        String?
+  rentCharges      Json?        @map("rent_charges")
+  terminatedAt     DateTime?    @map("terminated_at")
+  notes            String?
   // Whether Leaseting bills this lease's electricity and water. A utility run
   // lists only the leases that bill that utility. Set from the property's
   // defaults when the lease is created; changing it never touches bills
   // already raised.
-  billsElectricity Boolean @default(true) @map("bills_electricity")
-  billsWater       Boolean @default(true) @map("bills_water")
+  billsElectricity Boolean      @default(true) @map("bills_electricity")
+  billsWater       Boolean      @default(true) @map("bills_water")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -903,13 +909,13 @@ model Lease {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   unitId         String       @map("unit_id")
   unit           Unit         @relation(fields: [unitId], references: [id], onDelete: Restrict)
-  residentId       String       @map("resident_id")
-  resident         Resident       @relation(fields: [residentId], references: [id], onDelete: Restrict)
+  residentId     String       @map("resident_id")
+  resident       Resident     @relation(fields: [residentId], references: [id], onDelete: Restrict)
 
-  bills         Bill[]
-  soaStatements SoaStatement[]
-  onboardings   ResidentOnboarding[]
-  submissions   PaymentSubmission[]
+  bills               Bill[]
+  soaStatements       SoaStatement[]
+  onboardings         ResidentOnboarding[]
+  submissions         PaymentSubmission[]
   maintenanceRequests MaintenanceRequest[]
 
   // Lets a bill reference (lease, resident) so a lease's bills always belong
@@ -926,15 +932,15 @@ model Lease {
 // A resale may store the transfer date on the closed endDate and the new
 // startDate together. That shared date is history, not an overlap.
 model UnitOwnership {
-  id        String    @id @default(uuid())
-  startDate DateTime  @map("start_date") @db.Date
-  endDate   DateTime? @map("end_date") @db.Date
-  price     Decimal?  @db.Decimal(12, 2)
-  note      String?
+  id               String    @id @default(uuid())
+  startDate        DateTime  @map("start_date") @db.Date
+  endDate          DateTime? @map("end_date") @db.Date
+  price            Decimal?  @db.Decimal(12, 2)
+  note             String?
   // Copied from the property when the ownership is created. A later change
   // never touches bills already raised.
-  billsElectricity Boolean @default(true) @map("bills_electricity")
-  billsWater       Boolean @default(true) @map("bills_water")
+  billsElectricity Boolean   @default(true) @map("bills_electricity")
+  billsWater       Boolean   @default(true) @map("bills_water")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -946,7 +952,9 @@ model UnitOwnership {
   residentId     String       @map("resident_id")
   resident       Resident     @relation(fields: [residentId], references: [id], onDelete: Restrict)
 
-  bills Bill[]
+  bills         Bill[]
+  soaStatements SoaStatement[]
+  submissions   PaymentSubmission[]
 
   // Lets a bill reference (ownership, resident) the way a lease bill references
   // (lease, resident).
@@ -958,39 +966,39 @@ model UnitOwnership {
 }
 
 model Bill {
-  id            String     @id @default(uuid())
-  type          BillType
-  amount        Decimal    @db.Decimal(12, 2)
-  dueDate       DateTime   @map("due_date") @db.Date
-  status        BillStatus @default(UNPAID)
-  paidAt        DateTime?  @map("paid_at")
-  notes         String?
-  utilityDetail Json?      @map("utility_detail")
+  id               String     @id @default(uuid())
+  type             BillType
+  amount           Decimal    @db.Decimal(12, 2)
+  dueDate          DateTime   @map("due_date") @db.Date
+  status           BillStatus @default(UNPAID)
+  paidAt           DateTime?  @map("paid_at")
+  notes            String?
+  utilityDetail    Json?      @map("utility_detail")
   // Set on rent and utility bills. The one-bill-per-source-type-and-period
   // guard lives in prisma/rls/tenant-policies.sql (Prisma has no partial
   // index); bills without a period, such as manual charges, are not limited.
-  billingPeriod DateTime?  @map("billing_period") @db.Date
-  chargeName    String?    @map("charge_name")
-  sourceRentBillId String? @unique @map("source_rent_bill_id")
-  sourceRentBill   Bill?   @relation("BillLateFee", fields: [sourceRentBillId], references: [id], onDelete: SetNull)
-  lateFeeBill      Bill?   @relation("BillLateFee")
+  billingPeriod    DateTime?  @map("billing_period") @db.Date
+  chargeName       String?    @map("charge_name")
+  sourceRentBillId String?    @unique @map("source_rent_bill_id")
+  sourceRentBill   Bill?      @relation("BillLateFee", fields: [sourceRentBillId], references: [id], onDelete: SetNull)
+  lateFeeBill      Bill?      @relation("BillLateFee")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  organizationId String       @map("organization_id")
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  organizationId String         @map("organization_id")
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   // A bill belongs to a resident plus exactly one billing source: a lease or a
   // unit ownership. The check that exactly one source is set lives in
   // prisma/rls/tenant-policies.sql. Read a bill's unit or property through
   // src/modules/bills/bill-source.ts, never through `lease` or `ownership` directly.
-  residentId     String       @map("resident_id")
-  resident       Resident     @relation(fields: [residentId], references: [id], onDelete: Restrict)
-  leaseId        String?      @map("lease_id")
+  residentId     String         @map("resident_id")
+  resident       Resident       @relation(fields: [residentId], references: [id], onDelete: Restrict)
+  leaseId        String?        @map("lease_id")
   // Keyed on (lease, resident), so a lease's bill always belongs to the
   // lease's own resident.
-  lease          Lease?       @relation(fields: [leaseId, residentId], references: [id, residentId], onDelete: Cascade)
-  ownershipId    String?      @map("ownership_id")
+  lease          Lease?         @relation(fields: [leaseId, residentId], references: [id, residentId], onDelete: Cascade)
+  ownershipId    String?        @map("ownership_id")
   ownership      UnitOwnership? @relation(fields: [ownershipId, residentId], references: [id, residentId], onDelete: Cascade)
 
   payments    Payment[]
@@ -1009,25 +1017,25 @@ model Payment {
   amount      Decimal       @db.Decimal(12, 2)
   paidOn      DateTime      @map("paid_on") @db.Date
   method      PaymentMethod
-  referenceNo String?      @map("reference_no")
+  referenceNo String?       @map("reference_no")
   notes       String?
-  receiptKey  String?      @map("receipt_key")
+  receiptKey  String?       @map("receipt_key")
   source      PaymentSource @default(LEGACY)
-  voidedAt    DateTime?    @map("voided_at")
-  voidReason  String?     @map("void_reason")
+  voidedAt    DateTime?     @map("voided_at")
+  voidReason  String?       @map("void_reason")
 
   createdAt DateTime @default(now()) @map("created_at")
 
-  organizationId String       @map("organization_id")
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  billId         String       @map("bill_id")
-  bill           Bill         @relation(fields: [billId], references: [id], onDelete: Cascade)
-  createdByUserId String?    @map("created_by_user_id")
-  createdBy      User?       @relation("PaymentRecordedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
-  voidedByUserId String?     @map("voided_by_user_id")
-  voidedBy       User?        @relation("PaymentVoidedBy", fields: [voidedByUserId], references: [id], onDelete: SetNull)
-  submissionId   String?     @unique @map("submission_id")
-  submission     PaymentSubmission? @relation(fields: [submissionId], references: [id], onDelete: SetNull)
+  organizationId  String             @map("organization_id")
+  organization    Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  billId          String             @map("bill_id")
+  bill            Bill               @relation(fields: [billId], references: [id], onDelete: Cascade)
+  createdByUserId String?            @map("created_by_user_id")
+  createdBy       User?              @relation("PaymentRecordedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  voidedByUserId  String?            @map("voided_by_user_id")
+  voidedBy        User?              @relation("PaymentVoidedBy", fields: [voidedByUserId], references: [id], onDelete: SetNull)
+  submissionId    String?            @unique @map("submission_id")
+  submission      PaymentSubmission? @relation(fields: [submissionId], references: [id], onDelete: SetNull)
 
   @@index([organizationId])
   @@index([billId])
@@ -1037,19 +1045,19 @@ model Payment {
 }
 
 model ResidentAccount {
-  id                  String              @id @default(uuid())
-  status              ResidentAccountStatus @default(ACTIVE)
-  mustChangePassword  Boolean             @default(true) @map("must_change_password")
-  activatedAt         DateTime            @default(now()) @map("activated_at")
-  disabledAt          DateTime?          @map("disabled_at")
+  id                 String                @id @default(uuid())
+  status             ResidentAccountStatus @default(ACTIVE)
+  mustChangePassword Boolean               @default(true) @map("must_change_password")
+  activatedAt        DateTime              @default(now()) @map("activated_at")
+  disabledAt         DateTime?             @map("disabled_at")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  residentId       String       @unique @map("resident_id")
-  resident         Resident       @relation(fields: [residentId], references: [id], onDelete: Restrict)
+  residentId     String       @unique @map("resident_id")
+  resident       Resident     @relation(fields: [residentId], references: [id], onDelete: Restrict)
   userId         String       @unique @map("user_id")
   user           User         @relation(fields: [userId], references: [id], onDelete: Restrict)
 
@@ -1059,13 +1067,13 @@ model ResidentAccount {
 
 model PaymentDestination {
   id            String        @id @default(uuid())
-  displayName   String         @map("display_name")
+  displayName   String        @map("display_name")
   method        PaymentMethod
-  accountName   String         @map("account_name")
-  accountNumber String         @map("account_number")
-  qrImageKey    String         @map("qr_image_key")
+  accountName   String        @map("account_name")
+  accountNumber String        @map("account_number")
+  qrImageKey    String        @map("qr_image_key")
   instructions  String?
-  isEnabled     Boolean        @default(true) @map("is_enabled")
+  isEnabled     Boolean       @default(true) @map("is_enabled")
   displayOrder  Int           @default(0) @map("display_order")
 
   createdAt DateTime @default(now()) @map("created_at")
@@ -1084,44 +1092,47 @@ model PaymentDestination {
 }
 
 model PaymentSubmission {
-  id     String                   @id @default(uuid())
-  status PaymentSubmissionStatus @default(PENDING_REVIEW)
-  amount Decimal                  @db.Decimal(12, 2)
-  paidOn DateTime                 @map("paid_on") @db.Date
-  referenceNo String?           @map("reference_no")
-  residentNote  String?           @map("resident_note")
-  proofKey    String             @map("proof_key")
-  proofMime   String             @map("proof_mime")
-  proofBytes  Int               @map("proof_bytes")
-  destinationName String        @map("destination_name")
-  accountName     String        @map("account_name")
-  accountNumber   String        @map("account_number")
-  rejectionReason String?      @map("rejection_reason")
-  reviewedAt      DateTime?    @map("reviewed_at")
-  cancelledAt     DateTime?    @map("cancelled_at")
-  idempotencyKey  String?       @map("idempotency_key")
+  id              String                  @id @default(uuid())
+  status          PaymentSubmissionStatus @default(PENDING_REVIEW)
+  amount          Decimal                 @db.Decimal(12, 2)
+  paidOn          DateTime                @map("paid_on") @db.Date
+  referenceNo     String?                 @map("reference_no")
+  residentNote    String?                 @map("resident_note")
+  proofKey        String                  @map("proof_key")
+  proofMime       String                  @map("proof_mime")
+  proofBytes      Int                     @map("proof_bytes")
+  destinationName String                  @map("destination_name")
+  accountName     String                  @map("account_name")
+  accountNumber   String                  @map("account_number")
+  rejectionReason String?                 @map("rejection_reason")
+  reviewedAt      DateTime?               @map("reviewed_at")
+  cancelledAt     DateTime?               @map("cancelled_at")
+  idempotencyKey  String?                 @map("idempotency_key")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  organizationId String       @map("organization_id")
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  residentId       String       @map("resident_id")
-  resident         Resident       @relation(fields: [residentId], references: [id], onDelete: Restrict)
-  leaseId        String       @map("lease_id")
-  lease          Lease        @relation(fields: [leaseId], references: [id], onDelete: Restrict)
-  billId         String       @map("bill_id")
-  bill           Bill         @relation(fields: [billId], references: [id], onDelete: Restrict)
-  destinationId String?      @map("destination_id")
-  destination    PaymentDestination? @relation(fields: [destinationId], references: [id], onDelete: SetNull)
-  reviewedByUserId String?   @map("reviewed_by_user_id")
-  reviewedBy     User?       @relation("SubmissionReviewedBy", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
-  payment        Payment?
+  organizationId   String              @map("organization_id")
+  organization     Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  residentId       String              @map("resident_id")
+  resident         Resident            @relation(fields: [residentId], references: [id], onDelete: Restrict)
+  leaseId          String?             @map("lease_id")
+  lease            Lease?              @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  ownershipId      String?             @map("ownership_id")
+  ownership        UnitOwnership?      @relation(fields: [ownershipId], references: [id], onDelete: Restrict)
+  billId           String              @map("bill_id")
+  bill             Bill                @relation(fields: [billId], references: [id], onDelete: Restrict)
+  destinationId    String?             @map("destination_id")
+  destination      PaymentDestination? @relation(fields: [destinationId], references: [id], onDelete: SetNull)
+  reviewedByUserId String?             @map("reviewed_by_user_id")
+  reviewedBy       User?               @relation("SubmissionReviewedBy", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
+  payment          Payment?
 
   @@unique([residentId, idempotencyKey])
   @@index([organizationId, status])
   @@index([billId, status])
   @@index([residentId, createdAt])
+  @@index([ownershipId])
   @@map("payment_submissions")
 }
 
@@ -1142,8 +1153,8 @@ model MaintenanceRequest {
 
   organizationId   String       @map("organization_id")
   organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  residentId         String       @map("resident_id")
-  resident           Resident       @relation(fields: [residentId], references: [id], onDelete: Restrict)
+  residentId       String       @map("resident_id")
+  resident         Resident     @relation(fields: [residentId], references: [id], onDelete: Restrict)
   leaseId          String       @map("lease_id")
   lease            Lease        @relation(fields: [leaseId], references: [id], onDelete: Restrict)
   unitId           String       @map("unit_id")
@@ -1174,16 +1185,19 @@ model SoaStatement {
 
   createdAt DateTime @default(now()) @map("created_at")
 
-  organizationId String       @map("organization_id")
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  leaseId        String       @map("lease_id")
-  lease          Lease        @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  organizationId String         @map("organization_id")
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  leaseId        String?        @map("lease_id")
+  lease          Lease?         @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  ownershipId    String?        @map("ownership_id")
+  ownership      UnitOwnership? @relation(fields: [ownershipId], references: [id], onDelete: Restrict)
 
   smsLogs SmsLog[]
 
   @@unique([organizationId, soaNo])
   @@index([organizationId])
   @@index([leaseId])
+  @@index([ownershipId])
   @@map("soa_statements")
 }
 
@@ -1207,8 +1221,8 @@ model ResidentOnboarding {
 
   organizationId String       @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  residentId       String?      @map("resident_id")
-  resident         Resident?      @relation(fields: [residentId], references: [id], onDelete: SetNull)
+  residentId     String?      @map("resident_id")
+  resident       Resident?    @relation(fields: [residentId], references: [id], onDelete: SetNull)
   unitId         String?      @map("unit_id")
   unit           Unit?        @relation(fields: [unitId], references: [id], onDelete: SetNull)
   leaseId        String?      @map("lease_id")
@@ -1353,7 +1367,7 @@ model KitAiCall {
   costUsd Decimal? @map("cost_usd") @db.Decimal(12, 6)
 
   latencyMs Int @map("latency_ms")
-  attempts Int @default(1)
+  attempts  Int @default(1)
 
   detail String?
 

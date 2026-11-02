@@ -1,6 +1,6 @@
 import { BillStatus, BillType, PaymentMethod, Prisma, SmsLogStatus } from '@prisma/client';
 
-import { leaseBillSource } from '../../src/modules/bills/bill-source';
+import { leaseBillSource, ownershipBillSource } from '../../src/modules/bills/bill-source';
 import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.util';
 import { ReminderBill, buildReminderBody } from '../../src/modules/bills/payment-reminders.service';
 import { UtilityDetailDTO } from '../../src/modules/bills/dto/utility-detail.dto';
@@ -205,14 +205,14 @@ export async function billMonths(
 
 export async function billUtility(
   ctx: SeedContext,
-  lease: { id: string; residentId: string; dueDay: number },
+  account: { id: string; residentId: string; dueDay: number; sourceKind?: 'ownership' },
   type: BillType,
   period: Date,
   detail: UtilityDetailDTO,
   paidOn?: Date,
 ): Promise<void> {
   const breakdown = computeUtilityBreakdown(detail);
-  const dueDate = rentDueDate(period, lease.dueDay);
+  const dueDate = rentDueDate(period, account.dueDay);
   const now = new Date();
   const readOn = addDaysUtc(dueDate, -4);
   const createdAt = readOn > now ? now : readOn;
@@ -220,7 +220,7 @@ export async function billUtility(
   const bill = await ctx.tx.bill.create({
     data: {
       organizationId: ctx.organizationId,
-      ...leaseBillSource(lease),
+      ...(account.sourceKind === 'ownership' ? ownershipBillSource(account) : leaseBillSource(account)),
       type,
       amount: breakdown.netDue,
       dueDate,

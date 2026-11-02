@@ -126,8 +126,9 @@ describe('PropertyScope', () => {
           {},
           {
             OR: [
-              { leases: { none: {} } },
+              { AND: [{ leases: { none: {} } }, { ownerships: { none: {} } }] },
               { leases: { some: { unit: { propertyId: inA } } } },
+              { ownerships: { some: { unit: { propertyId: inA } } } },
               { onboardings: { some: { unit: { propertyId: inA } } } },
             ],
           },

@@ -22,7 +22,7 @@ export function leaseBillSource(lease: { id: string; residentId: string }): Bill
   return { residentId: lease.residentId, leaseId: lease.id, ownershipId: null };
 }
 
-/** The resident and source of a bill raised under an ownership. No writer calls this yet. */
+/** The resident and source of a bill raised under a unit ownership. */
 export function ownershipBillSource(ownership: { id: string; residentId: string }): BillSourceColumns {
   return { residentId: ownership.residentId, leaseId: null, ownershipId: ownership.id };
 }
@@ -56,8 +56,7 @@ export function billSourceUnitWhere(unit: Prisma.UnitWhereInput): Prisma.BillWhe
 }
 
 /**
- * The lease behind a bill, for features that are still lease-bound, such as a
- * payment submission recording its lease.
+ * The lease behind a bill, for the few features that remain lease-only.
  */
 export function leaseSourceId(bill: { leaseId: string | null }): string {
   if (bill.leaseId) return bill.leaseId;

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { BillStatus, BillType, LateFeeBasis, PaymentMethod, PricingBasis, Prisma, PropertyMode, ResidentAccountStatus } from '@prisma/client';
 
-import { billSourceOf, billSourceUnitWhere } from '../../src/modules/bills/bill-source';
+import { billSourceOf, billSourceUnitWhere, ownershipBillSource } from '../../src/modules/bills/bill-source';
 import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.util';
 import { createCredentialUser } from '../../src/core/auth/provisioning';
 import { env } from '../../src/core/config/env.config';
@@ -784,6 +784,11 @@ export async function seedCondoProperty(): Promise<void> {
         addressLine: '48 Mariposa Street',
         city: 'Makati',
         mode: PropertyMode.CONDO,
+        duesPricingBasis: PricingBasis.FIXED,
+        duesAmount: 2500,
+        duesDueDay: 10,
+        billsElectricityByDefault: true,
+        billsWaterByDefault: true,
         createdAt: today,
       },
     });
@@ -805,6 +810,7 @@ export async function seedCondoProperty(): Promise<void> {
           propertyId: property.id,
           floorId: floor.id,
           unitNo,
+          floorAreaSqm: unitNo === '305' ? 62 : 48,
           createdAt: today,
         },
       });
@@ -854,6 +860,7 @@ export async function seedCondoProperty(): Promise<void> {
       startDate: Date,
       endDate: Date | null,
       price: number,
+      utilities: Partial<LeaseUtilityBilling> = {},
     ) =>
       tx.unitOwnership.create({
         data: {
@@ -863,14 +870,74 @@ export async function seedCondoProperty(): Promise<void> {
           startDate,
           endDate,
           price,
+          billsElectricity: utilities.billsElectricity,
+          billsWater: utilities.billsWater,
           createdAt: startDate,
         },
       });
 
-    await sell('301', elena.id, purchased, null, 4200000);
-    await sell('303', paolo.id, purchased, null, 3900000);
-    await sell('302', liza.id, purchased, transfer, 4500000);
+    const elenaOwnership = await sell('301', elena.id, purchased, null, 4200000);
+    const paoloOwnership = await sell('303', paolo.id, purchased, null, 3900000, {
+      billsElectricity: false,
+      billsWater: false,
+    });
+    const lizaOwnership = await sell('302', liza.id, purchased, transfer, 4500000);
     await sell('302', miguel.id, transfer, null, 5100000);
+
+    const billDues = async (
+      ownership: { id: string; residentId: string },
+      period: Date,
+      paidOn?: Date,
+    ): Promise<void> => {
+      const dueDate = rentDueDate(period, property.duesDueDay);
+      const paid = paidOn !== undefined;
+      const bill = await tx.bill.create({
+        data: {
+          organizationId: organization.id,
+          ...ownershipBillSource(ownership),
+          type: BillType.ASSOCIATION_DUES,
+          amount: property.duesAmount!,
+          dueDate,
+          billingPeriod: period,
+          status: paid ? BillStatus.PAID : BillStatus.UNPAID,
+          paidAt: paidOn ?? null,
+          createdAt: addDaysUtc(dueDate, -7),
+        },
+      });
+      if (paidOn) {
+        await tx.payment.create({
+          data: {
+            organizationId: organization.id,
+            billId: bill.id,
+            amount: property.duesAmount!,
+            paidOn,
+            method: PaymentMethod.CASH,
+            notes: 'Seeded condo association dues payment',
+          },
+        });
+      }
+    };
+
+    const twoMonthsAgo = periodOf(monthsBefore(today, 2));
+    const previousMonth = periodOf(monthsBefore(today, 1));
+    const currentMonth = periodOf(today);
+    await billDues(elenaOwnership, twoMonthsAgo, addDaysUtc(rentDueDate(twoMonthsAgo, property.duesDueDay), 2));
+    await billDues(elenaOwnership, previousMonth, addDaysUtc(rentDueDate(previousMonth, property.duesDueDay), 1));
+    await billDues(elenaOwnership, currentMonth);
+    await billDues(paoloOwnership, twoMonthsAgo, addDaysUtc(rentDueDate(twoMonthsAgo, property.duesDueDay), 3));
+    await billDues(paoloOwnership, previousMonth); // overdue owner: sold unit renders red
+    await billDues(lizaOwnership, previousMonth); // remains with the seller after resale
+
+    await billUtility(
+      ctx,
+      { id: elenaOwnership.id, residentId: elena.id, dueDay: property.duesDueDay, sourceKind: 'ownership' },
+      BillType.WATER,
+      previousMonth,
+      water(...usagePeriod(previousMonth), 108, 114),
+      addDaysUtc(rentDueDate(previousMonth, property.duesDueDay), 2),
+    );
+
+    await provisionResidenceCare(tx, organization.id, elena, 'elena.cruz@gmail.com', 'elena301owner');
   });
 
   console.log(`Seeded "${MARIPOSA}" for "${ORG_SLUG}".`);

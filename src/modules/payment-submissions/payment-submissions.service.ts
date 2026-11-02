@@ -19,7 +19,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
-import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere, leaseSourceId } from '../bills/bill-source';
+import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
 import {
   lockBill,
   recomputeBillSettlement,
@@ -46,7 +46,8 @@ export interface PaymentSubmissionResponse {
   reviewedByUserId: string | null;
   cancelledAt: Date | null;
   billId: string;
-  leaseId: string;
+  leaseId: string | null;
+  ownershipId: string | null;
   residentId: string;
   paymentId: string | null;
   createdAt: Date;
@@ -56,7 +57,6 @@ export interface PaymentSubmissionResponse {
   payment?: PaymentResponse | null;
 }
 
-/** `lease` is the bill's lease source: set on every bill today, null for another source kind. */
 interface SubmissionBill {
   id: string;
   type: string;
@@ -64,6 +64,7 @@ interface SubmissionBill {
   dueDate: Date;
   status: string;
   lease: { unit: { unitNo: string; property: { id: string; name: string } } } | null;
+  ownership: { unit: { unitNo: string; property: { id: string; name: string } } } | null;
 }
 
 type SubmissionWithRelations = PaymentSubmission & {
@@ -105,6 +106,7 @@ export function toSubmissionResponse(row: SubmissionWithRelations): PaymentSubmi
     cancelledAt: row.cancelledAt,
     billId: row.billId,
     leaseId: row.leaseId,
+    ownershipId: row.ownershipId,
     residentId: row.residentId,
     paymentId: row.payment?.id ?? null,
     createdAt: row.createdAt,
@@ -216,7 +218,8 @@ export class PaymentSubmissionsService {
             data: {
               organizationId: this.tenantPrisma.organizationId,
               residentId,
-              leaseId: leaseSourceId(bill),
+              leaseId: bill.leaseId,
+              ownershipId: bill.ownershipId,
               billId: bill.id,
               destinationId: destination.id,
               amount,

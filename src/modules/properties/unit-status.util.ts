@@ -26,10 +26,13 @@ export function deriveUnitState(activeLeases: { bills: { id: string }[] }[]): Un
 export function resolveUnitDisplay(
   mode: PropertyMode,
   activeLeases: { bills: { id: string }[] }[],
-  openOwnership: { id: string } | null,
+  openOwnership: { id?: string; bills?: { id: string }[] } | null,
 ): UnitDisplayState {
   if (mode === PropertyMode.CONDO) {
-    return { status: openOwnership ? 'SOLD' : 'AVAILABLE', hasOverdueBills: false };
+    return {
+      status: openOwnership ? 'SOLD' : 'AVAILABLE',
+      hasOverdueBills: Boolean(openOwnership?.bills?.length),
+    };
   }
   return deriveUnitState(activeLeases);
 }

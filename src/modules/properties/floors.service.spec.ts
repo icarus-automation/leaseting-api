@@ -80,7 +80,7 @@ describe('FloorsService', () => {
       expect(floor.units[2].pricingBasis).toBe(PricingBasis.FIXED);
     });
 
-    it('paints a condo floor sold or available and ignores leases', async () => {
+    it('paints a sold condo unit overdue from owner bills and ignores leases', async () => {
       client.floor.findFirst.mockResolvedValue({
         ...baseFloor,
         property: { mode: PropertyMode.CONDO, defaultRatePerSqm: null },
@@ -92,7 +92,13 @@ describe('FloorsService', () => {
             mapCoordinates: null,
             notes: null,
             leases: [{ id: 'l1', resident: { firstName: 'Ignored', lastName: 'Lease' }, bills: [{ id: 'b1' }] }],
-            ownerships: [{ id: 'own-1', resident: { firstName: 'Elena', lastName: 'Cruz' } }],
+            ownerships: [
+              {
+                id: 'own-1',
+                resident: { firstName: 'Elena', lastName: 'Cruz' },
+                bills: [{ id: 'owner-overdue-1' }],
+              },
+            ],
           },
           {
             id: 'u304',
@@ -110,7 +116,7 @@ describe('FloorsService', () => {
 
       expect(floor.units[0]).toMatchObject({
         status: 'SOLD',
-        hasOverdueBills: false,
+        hasOverdueBills: true,
         activeLease: null,
         currentOwner: { id: 'own-1', residentName: 'Elena Cruz' },
       });
@@ -120,7 +126,7 @@ describe('FloorsService', () => {
         activeLease: null,
         currentOwner: null,
       });
-      expect(floor.summary).toEqual({ total: 2, settled: 1, overdue: 0, vacant: 1 });
+      expect(floor.summary).toEqual({ total: 2, settled: 0, overdue: 1, vacant: 1 });
     });
 
     it('copies the property rate onto a per-sqm floor unit', async () => {

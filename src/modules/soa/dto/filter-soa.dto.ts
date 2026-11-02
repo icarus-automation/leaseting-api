@@ -9,5 +9,9 @@ export class FilterSoaDTO extends PaginationQueryDTO {
 
   @IsOptional()
   @IsUUID()
+  ownershipId?: string;
+
+  @IsOptional()
+  @IsUUID()
   residentId?: string;
 }

@@ -5,6 +5,10 @@ import { RequirePermission } from '../../core/auth/require-permission.decorator'
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { LateFeePostingService, LateFeeRunResult } from '../late-fees/late-fee-posting.service';
 import { CreateUtilityRunDTO, PreviewUtilityRunDTO } from './dto/utility-run.dto';
+import {
+  AssociationDuesBillingService,
+  AssociationDuesRunResult,
+} from './association-dues-billing.service';
 import { RentBillingService, RentRunResult } from './rent-billing.service';
 import { UtilityRunPreviewRow, UtilityRunResult, UtilityRunsService } from './utility-runs.service';
 
@@ -12,6 +16,7 @@ import { UtilityRunPreviewRow, UtilityRunResult, UtilityRunsService } from './ut
 export class BillingRunsController {
   constructor(
     private readonly rentBilling: RentBillingService,
+    private readonly associationDuesBilling: AssociationDuesBillingService,
     private readonly lateFeePosting: LateFeePostingService,
     private readonly utilityRuns: UtilityRunsService,
     private readonly tenantPrisma: TenantPrismaService,
@@ -23,6 +28,16 @@ export class BillingRunsController {
   @RequirePermission('bills:manage')
   async runRentBilling(): Promise<RentRunResult> {
     return this.rentBilling.runForOrganization(this.tenantPrisma.organizationId, await this.propertyScope.resolve());
+  }
+
+  /** Bills condo owners in the caller's properties; the nightly run covers every property. */
+  @Post('bills/dues-run')
+  @RequirePermission('bills:manage')
+  async runAssociationDuesBilling(): Promise<AssociationDuesRunResult> {
+    return this.associationDuesBilling.runForOrganization(
+      this.tenantPrisma.organizationId,
+      await this.propertyScope.resolve(),
+    );
   }
 
   /** Posts the caller's properties' late fees only; the nightly run covers every property. */

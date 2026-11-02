@@ -9,6 +9,7 @@ import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture'
 describe('BillsService', () => {
   const client = {
     lease: { findFirst: jest.fn() },
+    unitOwnership: { findFirst: jest.fn() },
     bill: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn(), update: jest.fn(), delete: jest.fn() },
     payment: { count: jest.fn() },
   };
@@ -138,6 +139,71 @@ describe('BillsService', () => {
       expect(client.bill.create).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ residentId: 'resident-1', leaseId: 'lease-1' }) as object }),
       );
+    });
+  });
+
+  describe('createOwnershipBill', () => {
+    const ownershipWith = (billing: { billsElectricity: boolean; billsWater: boolean }) => ({
+      id: 'ownership-1',
+      residentId: 'owner-1',
+      unit: { propertyId: 'property-1' },
+      ...billing,
+    });
+    const ownerRow = {
+      ...listRow,
+      type: BillType.ASSOCIATION_DUES,
+      residentId: 'owner-1',
+      leaseId: null,
+      ownershipId: 'ownership-1',
+      lease: null,
+      ownership: {
+        id: 'ownership-1',
+        resident: { id: 'owner-1', firstName: 'Elena', lastName: 'Cruz' },
+        unit: { id: 'unit-301', unitNo: '301', property: { id: 'property-1', name: 'Mariposa' } },
+      },
+    };
+
+    it('writes the owner as the sole billing source', async () => {
+      client.unitOwnership.findFirst.mockResolvedValue(
+        ownershipWith({ billsElectricity: true, billsWater: true }),
+      );
+      client.bill.create.mockResolvedValue(ownerRow);
+
+      const created = await service.createOwnershipBill('ownership-1', {
+        type: BillType.ASSOCIATION_DUES,
+        amount: 2500,
+        dueDate: '2026-11-10',
+      });
+
+      expect(client.bill.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            residentId: 'owner-1',
+            leaseId: null,
+            ownershipId: 'ownership-1',
+          }) as object,
+        }),
+      );
+      expect(created).toMatchObject({
+        lease: null,
+        ownershipId: 'ownership-1',
+        ownership: { id: 'ownership-1' },
+      });
+    });
+
+    it('refuses a utility disabled on the ownership', async () => {
+      client.unitOwnership.findFirst.mockResolvedValue(
+        ownershipWith({ billsElectricity: false, billsWater: true }),
+      );
+
+      await expect(
+        service.createOwnershipBill('ownership-1', {
+          type: BillType.ELECTRICITY,
+          amount: 900,
+          dueDate: '2026-11-10',
+        }),
+      ).rejects.toThrow("Leaseting doesn't bill electricity on this ownership");
+      expect(client.bill.create).not.toHaveBeenCalled();
     });
   });
 

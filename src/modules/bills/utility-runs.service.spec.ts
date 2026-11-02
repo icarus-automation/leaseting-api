@@ -14,7 +14,8 @@ jest.mock('../../core/database/tenant-context', () => ({
 
 interface CreatedBillData {
   residentId: string;
-  leaseId: string;
+  leaseId?: string | null;
+  ownershipId?: string | null;
   amount: Prisma.Decimal;
   billingPeriod: Date;
   dueDate: Date;
@@ -27,6 +28,7 @@ const firstCreatedBill = (mock: jest.Mock): CreatedBillData =>
 const LEASE_A = '11111111-1111-4111-8111-111111111111';
 const LEASE_B = '22222222-2222-4222-8222-222222222222';
 const PROPERTY = '33333333-3333-4333-8333-333333333333';
+const OWNERSHIP_A = '55555555-5555-4555-8555-555555555555';
 
 interface StoredLease {
   id: string;
@@ -41,6 +43,24 @@ interface StoredLease {
 interface LeaseQuery {
   where: { billsElectricity?: boolean; billsWater?: boolean; unit: { propertyId: string } };
 }
+
+interface StoredOwnership {
+  id: string;
+  residentId: string;
+  billsElectricity: boolean;
+  billsWater: boolean;
+  unit: { unitNo: string; propertyId: string; duesDueDay: number };
+  resident: { firstName: string; lastName: string };
+}
+
+const storedOwnerships = (): StoredOwnership[] => [{
+  id: OWNERSHIP_A,
+  residentId: 'owner-a',
+  billsElectricity: false,
+  billsWater: true,
+  unit: { unitNo: '301', propertyId: PROPERTY, duesDueDay: 10 },
+  resident: { firstName: 'Elena', lastName: 'Cruz' },
+}];
 
 const storedLeases = (): StoredLease[] => [
   {
@@ -100,7 +120,11 @@ const basePayload = (): CreateUtilityRunDTO =>
     ],
   });
 
-const setup = (options: { existing?: { leaseId: string }[]; leases?: StoredLease[] } = {}) => {
+const setup = (options: {
+  existing?: { leaseId?: string | null; ownershipId?: string | null }[];
+  leases?: StoredLease[];
+  ownerships?: StoredOwnership[];
+} = {}) => {
   txMock = {
     bill: {
       findMany: jest.fn().mockResolvedValue(options.existing ?? []),
@@ -109,11 +133,25 @@ const setup = (options: { existing?: { leaseId: string }[]; leases?: StoredLease
   };
   const leases = options.leases ?? storedLeases();
   const leaseFindMany = leaseStore(leases);
+  const ownershipFindMany = jest.fn(({ where }: { where: { billsElectricity?: boolean; billsWater?: boolean } }) =>
+    Promise.resolve(
+      (options.ownerships ?? [])
+        .filter((row) => where.billsElectricity === undefined || row.billsElectricity === where.billsElectricity)
+        .filter((row) => where.billsWater === undefined || row.billsWater === where.billsWater)
+        .map((row) => ({
+          id: row.id,
+          residentId: row.residentId,
+          unit: { unitNo: row.unit.unitNo, property: { duesDueDay: row.unit.duesDueDay } },
+          resident: row.resident,
+        })),
+    ),
+  );
   const tenantPrisma = {
     organizationId: 'org-1',
     client: {
       property: { findFirst: jest.fn().mockResolvedValue({ id: PROPERTY }) },
       lease: { findMany: leaseFindMany },
+      unitOwnership: { findMany: ownershipFindMany },
       bill: { findMany: jest.fn().mockResolvedValue([]) },
     },
   } as unknown as TenantPrismaService;
@@ -122,6 +160,7 @@ const setup = (options: { existing?: { leaseId: string }[]; leases?: StoredLease
     service: new UtilityRunsService(tenantPrisma, {} as PrismaService, propertyScopeServiceFor()),
     leases,
     leaseFindMany,
+    ownershipFindMany,
   };
 };
 
@@ -253,5 +292,28 @@ describe('UtilityRunsService.previewRun', () => {
 
     await expect(service.previewRun(preview(BillType.RENT))).rejects.toThrow(BadRequestException);
     expect(leaseFindMany).not.toHaveBeenCalled();
+  });
+
+  it('lists current owners only for utilities enabled on their ownership', async () => {
+    const { service } = setup({ leases: [], ownerships: storedOwnerships() });
+
+    expect(await service.previewRun(preview(BillType.ELECTRICITY))).toEqual([]);
+    expect(await service.previewRun(preview(BillType.WATER))).toEqual([
+      expect.objectContaining({ ownershipId: OWNERSHIP_A, unitNo: '301', dueDay: 10 }),
+    ]);
+  });
+
+  it('raises an enabled owner utility bill against the ownership source', async () => {
+    const { service } = setup({ leases: [], ownerships: storedOwnerships() });
+    const body = Object.assign(basePayload(), {
+      rows: [{ ownershipId: OWNERSHIP_A, previousReading: 10, presentReading: 12 }],
+    });
+
+    await service.createRun(body);
+    expect(firstCreatedBill(txMock.bill.create)).toMatchObject({
+      residentId: 'owner-a',
+      leaseId: null,
+      ownershipId: OWNERSHIP_A,
+    });
   });
 });

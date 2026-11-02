@@ -24,8 +24,13 @@ export class PreviewUtilityRunDTO {
 }
 
 export class UtilityRunRowDTO {
+  @IsOptional()
   @IsUUID()
-  leaseId!: string;
+  leaseId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  ownershipId?: string;
 
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })

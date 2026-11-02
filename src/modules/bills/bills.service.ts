@@ -10,7 +10,13 @@ import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { CreateBillDTO } from './dto/create-bill.dto';
 import { FilterBillsDTO } from './dto/filter-bills.dto';
 import { UpdateBillDTO } from './dto/update-bill.dto';
-import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere, leaseBillSource } from './bill-source';
+import {
+  billSourceUnit,
+  billSourceUnitSelect,
+  billSourceUnitWhere,
+  leaseBillSource,
+  ownershipBillSource,
+} from './bill-source';
 import { billLabel } from './bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from './confirmed-payment.const';
 import { PaymentResponse, toPaymentResponse } from './payments.service';
@@ -21,7 +27,7 @@ import {
   toUtilityDetailJson,
 } from './utility-detail.util';
 import { toLeaseRentWire, type LeaseRentWire } from '../properties/rent-pricing';
-import { assertLeaseBillsType } from '../leases/lease-utility-billing.util';
+import { assertLeaseBillsType, assertOwnershipBillsType } from '../leases/lease-utility-billing.util';
 
 export interface BillResponse {
   id: string;
@@ -31,8 +37,9 @@ export interface BillResponse {
   status: BillStatus;
   paidAt: Date | null;
   notes: string | null;
-  /** The bill's lease source. Every bill has one today; another source kind leaves it null. */
+  /** The bill's lease source, or null when the bill belongs to an ownership. */
   leaseId: string | null;
+  ownershipId?: string;
   createdAt: Date;
   updatedAt: Date;
   utilityDetail: Prisma.JsonValue | null;
@@ -48,13 +55,21 @@ interface BillLeaseSummary {
   unit: { id: string; unitNo: string; property: { id: string; name: string } };
 }
 
-export interface BillListItem extends BillResponse {
-  lease: BillLeaseSummary | null;
+interface BillOwnershipSummary {
+  id: string;
+  resident: { id: string; firstName: string; lastName: string };
+  unit: { id: string; unitNo: string; property: { id: string; name: string } };
 }
 
-export interface BillDetail extends Omit<BillListItem, 'lease'> {
+export interface BillListItem extends BillResponse {
+  lease: BillLeaseSummary | null;
+  ownership?: BillOwnershipSummary;
+}
+
+export interface BillDetail extends Omit<BillListItem, 'lease' | 'ownership'> {
   payments: PaymentResponse[];
   lease: (BillLeaseSummary & LeaseRentWire & { monthlyRent: Prisma.Decimal }) | null;
+  ownership?: BillOwnershipSummary;
 }
 
 interface BillsSummaryBucket {
@@ -78,6 +93,8 @@ const billLeaseSelect = {
   },
   ownership: {
     select: {
+      id: true,
+      resident: { select: { id: true, firstName: true, lastName: true } },
       unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
     },
   },
@@ -97,6 +114,8 @@ const billDetailLeaseSelect = {
   },
   ownership: {
     select: {
+      id: true,
+      resident: { select: { id: true, firstName: true, lastName: true } },
       unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
     },
   },
@@ -110,17 +129,18 @@ const billListInclude = {
 type BillWithPaymentAmounts = Prisma.BillGetPayload<{ include: typeof billListInclude }>;
 
 /**
- * The staff bill response. It keeps the shape it had before bills carried
- * their own resident: the resident is already under `lease`.
+ * The staff bill response keeps the resident under its lease or ownership
+ * summary instead of duplicating it at the top level.
  */
 function withPaymentTotals(bill: BillWithPaymentAmounts): BillListItem {
-  const { payments, residentId: _residentId, ownership: _ownership, ...rest } = bill;
+  const { payments, residentId: _residentId, ownership, ownershipId, ...rest } = bill;
   const paidAmount = payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
   const openBalance = bill.amount.minus(paidAmount);
   const balance =
     bill.status === BillStatus.PAID || openBalance.lessThan(0) ? new Prisma.Decimal(0) : openBalance;
   return {
     ...rest,
+    ...(ownership && ownershipId ? { ownership, ownershipId } : {}),
     chargeName: rest.chargeName ?? null,
     label: billLabel({ type: rest.type, chargeName: rest.chargeName ?? null }),
     paidAmount,
@@ -161,6 +181,7 @@ function buildBillWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
   return {
     ...(query.billId && { id: query.billId }),
     ...(query.leaseId && { leaseId: query.leaseId }),
+    ...(query.ownershipId && { ownershipId: query.ownershipId }),
     ...(query.residentId && { residentId: query.residentId }),
     ...(query.q && { resident: residentNameWhere(query.q) }),
     ...(query.propertyId && billSourceUnitWhere({ propertyId: query.propertyId })),
@@ -228,6 +249,38 @@ export class BillsService {
     return withPaymentTotals(bill);
   }
 
+  async createOwnershipBill(ownershipId: string, body: CreateBillDTO): Promise<BillListItem> {
+    const ownership = await this.tenantPrisma.client.unitOwnership.findFirst({
+      where: { id: ownershipId },
+      select: {
+        id: true,
+        residentId: true,
+        billsElectricity: true,
+        billsWater: true,
+        unit: { select: { propertyId: true } },
+      },
+    });
+    if (!ownership) throw new NotFoundException('Ownership not found');
+    await this.propertyScope.assertProperty(ownership.unit.propertyId);
+    assertOwnershipBillsType(ownership, body.type);
+
+    if (body.utilityDetail) assertUtilityBillType(body.type);
+    const amount = body.utilityDetail ? computeUtilityBreakdown(body.utilityDetail).netDue : body.amount;
+    const bill = await this.tenantPrisma.client.bill.create({
+      data: {
+        organizationId: this.tenantPrisma.organizationId,
+        ...ownershipBillSource(ownership),
+        type: body.type,
+        amount,
+        dueDate: new Date(body.dueDate),
+        notes: body.notes,
+        utilityDetail: body.utilityDetail ? toUtilityDetailJson(body.utilityDetail) : undefined,
+      },
+      include: billListInclude,
+    });
+    return withPaymentTotals(bill);
+  }
+
   async getAllBills(query: FilterBillsDTO): Promise<PaginatedResponse<BillListItem>> {
     const scope = await this.propertyScope.resolve();
     if (query.propertyId) scope.assertIncludes(query.propertyId);
@@ -284,10 +337,11 @@ export class BillsService {
     const { payments, lease: leaseRow, ownership, ...rest } = bill;
     const confirmed = payments.filter((payment) => payment.voidedAt === null);
     const listLease = leaseRow && { id: leaseRow.id, resident: leaseRow.resident, unit: leaseRow.unit };
+    const listOwnership = ownership && { id: ownership.id, resident: ownership.resident, unit: ownership.unit };
     return {
       ...withPaymentTotals({
         ...rest,
-        ownership,
+        ownership: listOwnership,
         lease: listLease,
         payments: confirmed.map(({ amount }) => ({ amount })),
       }),
@@ -299,6 +353,7 @@ export class BillsService {
           rentRatePerSqm: leaseRow.rentRatePerSqm ?? null,
         }),
       },
+      ...(listOwnership ? { ownership: listOwnership } : {}),
       payments: payments.map(toPaymentResponse),
     };
   }
@@ -308,7 +363,13 @@ export class BillsService {
       where: { id },
       include: {
         lease: { select: { billsElectricity: true, billsWater: true, unit: { select: { propertyId: true } } } },
-        ownership: { select: { unit: { select: { propertyId: true } } } },
+        ownership: {
+          select: {
+            billsElectricity: true,
+            billsWater: true,
+            unit: { select: { propertyId: true } },
+          },
+        },
       },
     });
     if (!existing) throw new NotFoundException('Bill not found');
@@ -320,6 +381,7 @@ export class BillsService {
     const finalType = body.type ?? existing.type;
     // Turning a bill into electricity or water counts as billing it; an existing utility bill stays editable.
     if (finalType !== existing.type && existing.lease) assertLeaseBillsType(existing.lease, finalType);
+    if (finalType !== existing.type && existing.ownership) assertOwnershipBillsType(existing.ownership, finalType);
     let utilityDetail: Prisma.InputJsonObject | typeof Prisma.DbNull | undefined;
     let amount = body.amount;
 

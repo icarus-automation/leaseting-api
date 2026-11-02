@@ -113,6 +113,7 @@ export class FloorsService {
               select: {
                 id: true,
                 resident: { select: { firstName: true, lastName: true } },
+                bills: { where: overdueBillFilter(today), take: 1, select: { id: true } },
               },
             },
           },

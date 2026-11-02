@@ -74,6 +74,7 @@ export interface UnitCurrentOwnership {
     email: string | null;
     contactNo: string;
   };
+  outstandingBills: UnitOutstandingBill[];
 }
 
 export interface UnitDetail extends UnitResponse {
@@ -216,6 +217,11 @@ export class UnitsService {
           take: 1,
           include: {
             resident: { select: { id: true, firstName: true, lastName: true, email: true, contactNo: true } },
+            bills: {
+              where: { status: BillStatus.UNPAID },
+              orderBy: { dueDate: 'asc' },
+              select: { id: true, type: true, amount: true, dueDate: true },
+            },
           },
         },
       },
@@ -227,10 +233,12 @@ export class UnitsService {
     const ownership = unit.ownerships[0] ?? null;
     const outstandingBills = lease?.bills ?? [];
     const overdueBills = outstandingBills.filter((bill) => bill.dueDate < today);
+    const ownershipOutstandingBills = ownership?.bills ?? [];
+    const ownershipOverdueBills = ownershipOutstandingBills.filter((bill) => bill.dueDate < today);
     const state = resolveUnitDisplay(
       unit.property.mode,
       lease ? [{ bills: overdueBills }] : [],
-      ownership,
+      ownership ? { bills: ownershipOverdueBills } : null,
     );
 
     return {
@@ -266,6 +274,7 @@ export class UnitsService {
               billsElectricity: ownership.billsElectricity,
               billsWater: ownership.billsWater,
               resident: ownership.resident,
+              outstandingBills: ownershipOutstandingBills,
             }
           : null,
     };

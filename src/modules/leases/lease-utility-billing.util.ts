@@ -53,3 +53,12 @@ export function assertLeaseBillsType(lease: LeaseUtilityBilling, type: BillType)
     `Leaseting doesn't bill ${BILL_TYPE_LABELS[type].toLowerCase()} on this lease. Turn it on under the lease's utility billing first.`,
   );
 }
+
+/** The same copied utility flags apply to condo ownership billing sources. */
+export function assertOwnershipBillsType(ownership: LeaseUtilityBilling, type: BillType): void {
+  const field = utilityBillingField(type);
+  if (field === null || ownership[field]) return;
+  throw new ConflictException(
+    `Leaseting doesn't bill ${BILL_TYPE_LABELS[type].toLowerCase()} on this ownership. Turn it on under the owner's utility billing first.`,
+  );
+}

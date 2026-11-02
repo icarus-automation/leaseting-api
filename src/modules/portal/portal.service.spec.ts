@@ -20,12 +20,14 @@ describe('PortalService', () => {
     paymentSubmission: { findFirst: jest.fn() },
     payment: { findFirst: jest.fn() },
     bill: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn() },
-    lease: { findMany: jest.fn() },
+    lease: { findMany: jest.fn(), findFirst: jest.fn() },
+    unitOwnership: { findMany: jest.fn(), findFirst: jest.fn() },
     paymentDestination: { findFirst: jest.fn() },
   };
+  const prisma = { organization: { findUnique: jest.fn() } };
   const destinations = { getEffectiveDestinations: jest.fn() };
   const service = new PortalService(
-    {} as PrismaService,
+    prisma as unknown as PrismaService,
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     {} as PaymentSubmissionsService,
     destinations as unknown as PaymentDestinationsService,
@@ -40,7 +42,50 @@ describe('PortalService', () => {
     lastName: 'Lovelace',
   };
 
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    prisma.organization.findUnique.mockResolvedValue({ id: 'org-1', name: 'Brickstone', logo: null });
+  });
+
+  it('keeps the lease residence response unchanged', async () => {
+    client.lease.findFirst.mockResolvedValue({
+      id: 'lease-1',
+      unit: { id: 'unit-1', unitNo: '102', property: { id: 'property-1', name: 'Brickstone' } },
+    });
+
+    const me = await service.getMe(ctx);
+
+    expect(me.residence).toEqual({
+      leaseId: 'lease-1',
+      propertyId: 'property-1',
+      propertyName: 'Brickstone',
+      unitId: 'unit-1',
+      unitNo: '102',
+    });
+    expect(client.unitOwnership.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('returns an ownership residence with no rent or lease fields for a condo owner', async () => {
+    client.lease.findFirst.mockResolvedValue(null);
+    client.unitOwnership.findFirst.mockResolvedValue({
+      id: 'ownership-1',
+      startDate: new Date('2026-01-15'),
+      unit: { id: 'unit-301', unitNo: '301', property: { id: 'condo-1', name: 'Mariposa' } },
+    });
+
+    const me = await service.getMe(ctx);
+
+    expect(me.residence).toEqual({
+      ownershipId: 'ownership-1',
+      startDate: new Date('2026-01-15'),
+      propertyId: 'condo-1',
+      propertyName: 'Mariposa',
+      unitId: 'unit-301',
+      unitNo: '301',
+    });
+    expect(me.residence).not.toHaveProperty('leaseId');
+    expect(me.residence).not.toHaveProperty('monthlyRent');
+  });
 
   it('hides another tenant submission as not found', async () => {
     client.paymentSubmission.findFirst.mockResolvedValue(null);
@@ -87,6 +132,7 @@ describe('PortalService', () => {
       qrImageKey: 'payment-destination-qr/x.png',
     });
     client.lease.findMany.mockResolvedValue([{ unit: { propertyId: 'prop-1' } }]);
+    client.unitOwnership.findMany.mockResolvedValue([]);
     destinations.getEffectiveDestinations.mockResolvedValue([{ id: 'dest-own' }]);
 
     await expect(service.streamDestinationQr(ctx, 'dest-other')).rejects.toBeInstanceOf(NotFoundException);
@@ -137,8 +183,30 @@ describe('PortalService', () => {
       expect(Object.keys(bill).sort()).toEqual(
         ['amount', 'balance', 'dueDate', 'id', 'lease', 'notes', 'paidAmount', 'paidAt', 'payments', 'status', 'submissions', 'type', 'utilityDetail'],
       );
-      expect(Object.keys(bill.lease ?? {}).sort()).toEqual(['id', 'rentCharges', 'unit']);
+      expect(Object.keys((bill as { lease?: object }).lease ?? {}).sort()).toEqual(['id', 'rentCharges', 'unit']);
       expect(bill.balance.toNumber()).toBe(3500);
+    });
+
+    it('shows an owner bill through ownership without rent or lease data', async () => {
+      client.bill.findFirst.mockResolvedValue({
+        ...billRow,
+        type: 'ASSOCIATION_DUES',
+        leaseId: null,
+        ownershipId: 'ownership-1',
+        lease: null,
+        ownership: {
+          id: 'ownership-1',
+          startDate: new Date('2026-01-15'),
+          unit: { unitNo: '301', property: { id: 'condo-1', name: 'Mariposa' } },
+        },
+      });
+
+      const bill = await service.getBill(ctx, 'bill-1');
+
+      expect(bill).not.toHaveProperty('lease');
+      expect(bill).toHaveProperty('ownership.id', 'ownership-1');
+      expect(bill).not.toHaveProperty('rentCharges');
+      expect((bill as { ownership: object }).ownership).not.toHaveProperty('rentCharges');
     });
   });
 

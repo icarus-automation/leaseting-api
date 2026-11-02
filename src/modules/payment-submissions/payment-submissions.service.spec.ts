@@ -53,6 +53,7 @@ describe('PaymentSubmissionsService', () => {
     cancelledAt: null,
     billId: 'bill-1',
     leaseId: 'lease-1',
+    ownershipId: null,
     residentId: 'resident-1',
     proofKey: 'payment-proofs/a.png',
     proofMime: 'image/png',
@@ -67,6 +68,7 @@ describe('PaymentSubmissionsService', () => {
       dueDate: new Date(),
       status: 'UNPAID',
       lease: { unit: { unitNo: '1A', property: { id: 'p1', name: 'Home' } } },
+      ownership: null,
     },
     payment: null,
   };
@@ -157,6 +159,48 @@ describe('PaymentSubmissionsService', () => {
     );
 
     expect(tx.payment.create).not.toHaveBeenCalled();
+  });
+
+  it('copies an ownership bill source onto a resident payment submission', async () => {
+    const ownerSubmission = {
+      ...submission,
+      leaseId: null,
+      ownershipId: 'ownership-1',
+      bill: {
+        ...submission.bill,
+        type: 'ASSOCIATION_DUES',
+        lease: null,
+        ownership: { unit: { unitNo: '301', property: { id: 'prop-1', name: 'Mariposa' } } },
+      },
+    };
+    client.paymentSubmission.findFirst.mockResolvedValue(null);
+    client.bill.findFirst.mockResolvedValue({
+      id: 'bill-1',
+      amount: new Prisma.Decimal(100),
+      leaseId: null,
+      ownershipId: 'ownership-1',
+      lease: null,
+      ownership: { id: 'ownership-1', unit: { propertyId: 'prop-1' } },
+    });
+    client.paymentDestination.findMany
+      .mockResolvedValueOnce([{ id: 'dest-1', displayName: 'GCash', accountName: 'Ada', accountNumber: '0917' }])
+      .mockResolvedValueOnce([]);
+    storage.uploadObject.mockResolvedValue('payment-proofs/a.png');
+    tx.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(0) } });
+    tx.paymentSubmission.create.mockResolvedValue(ownerSubmission);
+
+    const result = await service.createResidentSubmission(
+      'resident-1',
+      { billId: 'bill-1', destinationId: 'dest-1', amount: 40, paidOn: '2026-08-01' },
+      { mimetype: 'image/png', size: 12 } as Express.Multer.File,
+    );
+
+    expect(tx.paymentSubmission.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ leaseId: null, ownershipId: 'ownership-1' }) as object,
+      }),
+    );
+    expect(result).toMatchObject({ leaseId: null, ownershipId: 'ownership-1' });
   });
 
   it('creates exactly one Payment on approval', async () => {

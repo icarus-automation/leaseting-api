@@ -11,6 +11,7 @@ import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture'
 describe('SoaService.generateSoa', () => {
   const client = {
     lease: { findFirst: jest.fn() },
+    unitOwnership: { findFirst: jest.fn() },
     bill: { findMany: jest.fn() },
     organization: { findUnique: jest.fn() },
     soaStatement: { create: jest.fn(), findMany: jest.fn(), count: jest.fn() },
@@ -51,15 +52,28 @@ describe('SoaService.generateSoa', () => {
       smsStatus: SoaSmsStatus.NOT_SENT,
       createdAt: new Date('2026-08-22T00:00:00Z'),
       organizationId: 'org-1',
-      lease: {
-        id: 'lease-1',
-        resident: { id: 'resident-1', firstName: 'Mina', lastName: 'Santos' },
-        unit: {
-          id: 'unit-1',
-          unitNo: 'B2',
-          property: { id: 'property-1', name: 'Sunset Residences' },
-        },
-      },
+      lease: data['leaseId']
+        ? {
+            id: 'lease-1',
+            resident: { id: 'resident-1', firstName: 'Mina', lastName: 'Santos' },
+            unit: {
+              id: 'unit-1',
+              unitNo: 'B2',
+              property: { id: 'property-1', name: 'Sunset Residences' },
+            },
+          }
+        : null,
+      ownership: data['ownershipId']
+        ? {
+            id: 'ownership-1',
+            resident: { id: 'owner-1', firstName: 'Elena', lastName: 'Cruz' },
+            unit: {
+              id: 'unit-301',
+              unitNo: '301',
+              property: { id: 'property-1', name: 'Sunset Residences' },
+            },
+          }
+        : null,
     }));
   });
 
@@ -100,6 +114,43 @@ describe('SoaService.generateSoa', () => {
     await service.generateSoa('lease-1', { billIds: ['bill-1'], sendSms: false }, 'Ada Lovelace');
 
     expect(storedLines()[0]).not.toHaveProperty('breakdown');
+  });
+
+  it('generates an ownership SOA from ordinary owner dues and utility bills', async () => {
+    client.unitOwnership.findFirst.mockResolvedValue({
+      id: 'ownership-1',
+      resident: {
+        id: 'owner-1',
+        firstName: 'Elena',
+        lastName: 'Cruz',
+        contactNo: '09170000001',
+      },
+      unit: { unitNo: '301', propertyId: 'property-1', property: { name: 'Sunset Residences' } },
+    });
+    client.bill.findMany.mockResolvedValue([{
+      ...rentBill([]),
+      type: BillType.ASSOCIATION_DUES,
+      amount: new Prisma.Decimal(1500),
+    }]);
+
+    const statement = await service.generateOwnershipSoa(
+      'ownership-1',
+      { billIds: ['bill-1'], sendSms: false },
+      'Ada Lovelace',
+    );
+
+    expect(client.bill.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ ownershipId: 'ownership-1', status: 'UNPAID' }) as object,
+      }),
+    );
+    expect(client.soaStatement.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ leaseId: null, ownershipId: 'ownership-1' }) as object,
+      }),
+    );
+    expect(statement.ownership?.id).toBe('ownership-1');
+    expect(statement.lease).toBeNull();
   });
 
   function storedLines(): SoaLine[] {

@@ -97,6 +97,16 @@ CREATE UNIQUE INDEX "bills_one_per_source_type_period"
   ON "bills" ("lease_id", "ownership_id", "type", "billing_period") NULLS NOT DISTINCT
   WHERE "billing_period" IS NOT NULL;
 
+ALTER TABLE "soa_statements" DROP CONSTRAINT IF EXISTS "soa_statements_one_billing_source";
+ALTER TABLE "soa_statements" ADD CONSTRAINT "soa_statements_one_billing_source" CHECK (
+  num_nonnulls("lease_id", "ownership_id") = 1
+);
+
+ALTER TABLE "payment_submissions" DROP CONSTRAINT IF EXISTS "payment_submissions_one_billing_source";
+ALTER TABLE "payment_submissions" ADD CONSTRAINT "payment_submissions_one_billing_source" CHECK (
+  num_nonnulls("lease_id", "ownership_id") = 1
+);
+
 ALTER TABLE "property_types" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "property_types" FORCE ROW LEVEL SECURITY;
 

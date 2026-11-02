@@ -109,7 +109,7 @@ export class CalendarService {
           ...(query.propertyId && billSourceUnitWhere({ propertyId: query.propertyId })),
         }),
         select: {
-          id: true, type: true, dueDate: true, status: true, amount: true, leaseId: true,
+          id: true, type: true, dueDate: true, status: true, amount: true, leaseId: true, ownershipId: true,
           payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
           resident: relations.resident,
           ...billSourceUnitSelect(relations.unit.select),
@@ -140,7 +140,9 @@ export class CalendarService {
       const terminationDay = lease.terminatedAt ? manilaDay(lease.terminatedAt) : null;
       const terminatedEarly = terminationDay !== null && terminationDay <= scheduledEnd;
       const endDay = terminatedEarly ? terminationDay : scheduledEnd;
-      const base = { ...context(lease), sourceId: lease.id, leaseId: lease.id, amount: null, balance: null };
+      const base = {
+        ...context(lease), sourceId: lease.id, leaseId: lease.id, ownershipId: null, amount: null, balance: null,
+      };
       if (inRange(startDay) && startDay <= endDay) {
         events.push({
           ...base, id: `lease-start:${lease.id}`, type: 'LEASE_START', title: 'Lease starts', date: startDay,
@@ -172,7 +174,7 @@ export class CalendarService {
       events.push({
         ...context({ resident: bill.resident, unit: billSourceUnit(bill) }), id: `bill-due:${bill.id}`, type: 'BILL_DUE',
         title: `${BILL_TYPE_LABELS[bill.type]} due`, date: day, status, statusLabel,
-        sourceId: bill.id, leaseId: bill.leaseId,
+        sourceId: bill.id, leaseId: bill.leaseId, ownershipId: bill.ownershipId,
         amount: bill.amount.toFixed(2), balance: balance.toFixed(2),
       });
     }
@@ -185,7 +187,7 @@ export class CalendarService {
         id: `move-in:${onboarding.id}`, type: 'MOVE_IN', title: 'Planned move-in', date: day,
         status: day < today ? 'OVERDUE' : day === today ? 'TODAY' : 'IN_PROGRESS',
         statusLabel: day < today ? 'Past planned date' : 'Planned',
-        sourceId: onboarding.id, leaseId: null, amount: null, balance: null,
+        sourceId: onboarding.id, leaseId: null, ownershipId: null, amount: null, balance: null,
       });
     }
 

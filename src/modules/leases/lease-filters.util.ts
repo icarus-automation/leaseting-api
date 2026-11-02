@@ -19,7 +19,7 @@ export function overdueBillFilter(today: Date): Prisma.BillWhereInput {
 }
 
 /** Leases where Leaseting bills the given utility (`Lease.billsElectricity` / `Lease.billsWater`). */
-export function billsUtilityFilter(type: BillType): Prisma.LeaseWhereInput {
+export function billsUtilityFilter(type: BillType): Pick<Prisma.LeaseWhereInput, 'billsElectricity' | 'billsWater'> {
   const field = utilityBillingField(type);
   if (field === 'billsElectricity') return { billsElectricity: true };
   if (field === 'billsWater') return { billsWater: true };

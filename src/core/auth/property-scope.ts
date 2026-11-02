@@ -104,6 +104,10 @@ export class PropertyScope {
     return this.ids === null ? where : { AND: [where, this.leaseInScope()] };
   }
 
+  ownershipWhere(where: Prisma.UnitOwnershipWhereInput = {}): Prisma.UnitOwnershipWhereInput {
+    return this.ids === null ? where : { AND: [where, { unit: { propertyId: this.inScope() } }] };
+  }
+
   /** A bill belongs to the property of its billing source's unit. */
   billWhere(where: Prisma.BillWhereInput = {}): Prisma.BillWhereInput {
     return this.ids === null ? where : { AND: [where, this.billInScope()] };
@@ -142,7 +146,18 @@ export class PropertyScope {
   }
 
   soaStatementWhere(where: Prisma.SoaStatementWhereInput = {}): Prisma.SoaStatementWhereInput {
-    return this.ids === null ? where : { AND: [where, { lease: this.leaseInScope() }] };
+    if (this.ids === null) return where;
+    return {
+      AND: [
+        where,
+        {
+          OR: [
+            { lease: this.leaseInScope() },
+            { ownership: { unit: { propertyId: this.inScope() } } },
+          ],
+        },
+      ],
+    };
   }
 
   /** A destination without a property is organization-wide: every property's residents pay into it. */
@@ -198,8 +213,9 @@ export class PropertyScope {
   private residentInScope(): Prisma.ResidentWhereInput {
     return {
       OR: [
-        { leases: { none: {} } },
+        { AND: [{ leases: { none: {} } }, { ownerships: { none: {} } }] },
         { leases: { some: this.leaseInScope() } },
+        { ownerships: { some: { unit: { propertyId: this.inScope() } } } },
         { onboardings: { some: { unit: { propertyId: this.inScope() } } } },
       ],
     };

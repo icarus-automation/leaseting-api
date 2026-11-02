@@ -1,5 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
-import { BillStatus, PricingBasis, Prisma } from '@prisma/client';
+import { BillStatus, PricingBasis, Prisma, PropertyMode } from '@prisma/client';
 
 import { BillsService } from '../../modules/bills/bills.service';
 import { LeasesService } from '../../modules/leases/leases.service';
@@ -141,6 +141,7 @@ function portfolio() {
     isArchived: false,
     organizationId: ORG,
     leases: [] as Row[],
+    ownerships: [] as Row[],
     onboardings: [],
     documents: [],
     createdAt: today,
@@ -360,7 +361,13 @@ describe('property limits', () => {
       await expect(
         refusalCode(
           services.properties.createProperty(
-            { name: 'New wing', propertyTypeId: 'type-1', addressLine: '2 Main St.', city: 'Makati' },
+            {
+              name: 'New wing',
+              propertyTypeId: 'type-1',
+              addressLine: '2 Main St.',
+              city: 'Makati',
+              mode: PropertyMode.RENTAL,
+            },
             undefined,
           ),
         ),

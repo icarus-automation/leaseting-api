@@ -31,6 +31,7 @@ export interface OutstandingBill {
   contactNo: string;
   /** The bill's lease source; null for a bill from another source kind. */
   leaseId: string | null;
+  ownershipId: string | null;
   unitId: string;
   unitNo: string;
   propertyName: string;
@@ -45,6 +46,7 @@ export interface OutstandingBill {
 export interface AgingBillRow {
   billId: string;
   leaseId: string | null;
+  ownershipId: string | null;
   unitId: string;
   dueDate: string;
   daysOverdue: number;
@@ -109,6 +111,7 @@ export function buildAgingDetail(bills: OutstandingBill[], asOf: Date): ArAgingD
     group.rows.push({
       billId: bill.billId,
       leaseId: bill.leaseId,
+      ownershipId: bill.ownershipId,
       unitId: bill.unitId,
       dueDate: toDateOnly(bill.dueDate),
       daysOverdue,

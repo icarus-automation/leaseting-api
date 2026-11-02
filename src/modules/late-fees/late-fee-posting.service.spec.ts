@@ -60,7 +60,7 @@ describe('LateFeePostingService.runForOrganization', () => {
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          type: 'RENT',
+          type: { in: ['RENT', 'ASSOCIATION_DUES'] },
           status: 'UNPAID',
           lateFeeBill: { is: null },
           dueDate: { lte: expect.any(Date) as unknown },
@@ -114,7 +114,7 @@ describe('LateFeePostingService.runForOrganization', () => {
     expect(where.dueDate.lte.toISOString().slice(0, 10)).toBe('2026-07-14');
   });
 
-  it('does not query non-rent bills', async () => {
+  it('queries the recurring rent and association-dues charges only', async () => {
     const { service, findMany } = setup({
       today: '2026-07-15',
       rule: enabledRule,
@@ -124,7 +124,7 @@ describe('LateFeePostingService.runForOrganization', () => {
 
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ type: 'RENT' }) as unknown,
+        where: expect.objectContaining({ type: { in: ['RENT', 'ASSOCIATION_DUES'] } }) as unknown,
       }),
     );
   });

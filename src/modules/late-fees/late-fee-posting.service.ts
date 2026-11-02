@@ -84,7 +84,7 @@ export class LateFeePostingService implements OnApplicationBootstrap {
     const cutoff = addDaysUtc(today, -Math.max(rule.graceDays, 1));
     const candidates = await db.bill.findMany({
       where: scope.billWhere({
-        type: BillType.RENT,
+        type: { in: [BillType.RENT, BillType.ASSOCIATION_DUES] },
         status: BillStatus.UNPAID,
         dueDate: { lte: cutoff },
         lateFeeBill: { is: null },

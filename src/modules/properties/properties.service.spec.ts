@@ -1,5 +1,5 @@
 import { ConflictException, NotFoundException, ValidationPipe } from '@nestjs/common';
-import { Prisma, PropertyMode } from '@prisma/client';
+import { PricingBasis, Prisma, PropertyMode } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
@@ -57,6 +57,13 @@ describe('PropertiesService', () => {
     city: 'Quezon City',
     mode: PropertyMode.RENTAL,
     imageKey: null,
+    defaultRatePerSqm: null,
+    duesPricingBasis: PricingBasis.FIXED,
+    duesAmount: null,
+    duesRatePerSqm: null,
+    duesDueDay: 1,
+    billsElectricityByDefault: true,
+    billsWaterByDefault: true,
     isArchived: false,
     organizationId: 'org-1',
     createdAt: new Date(),
@@ -165,6 +172,69 @@ describe('PropertiesService', () => {
       expect(client.property.update).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ defaultRatePerSqm: null }) as unknown }),
       );
+    });
+  });
+
+  describe('association dues settings', () => {
+    it('stores and returns fixed condo dues and their due day', async () => {
+      client.property.create.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
+        Promise.resolve({
+          ...baseProperty,
+          ...data,
+          mode: PropertyMode.CONDO,
+          duesPricingBasis: data['duesPricingBasis'] ?? PricingBasis.FIXED,
+          duesAmount: new Prisma.Decimal(data['duesAmount'] as number),
+          duesRatePerSqm: null,
+          duesDueDay: data['duesDueDay'] ?? 1,
+        }),
+      );
+
+      const result = await service.createProperty(
+        {
+          name: 'Mariposa',
+          propertyTypeId: 'type-1',
+          addressLine: '48 Mariposa Street',
+          city: 'Makati',
+          mode: PropertyMode.CONDO,
+          duesPricingBasis: PricingBasis.FIXED,
+          duesAmount: 2500,
+          duesDueDay: 10,
+        },
+        undefined,
+      );
+
+      expect(result).toMatchObject({
+        duesPricingBasis: PricingBasis.FIXED,
+        duesAmount: 2500,
+        duesRatePerSqm: null,
+        duesDueDay: 10,
+      });
+      expect(client.property.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            duesPricingBasis: PricingBasis.FIXED,
+            duesAmount: 2500,
+            duesDueDay: 10,
+          }) as unknown,
+        }),
+      );
+    });
+
+    it('accepts per-sqm dues fields from multipart text', async () => {
+      const body = plainToInstance(CreatePropertyDTO, {
+        name: 'Mariposa',
+        propertyTypeId: '5f0c6a8e-2b1d-4c3e-9f7a-1d2e3f4a5b6c',
+        addressLine: '48 Mariposa Street',
+        city: 'Makati',
+        mode: PropertyMode.CONDO,
+        duesPricingBasis: PricingBasis.PER_SQM,
+        duesRatePerSqm: '35.50',
+        duesDueDay: '15',
+      });
+
+      expect(await validate(body)).toEqual([]);
+      expect(body.duesRatePerSqm).toBe(35.5);
+      expect(body.duesDueDay).toBe(15);
     });
   });
 

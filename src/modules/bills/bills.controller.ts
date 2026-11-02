@@ -53,6 +53,15 @@ export class BillsController {
     return this.billsService.createBill(leaseId, body);
   }
 
+  @Post('ownerships/:ownershipId/bills')
+  @RequirePermission('bills:manage')
+  async createOwnershipBill(
+    @Param('ownershipId', ParseUUIDPipe) ownershipId: string,
+    @Body() body: CreateBillDTO,
+  ): Promise<BillListItem> {
+    return this.billsService.createOwnershipBill(ownershipId, body);
+  }
+
   @Get('bills')
   @RequirePermission('bills:view')
   async getAllBills(@Query() query: FilterBillsDTO): Promise<PaginatedResponse<BillListItem>> {

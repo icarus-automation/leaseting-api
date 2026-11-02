@@ -23,6 +23,16 @@ export class SoaController {
     return this.soaService.generateSoa(leaseId, body, session.user.name);
   }
 
+  @Post('ownerships/:ownershipId/soa')
+  @RequirePermission('soa:manage')
+  async generateOwnershipSoa(
+    @Param('ownershipId', ParseUUIDPipe) ownershipId: string,
+    @Body() body: GenerateSoaDTO,
+    @Session() session: UserSession,
+  ): Promise<SoaResponse> {
+    return this.soaService.generateOwnershipSoa(ownershipId, body, session.user.name);
+  }
+
   @Get('soa')
   @RequirePermission('soa:view')
   async getAllSoaStatements(@Query() query: FilterSoaDTO): Promise<PaginatedResponse<SoaResponse>> {

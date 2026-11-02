@@ -69,6 +69,7 @@ export interface ResidentOwnershipItem {
     unitNo: string;
     property: { id: string; name: string };
   };
+  bills: ResidentLeaseBillItem[];
 }
 
 export interface ResidentDetail extends ResidentResponse {
@@ -145,7 +146,10 @@ export class ResidentsService {
         ],
       }),
       ...(query.propertyId && {
-        leases: { some: { unit: { propertyId: query.propertyId }, ...activeLeaseFilter(today) } },
+        OR: [
+          { leases: { some: { unit: { propertyId: query.propertyId }, ...activeLeaseFilter(today) } } },
+          { ownerships: { some: { unit: { propertyId: query.propertyId }, endDate: null } } },
+        ],
       }),
       ...(narrowing && { id: { in: residentIdsOwingAtLeast(narrowing, query.balanceMin ?? 0) } }),
     });
@@ -226,6 +230,7 @@ export class ResidentsService {
         },
         documents: { orderBy: { createdAt: 'desc' } },
         ownerships: {
+          where: scope.ownershipWhere(),
           orderBy: { startDate: 'desc' },
           select: {
             id: true,
@@ -237,6 +242,17 @@ export class ResidentsService {
                 id: true,
                 unitNo: true,
                 property: { select: { id: true, name: true } },
+              },
+            },
+            bills: {
+              orderBy: { dueDate: 'desc' },
+              select: {
+                id: true,
+                type: true,
+                amount: true,
+                dueDate: true,
+                status: true,
+                paidAt: true,
               },
             },
           },
@@ -319,6 +335,12 @@ export class ResidentsService {
       select: { id: true },
     });
     if (activeLease) throw new ConflictException('Cannot archive a tenant with an active lease');
+
+    const currentOwnership = await this.tenantPrisma.client.unitOwnership.findFirst({
+      where: { residentId: id, endDate: null },
+      select: { id: true },
+    });
+    if (currentOwnership) throw new ConflictException('Cannot archive a resident who currently owns a unit');
 
     const resident = await this.tenantPrisma.client.resident.update({
       where: { id },

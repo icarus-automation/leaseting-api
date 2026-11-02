@@ -8,7 +8,7 @@ import { BOARDING_HOUSE, ORG_SLUG, seedCondoProperty, seedProdData } from './pro
 async function main(): Promise<void> {
   await seedBaseAccounts();
   await seedProdData();
-  await seedCondoProperty();
+  await seedCondoProperty(); // Includes owner dues, utilities, payments, resale history, and portal access.
   await seedMaintenanceRequestDemo(ORG_SLUG, BOARDING_HOUSE);
 }
 

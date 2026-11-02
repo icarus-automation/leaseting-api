@@ -54,6 +54,9 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'POST /units/:unitId/ownerships/resale': ['owner', 'admin', 'member'],
   'GET /units/:unitId/ownerships': ['owner', 'admin', 'member'],
   'PATCH /ownerships/:id': ['owner', 'admin', 'member'],
+  'POST /ownerships/:ownershipId/bills': ['owner', 'admin', 'member'],
+  'POST /ownerships/:ownershipId/soa': ['owner', 'admin', 'member'],
+  'POST /bills/dues-run': ['owner', 'admin', 'member'],
 };
 
 const reflector = new Reflector();

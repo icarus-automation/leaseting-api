@@ -1,5 +1,5 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, Property, PropertyMode } from '@prisma/client';
+import { PricingBasis, Prisma, Property, PropertyMode } from '@prisma/client';
 
 import { constrainSourceImage } from '../../core/media/constrain-source-image';
 import { publicMediaUrl } from '../../core/media/media-registry';
@@ -23,6 +23,10 @@ export interface PropertyResponse {
   city: string;
   imageUrl: string | null;
   defaultRatePerSqm: number | null;
+  duesPricingBasis: PricingBasis;
+  duesAmount: number | null;
+  duesRatePerSqm: number | null;
+  duesDueDay: number;
   billsElectricityByDefault: boolean;
   billsWaterByDefault: boolean;
   mode: PropertyMode;
@@ -75,6 +79,10 @@ export class PropertiesService {
           mode: body.mode,
           imageKey,
           defaultRatePerSqm: body.defaultRatePerSqm ?? null,
+          duesPricingBasis: body.duesPricingBasis,
+          duesAmount: body.duesAmount ?? null,
+          duesRatePerSqm: body.duesRatePerSqm ?? null,
+          duesDueDay: body.duesDueDay,
           billsElectricityByDefault: body.billsElectricityByDefault,
           billsWaterByDefault: body.billsWaterByDefault,
         },
@@ -109,7 +117,11 @@ export class PropertiesService {
                 take: 1,
                 select: { bills: { where: overdueBillFilter(today), take: 1, select: { id: true } } },
               },
-              ownerships: { where: { endDate: null }, take: 1, select: { id: true } },
+              ownerships: {
+                where: { endDate: null },
+                take: 1,
+                select: { bills: { where: overdueBillFilter(today), take: 1, select: { id: true } } },
+              },
             },
           },
         },
@@ -176,6 +188,10 @@ export class PropertiesService {
           city: body.city,
           imageKey: removeExisting ? null : imageKey,
           defaultRatePerSqm: body.defaultRatePerSqm === undefined ? undefined : body.defaultRatePerSqm,
+          duesPricingBasis: body.duesPricingBasis,
+          duesAmount: body.duesAmount,
+          duesRatePerSqm: body.duesRatePerSqm,
+          duesDueDay: body.duesDueDay,
           // Defaults for leases created from now on; existing leases keep their own settings.
           billsElectricityByDefault: body.billsElectricityByDefault,
           billsWaterByDefault: body.billsWaterByDefault,
@@ -237,6 +253,10 @@ export class PropertiesService {
       city: property.city,
       imageUrl: publicMediaUrl(property.imageKey, 'thumb'),
       defaultRatePerSqm: property.defaultRatePerSqm == null ? null : property.defaultRatePerSqm.toNumber(),
+      duesPricingBasis: property.duesPricingBasis,
+      duesAmount: property.duesAmount == null ? null : property.duesAmount.toNumber(),
+      duesRatePerSqm: property.duesRatePerSqm == null ? null : property.duesRatePerSqm.toNumber(),
+      duesDueDay: property.duesDueDay,
       billsElectricityByDefault: property.billsElectricityByDefault,
       billsWaterByDefault: property.billsWaterByDefault,
       mode: property.mode,

@@ -8,7 +8,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { BILL_TYPE_LABELS } from './bill-type-labels.const';
-import { leaseBillSource } from './bill-source';
+import { leaseBillSource, ownershipBillSource } from './bill-source';
 import { rentDueDate } from './billing-period.util';
 import { CreateUtilityRunDTO, PreviewUtilityRunDTO } from './dto/utility-run.dto';
 import { UtilityDetailDTO } from './dto/utility-detail.dto';
@@ -18,8 +18,12 @@ import {
   toUtilityDetailJson,
 } from './utility-detail.util';
 
-export interface UtilityRunPreviewRow {
-  leaseId: string;
+interface UtilityRunIdentity {
+  leaseId?: string;
+  ownershipId?: string;
+}
+
+export interface UtilityRunPreviewRow extends UtilityRunIdentity {
   unitNo: string;
   residentName: string;
   dueDay: number;
@@ -27,8 +31,7 @@ export interface UtilityRunPreviewRow {
   lastPeriodTo: string | null;
 }
 
-export interface UtilityRunSkippedRow {
-  leaseId: string;
+export interface UtilityRunSkippedRow extends UtilityRunIdentity {
   unitNo: string;
   reason: string;
 }
@@ -42,6 +45,26 @@ export interface UtilityRunResult {
 interface StoredReading {
   presentReading?: string;
   periodTo?: string;
+}
+
+interface UtilityBillingAccount {
+  kind: 'lease' | 'ownership';
+  id: string;
+  residentId: string;
+  dueDay: number;
+  unit: { unitNo: string };
+  resident: { firstName: string; lastName: string };
+}
+
+const accountKey = (kind: UtilityBillingAccount['kind'], id: string): string => `${kind}:${id}`;
+
+function rowKey(row: UtilityRunIdentity): string | null {
+  if (Boolean(row.leaseId) === Boolean(row.ownershipId)) return null;
+  return row.leaseId ? accountKey('lease', row.leaseId) : accountKey('ownership', row.ownershipId!);
+}
+
+function accountIdentity(account: UtilityBillingAccount): UtilityRunIdentity {
+  return account.kind === 'lease' ? { leaseId: account.id } : { ownershipId: account.id };
 }
 
 @Injectable()
@@ -61,28 +84,38 @@ export class UtilityRunsService {
     });
     if (!property) throw new NotFoundException('Property not found');
 
-    const leases = await this.billedPropertyLeases(query.propertyId, query.type);
-    if (leases.length === 0) return [];
+    const accounts = await this.billedPropertyAccounts(query.propertyId, query.type);
+    if (accounts.length === 0) return [];
+
+    const leaseIds = accounts.filter((account) => account.kind === 'lease').map((account) => account.id);
+    const ownershipIds = accounts.filter((account) => account.kind === 'ownership').map((account) => account.id);
 
     const lastBills = await this.tenantPrisma.client.bill.findMany({
       where: {
         type: query.type,
-        leaseId: { in: leases.map((lease) => lease.id) },
+        OR: [{ leaseId: { in: leaseIds } }, { ownershipId: { in: ownershipIds } }],
         utilityDetail: { not: Prisma.DbNull },
       },
-      orderBy: [{ leaseId: 'asc' }, { dueDate: 'desc' }],
-      distinct: ['leaseId'],
-      select: { leaseId: true, utilityDetail: true },
+      orderBy: { dueDate: 'desc' },
+      select: { leaseId: true, ownershipId: true, utilityDetail: true },
     });
-    const readings = new Map(lastBills.map((bill) => [bill.leaseId, bill.utilityDetail as StoredReading]));
+    const readings = new Map<string, StoredReading>();
+    for (const bill of lastBills) {
+      const key = bill.leaseId
+        ? accountKey('lease', bill.leaseId)
+        : bill.ownershipId
+          ? accountKey('ownership', bill.ownershipId)
+          : null;
+      if (key && !readings.has(key)) readings.set(key, bill.utilityDetail as StoredReading);
+    }
 
-    return leases.map((lease) => {
-      const reading = readings.get(lease.id);
+    return accounts.map((account) => {
+      const reading = readings.get(accountKey(account.kind, account.id));
       return {
-        leaseId: lease.id,
-        unitNo: lease.unit.unitNo,
-        residentName: `${lease.resident.firstName} ${lease.resident.lastName}`,
-        dueDay: lease.dueDay,
+        ...accountIdentity(account),
+        unitNo: account.unit.unitNo,
+        residentName: `${account.resident.firstName} ${account.resident.lastName}`,
+        dueDay: account.dueDay,
         previousReading: reading?.presentReading ?? null,
         lastPeriodTo: reading?.periodTo ?? null,
       };
@@ -94,40 +127,55 @@ export class UtilityRunsService {
     await this.propertyScope.assertProperty(body.propertyId);
     const rate = this.resolveRate(body);
 
-    const leases = await this.billedPropertyLeases(body.propertyId, body.type);
-    const leaseById = new Map(leases.map((lease) => [lease.id, lease]));
+    const accounts = await this.billedPropertyAccounts(body.propertyId, body.type);
+    const accountByKey = new Map(accounts.map((account) => [accountKey(account.kind, account.id), account]));
     for (const row of body.rows) {
-      if (!leaseById.has(row.leaseId)) {
+      const key = rowKey(row);
+      if (!key || !accountByKey.has(key)) {
         throw new BadRequestException(
-          `Every row must be an active lease of the selected property where Leaseting bills ${BILL_TYPE_LABELS[body.type].toLowerCase()}`,
+          `Every row must be an active lease of the selected property where Leaseting bills ${BILL_TYPE_LABELS[body.type].toLowerCase()}, or a current ownership with that utility enabled`,
         );
       }
     }
     const duplicate = body.rows.find(
-      (row, index) => body.rows.findIndex((other) => other.leaseId === row.leaseId) !== index,
+      (row, index) => body.rows.findIndex((other) => rowKey(other) === rowKey(row)) !== index,
     );
-    if (duplicate) throw new BadRequestException('Duplicate lease in the run');
+    if (duplicate) throw new BadRequestException('Duplicate billing account in the run');
 
     const billingPeriod = new Date(`${body.billingMonth}-01`);
     const organizationId = this.tenantPrisma.organizationId;
 
     return runInTenantTransaction(this.prisma, organizationId, async (tx) => {
       const existing = await tx.bill.findMany({
-        where: { type: body.type, billingPeriod, leaseId: { in: body.rows.map((row) => row.leaseId) } },
-        select: { leaseId: true },
+        where: {
+          type: body.type,
+          billingPeriod,
+          OR: [
+            { leaseId: { in: body.rows.flatMap((row) => (row.leaseId ? [row.leaseId] : [])) } },
+            { ownershipId: { in: body.rows.flatMap((row) => (row.ownershipId ? [row.ownershipId] : [])) } },
+          ],
+        },
+        select: { leaseId: true, ownershipId: true },
       });
-      const alreadyBilled = new Set(existing.map((bill) => bill.leaseId));
+      const alreadyBilled = new Set(
+        existing.flatMap((bill) => {
+          if (bill.leaseId) return [accountKey('lease', bill.leaseId)];
+          if (bill.ownershipId) return [accountKey('ownership', bill.ownershipId)];
+          return [];
+        }),
+      );
 
       const skipped: UtilityRunSkippedRow[] = [];
       let created = 0;
       let totalAmount = new Prisma.Decimal(0);
 
       for (const row of body.rows) {
-        const lease = leaseById.get(row.leaseId)!;
-        if (alreadyBilled.has(row.leaseId)) {
+        const key = rowKey(row)!;
+        const account = accountByKey.get(key)!;
+        if (alreadyBilled.has(key)) {
           skipped.push({
-            leaseId: row.leaseId,
-            unitNo: lease.unit.unitNo,
+            ...accountIdentity(account),
+            unitNo: account.unit.unitNo,
             reason: 'Already billed for this month',
           });
           continue;
@@ -147,17 +195,21 @@ export class UtilityRunsService {
         });
         const breakdown = computeUtilityBreakdown(detail);
         if (breakdown.netDue.lessThanOrEqualTo(0)) {
-          skipped.push({ leaseId: row.leaseId, unitNo: lease.unit.unitNo, reason: 'Computed amount is zero' });
+          skipped.push({
+            ...accountIdentity(account),
+            unitNo: account.unit.unitNo,
+            reason: 'Computed amount is zero',
+          });
           continue;
         }
 
         await tx.bill.create({
           data: {
             organizationId,
-            ...leaseBillSource(lease),
+            ...(account.kind === 'lease' ? leaseBillSource(account) : ownershipBillSource(account)),
             type: body.type,
             amount: breakdown.netDue,
-            dueDate: rentDueDate(billingPeriod, lease.dueDay),
+            dueDate: rentDueDate(billingPeriod, account.dueDay),
             billingPeriod,
             utilityDetail: toUtilityDetailJson(detail),
           },
@@ -197,5 +249,42 @@ export class UtilityRunsService {
         resident: { select: { firstName: true, lastName: true } },
       },
     });
+  }
+
+  /** Current owners whose copied ownership setting enables this utility. */
+  private billedPropertyOwnerships(propertyId: string, type: BillType) {
+    return this.tenantPrisma.client.unitOwnership.findMany({
+      where: {
+        endDate: null,
+        startDate: { lte: dateOnlyToday() },
+        ...(type === BillType.ELECTRICITY ? { billsElectricity: true } : { billsWater: true }),
+        unit: { propertyId },
+      },
+      orderBy: { unit: { unitNo: 'asc' } },
+      select: {
+        id: true,
+        residentId: true,
+        unit: { select: { unitNo: true, property: { select: { duesDueDay: true } } } },
+        resident: { select: { firstName: true, lastName: true } },
+      },
+    });
+  }
+
+  private async billedPropertyAccounts(propertyId: string, type: BillType): Promise<UtilityBillingAccount[]> {
+    const [leases, ownerships] = await Promise.all([
+      this.billedPropertyLeases(propertyId, type),
+      this.billedPropertyOwnerships(propertyId, type),
+    ]);
+    return [
+      ...leases.map((lease) => ({ ...lease, kind: 'lease' as const })),
+      ...ownerships.map((ownership) => ({
+        id: ownership.id,
+        residentId: ownership.residentId,
+        dueDay: ownership.unit.property.duesDueDay,
+        unit: { unitNo: ownership.unit.unitNo },
+        resident: ownership.resident,
+        kind: 'ownership' as const,
+      })),
+    ];
   }
 }

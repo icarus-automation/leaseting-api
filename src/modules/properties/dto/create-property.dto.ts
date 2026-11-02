@@ -1,6 +1,18 @@
-import { PropertyMode } from '@prisma/client';
+import { PricingBasis, PropertyMode } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsEnum, IsNumber, IsOptional, IsString, IsUUID, MaxLength, Min, MinLength } from 'class-validator';
+import {
+  IsBoolean,
+  IsEnum,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+} from 'class-validator';
 
 import { toBoolean } from '../../../common/dto/query-transforms';
 
@@ -31,6 +43,29 @@ export class CreatePropertyDTO {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   defaultRatePerSqm?: number;
+
+  @IsOptional()
+  @IsEnum(PricingBasis)
+  duesPricingBasis?: PricingBasis;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  duesAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  duesRatePerSqm?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(31)
+  duesDueDay?: number;
 
   /** Whether Leaseting bills electricity on this property's new leases. Left out: yes. Sent as multipart text. */
   @IsOptional()
