@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { BillStatus, OnboardingStatus, PricingBasis, Prisma } from '@prisma/client';
+import { BillStatus, OnboardingStatus, PricingBasis, Prisma, PropertyMode } from '@prisma/client';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -68,13 +68,20 @@ describe('OnboardingsService', () => {
   };
 
   const mockCompletionLookups = (unitOverrides: Record<string, unknown> = {}): void => {
+    const { property: propertyOverride, ...rest } = unitOverrides;
     client.unit.findFirst.mockResolvedValue({
       id: UNIT_ID,
       pricingBasis: PricingBasis.FIXED,
       floorAreaSqm: null,
       ratePerSqmOverride: null,
-      property: { defaultRatePerSqm: null, billsElectricityByDefault: true, billsWaterByDefault: true },
-      ...unitOverrides,
+      ...rest,
+      property: {
+        mode: PropertyMode.RENTAL,
+        defaultRatePerSqm: null,
+        billsElectricityByDefault: true,
+        billsWaterByDefault: true,
+        ...(propertyOverride as object | undefined),
+      },
     });
     client.resident.findFirst.mockResolvedValue({ id: RESIDENT_ID });
     client.residentDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
@@ -213,7 +220,7 @@ describe('OnboardingsService', () => {
         pricingBasis: PricingBasis.PER_SQM,
         floorAreaSqm: new Prisma.Decimal(25),
         ratePerSqmOverride: null,
-        property: { defaultRatePerSqm: new Prisma.Decimal(200) },
+        property: { mode: PropertyMode.RENTAL, defaultRatePerSqm: new Prisma.Decimal(200) },
       });
       client.residentOnboarding.update.mockResolvedValue({ ...inProgressRow, resident: null, unit: null });
 
@@ -269,7 +276,7 @@ describe('OnboardingsService', () => {
         pricingBasis: PricingBasis.PER_SQM,
         floorAreaSqm: new Prisma.Decimal(25),
         ratePerSqmOverride: null,
-        property: { defaultRatePerSqm: new Prisma.Decimal(200) },
+        property: { mode: PropertyMode.RENTAL, defaultRatePerSqm: new Prisma.Decimal(200) },
       });
 
       await expect(
@@ -340,7 +347,11 @@ describe('OnboardingsService', () => {
 
     it('rejects an overview whose unit already has an overlapping lease', async () => {
       client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: {} });
-      client.unit.findFirst.mockResolvedValue({ id: UNIT_ID });
+      client.unit.findFirst.mockResolvedValue({
+        id: UNIT_ID,
+        propertyId: 'property-1',
+        property: { mode: PropertyMode.RENTAL },
+      });
       client.lease.findFirst.mockResolvedValue({ id: 'existing-lease' });
 
       await expect(service.updateOnboardingStep('ob-1', 'overview', overviewData)).rejects.toBeInstanceOf(
@@ -386,12 +397,24 @@ describe('OnboardingsService', () => {
 
     it('refuses when the unit gained an overlapping lease since the overview step', async () => {
       client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
-      client.unit.findFirst.mockResolvedValue({ id: UNIT_ID });
+      client.unit.findFirst.mockResolvedValue({
+        id: UNIT_ID,
+        propertyId: 'property-1',
+        property: { mode: PropertyMode.RENTAL },
+      });
       client.resident.findFirst.mockResolvedValue({ id: RESIDENT_ID });
       client.residentDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
       client.lease.findFirst.mockResolvedValue({ id: 'existing-lease' });
 
       await expect(service.completeOnboarding('ob-1')).rejects.toBeInstanceOf(ConflictException);
+      expect(client.lease.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects completion on a condo unit before creating a lease', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      mockCompletionLookups({ property: { mode: PropertyMode.CONDO } });
+
+      await expect(service.completeOnboarding('ob-1')).rejects.toThrow('A condo unit cannot have a lease');
       expect(client.lease.create).not.toHaveBeenCalled();
     });
 
@@ -550,7 +573,7 @@ describe('OnboardingsService', () => {
         pricingBasis: PricingBasis.PER_SQM,
         floorAreaSqm: new Prisma.Decimal(25),
         ratePerSqmOverride: null,
-        property: { defaultRatePerSqm: new Prisma.Decimal(200) },
+        property: { mode: PropertyMode.RENTAL, defaultRatePerSqm: new Prisma.Decimal(200) },
       });
 
       await service.completeOnboarding('ob-1');
@@ -574,7 +597,7 @@ describe('OnboardingsService', () => {
         pricingBasis: PricingBasis.PER_SQM,
         floorAreaSqm: new Prisma.Decimal('45.5'),
         ratePerSqmOverride: new Prisma.Decimal(650),
-        property: { defaultRatePerSqm: new Prisma.Decimal(200) },
+        property: { mode: PropertyMode.RENTAL, defaultRatePerSqm: new Prisma.Decimal(200) },
       });
 
       await expect(service.completeOnboarding('ob-1')).rejects.toThrow(

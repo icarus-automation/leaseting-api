@@ -330,6 +330,7 @@ export async function seedReminderLadder(
     payments: paidSoFar > 0 ? [{ amount: new Prisma.Decimal(paidSoFar) }] : [],
     resident,
     lease: { unit: { unitNo } },
+    ownership: null,
   };
 
   for (const { stage, at } of stages) {

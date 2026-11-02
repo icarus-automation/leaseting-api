@@ -17,6 +17,7 @@ import { CreateLeaseDTO } from './dto/create-lease.dto';
 import { FilterLeasesDTO } from './dto/filter-leases.dto';
 import { UpdateLeaseDTO } from './dto/update-lease.dto';
 import { PROPERTY_UTILITY_DEFAULTS_SELECT, resolveLeaseUtilityBilling } from './lease-utility-billing.util';
+import { assertLeaseAllowed } from '../properties/property-mode.util';
 import { assertLeaseRentEditable, snapshotLeaseRent, toLeaseRentWire } from '../properties/rent-pricing';
 
 export interface LeaseResponse {
@@ -152,7 +153,7 @@ export class LeasesService {
             pricingBasis: true,
             floorAreaSqm: true,
             ratePerSqmOverride: true,
-            property: { select: { defaultRatePerSqm: true, ...PROPERTY_UTILITY_DEFAULTS_SELECT } },
+            property: { select: { mode: true, defaultRatePerSqm: true, ...PROPERTY_UTILITY_DEFAULTS_SELECT } },
           },
         }),
         tx.resident.findFirst({ where: { id: body.residentId, isArchived: false }, select: { id: true } }),
@@ -161,6 +162,7 @@ export class LeasesService {
       if (!resident) throw new NotFoundException('Tenant not found');
       await this.propertyScope.assertProperty(unit.propertyId);
       await this.propertyScope.assertResident(body.residentId);
+      assertLeaseAllowed(unit.property.mode);
 
       await this.assertNoOverlappingLease(tx, body.unitId, startDate, endDate);
 

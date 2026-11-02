@@ -93,6 +93,7 @@ export class LateFeePostingService implements OnApplicationBootstrap {
         id: true,
         residentId: true,
         leaseId: true,
+        ownershipId: true,
         amount: true,
         payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
       },

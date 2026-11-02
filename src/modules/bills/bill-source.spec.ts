@@ -14,27 +14,43 @@ describe('bill source', () => {
     expect(leaseBillSource({ id: 'lease-1', residentId: 'resident-1' })).toEqual({
       residentId: 'resident-1',
       leaseId: 'lease-1',
+      ownershipId: null,
     });
   });
 
   it('lets a late fee copy the resident and source of the bill it follows', () => {
-    const rent = { id: 'bill-1', residentId: 'resident-1', leaseId: 'lease-1', amount: 5000 };
+    const rent = {
+      id: 'bill-1',
+      residentId: 'resident-1',
+      leaseId: 'lease-1',
+      ownershipId: null,
+      amount: 5000,
+    };
 
-    expect(billSourceOf(rent)).toEqual({ residentId: 'resident-1', leaseId: 'lease-1' });
+    expect(billSourceOf(rent)).toEqual({ residentId: 'resident-1', leaseId: 'lease-1', ownershipId: null });
   });
 
-  it("reads and filters a bill's unit through its lease", () => {
+  it("reads and filters a bill's unit through its lease or its ownership", () => {
     expect(billSourceUnitSelect({ propertyId: true })).toEqual({
       lease: { select: { unit: { select: { propertyId: true } } } },
+      ownership: { select: { unit: { select: { propertyId: true } } } },
     });
     expect(billSourceUnitWhere({ propertyId: 'property-1' })).toEqual({
-      lease: { unit: { propertyId: 'property-1' } },
+      OR: [
+        { lease: { unit: { propertyId: 'property-1' } } },
+        { ownership: { unit: { propertyId: 'property-1' } } },
+      ],
     });
-    expect(billSourceUnit({ lease: { unit: { propertyId: 'property-1' } } })).toEqual({ propertyId: 'property-1' });
+    expect(
+      billSourceUnit({ lease: { unit: { propertyId: 'property-1' } }, ownership: null }),
+    ).toEqual({ propertyId: 'property-1' });
+    expect(
+      billSourceUnit({ lease: null, ownership: { unit: { propertyId: 'property-2' } } }),
+    ).toEqual({ propertyId: 'property-2' });
   });
 
   it('fails loudly for a bill without a source instead of guessing its property', () => {
-    expect(() => billSourceUnit({ lease: null })).toThrow(InternalServerErrorException);
+    expect(() => billSourceUnit({ lease: null, ownership: null })).toThrow(InternalServerErrorException);
   });
 
   it('names the lease for lease-bound features, and refuses a bill without one', () => {

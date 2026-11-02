@@ -1,5 +1,6 @@
+import { PropertyMode } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsNumber, IsOptional, IsString, IsUUID, MaxLength, Min, MinLength } from 'class-validator';
+import { IsBoolean, IsEnum, IsNumber, IsOptional, IsString, IsUUID, MaxLength, Min, MinLength } from 'class-validator';
 
 import { toBoolean } from '../../../common/dto/query-transforms';
 
@@ -11,6 +12,9 @@ export class CreatePropertyDTO {
 
   @IsUUID()
   propertyTypeId!: string;
+
+  @IsEnum(PropertyMode)
+  mode!: PropertyMode;
 
   @IsString()
   @MinLength(2)

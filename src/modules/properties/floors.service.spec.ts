@@ -1,5 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { PricingBasis, Prisma } from '@prisma/client';
+import { PricingBasis, Prisma, PropertyMode } from '@prisma/client';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
@@ -40,6 +40,7 @@ describe('FloorsService', () => {
     it('derives per-unit display state and the legend summary', async () => {
       client.floor.findFirst.mockResolvedValue({
         ...baseFloor,
+        property: { mode: 'RENTAL', defaultRatePerSqm: null },
         units: [
           {
             id: 'u1',
@@ -47,6 +48,7 @@ describe('FloorsService', () => {
             monthlyRent: null,
             mapCoordinates: null,
             notes: null,
+            ownerships: [],
             leases: [{ id: 'l1', resident: { firstName: 'Juan', lastName: 'Dela Cruz' }, bills: [] }],
           },
           {
@@ -55,9 +57,10 @@ describe('FloorsService', () => {
             monthlyRent: null,
             mapCoordinates: null,
             notes: null,
+            ownerships: [],
             leases: [{ id: 'l2', resident: { firstName: 'Ana', lastName: 'Reyes' }, bills: [{ id: 'b1' }] }],
           },
-          { id: 'u3', unitNo: '103', monthlyRent: null, mapCoordinates: null, notes: null, leases: [] },
+          { id: 'u3', unitNo: '103', monthlyRent: null, mapCoordinates: null, notes: null, ownerships: [], leases: [] },
         ],
       });
 
@@ -71,16 +74,59 @@ describe('FloorsService', () => {
         activeLease: { id: 'l1', residentName: 'Juan Dela Cruz' },
       });
       expect(floor.units[1]).toMatchObject({ status: 'OCCUPIED', hasOverdueBills: true });
-      expect(floor.units[2]).toMatchObject({ status: 'VACANT', activeLease: null });
+      expect(floor.units[2]).toMatchObject({ status: 'VACANT', activeLease: null, currentOwner: null });
       expect(floor.summary).toEqual({ total: 3, settled: 1, overdue: 1, vacant: 1 });
       expect(floor.units[2].computedMonthlyRent).toBeNull();
       expect(floor.units[2].pricingBasis).toBe(PricingBasis.FIXED);
     });
 
+    it('paints a condo floor sold or available and ignores leases', async () => {
+      client.floor.findFirst.mockResolvedValue({
+        ...baseFloor,
+        property: { mode: PropertyMode.CONDO, defaultRatePerSqm: null },
+        units: [
+          {
+            id: 'u301',
+            unitNo: '301',
+            monthlyRent: null,
+            mapCoordinates: null,
+            notes: null,
+            leases: [{ id: 'l1', resident: { firstName: 'Ignored', lastName: 'Lease' }, bills: [{ id: 'b1' }] }],
+            ownerships: [{ id: 'own-1', resident: { firstName: 'Elena', lastName: 'Cruz' } }],
+          },
+          {
+            id: 'u304',
+            unitNo: '304',
+            monthlyRent: null,
+            mapCoordinates: null,
+            notes: null,
+            leases: [],
+            ownerships: [],
+          },
+        ],
+      });
+
+      const floor = await service.getFloor('floor-1');
+
+      expect(floor.units[0]).toMatchObject({
+        status: 'SOLD',
+        hasOverdueBills: false,
+        activeLease: null,
+        currentOwner: { id: 'own-1', residentName: 'Elena Cruz' },
+      });
+      expect(floor.units[1]).toMatchObject({
+        status: 'AVAILABLE',
+        hasOverdueBills: false,
+        activeLease: null,
+        currentOwner: null,
+      });
+      expect(floor.summary).toEqual({ total: 2, settled: 1, overdue: 0, vacant: 1 });
+    });
+
     it('copies the property rate onto a per-sqm floor unit', async () => {
       client.floor.findFirst.mockResolvedValue({
         ...baseFloor,
-        property: { defaultRatePerSqm: new Prisma.Decimal(650) },
+        property: { mode: 'RENTAL', defaultRatePerSqm: new Prisma.Decimal(650) },
         units: [
           {
             id: 'u108',
@@ -91,6 +137,7 @@ describe('FloorsService', () => {
             pricingBasis: PricingBasis.PER_SQM,
             floorAreaSqm: new Prisma.Decimal('45.5'),
             ratePerSqmOverride: null,
+            ownerships: [],
             leases: [],
           },
         ],

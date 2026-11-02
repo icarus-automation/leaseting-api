@@ -4,7 +4,9 @@ import { IsBoolean, IsNumber, IsOptional, Min, ValidateIf } from 'class-validato
 
 import { CreatePropertyDTO } from './create-property.dto';
 
-export class UpdatePropertyDTO extends PartialType(OmitType(CreatePropertyDTO, ['defaultRatePerSqm'] as const)) {
+export class UpdatePropertyDTO extends PartialType(
+  OmitType(CreatePropertyDTO, ['defaultRatePerSqm', 'mode'] as const),
+) {
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @Type(() => Number)

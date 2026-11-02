@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { PricingBasis, Prisma } from '@prisma/client';
+import { PricingBasis, Prisma, PropertyMode } from '@prisma/client';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { UnitsService } from './units.service';
@@ -8,8 +8,9 @@ import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture'
 describe('UnitsService', () => {
   const client = {
     floor: { findFirst: jest.fn() },
-    unit: { create: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
+    unit: { create: jest.fn(), findFirst: jest.fn(), update: jest.fn(), findMany: jest.fn() },
     lease: { findFirst: jest.fn(), update: jest.fn() },
+    unitOwnership: { findFirst: jest.fn() },
     bill: { update: jest.fn() },
   };
 
@@ -45,16 +46,29 @@ describe('UnitsService', () => {
 
   describe('getUnit', () => {
     it('returns a vacant panel payload when no lease is active', async () => {
-      client.unit.findFirst.mockResolvedValue({ ...baseUnit, leases: [] });
+      client.unit.findFirst.mockResolvedValue({
+        ...baseUnit,
+        property: { mode: PropertyMode.RENTAL, defaultRatePerSqm: null },
+        ownerships: [],
+        leases: [],
+      });
 
       const unit = await service.getUnit('unit-1');
 
-      expect(unit).toMatchObject({ status: 'VACANT', hasOverdueBills: false, activeLease: null });
+      expect(unit).toMatchObject({
+        status: 'VACANT',
+        hasOverdueBills: false,
+        activeLease: null,
+        currentOwnership: null,
+        mode: PropertyMode.RENTAL,
+      });
     });
 
     it('flags overdue bills on the active lease', async () => {
       client.unit.findFirst.mockResolvedValue({
         ...baseUnit,
+        property: { mode: PropertyMode.RENTAL, defaultRatePerSqm: null },
+        ownerships: [],
         leases: [
           {
             id: 'lease-1',
@@ -221,7 +235,10 @@ describe('UnitsService', () => {
 
   describe('archiveUnit', () => {
     it('rejects when the unit has an active lease', async () => {
-      client.unit.findFirst.mockResolvedValue(baseUnit);
+      client.unit.findFirst.mockResolvedValue({
+        ...baseUnit,
+        property: { mode: PropertyMode.RENTAL, defaultRatePerSqm: null },
+      });
       client.lease.findFirst.mockResolvedValue({ id: 'lease-1' });
 
       await expect(service.archiveUnit('unit-1')).rejects.toBeInstanceOf(ConflictException);

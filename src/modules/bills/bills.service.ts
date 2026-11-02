@@ -76,6 +76,11 @@ const billLeaseSelect = {
       unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
     },
   },
+  ownership: {
+    select: {
+      unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
+    },
+  },
 } as const;
 
 const billDetailLeaseSelect = {
@@ -87,6 +92,11 @@ const billDetailLeaseSelect = {
       rentFloorAreaSqm: true,
       rentRatePerSqm: true,
       resident: { select: { id: true, firstName: true, lastName: true } },
+      unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
+    },
+  },
+  ownership: {
+    select: {
       unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
     },
   },
@@ -104,7 +114,7 @@ type BillWithPaymentAmounts = Prisma.BillGetPayload<{ include: typeof billListIn
  * their own resident: the resident is already under `lease`.
  */
 function withPaymentTotals(bill: BillWithPaymentAmounts): BillListItem {
-  const { payments, residentId: _residentId, ...rest } = bill;
+  const { payments, residentId: _residentId, ownership: _ownership, ...rest } = bill;
   const paidAmount = payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
   const openBalance = bill.amount.minus(paidAmount);
   const balance =
@@ -271,11 +281,16 @@ export class BillsService {
     if (!bill) throw new NotFoundException('Bill not found');
     await this.propertyScope.assertProperty(billSourceUnit(bill).property.id);
 
-    const { payments, lease: leaseRow, ...rest } = bill;
+    const { payments, lease: leaseRow, ownership, ...rest } = bill;
     const confirmed = payments.filter((payment) => payment.voidedAt === null);
     const listLease = leaseRow && { id: leaseRow.id, resident: leaseRow.resident, unit: leaseRow.unit };
     return {
-      ...withPaymentTotals({ ...rest, lease: listLease, payments: confirmed.map(({ amount }) => ({ amount })) }),
+      ...withPaymentTotals({
+        ...rest,
+        ownership,
+        lease: listLease,
+        payments: confirmed.map(({ amount }) => ({ amount })),
+      }),
       lease: leaseRow && {
         ...leaseRow,
         ...toLeaseRentWire({
@@ -293,6 +308,7 @@ export class BillsService {
       where: { id },
       include: {
         lease: { select: { billsElectricity: true, billsWater: true, unit: { select: { propertyId: true } } } },
+        ownership: { select: { unit: { select: { propertyId: true } } } },
       },
     });
     if (!existing) throw new NotFoundException('Bill not found');

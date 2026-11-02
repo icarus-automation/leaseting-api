@@ -24,6 +24,7 @@ import { KitModule } from './modules/kit/kit.module';
 import { LateFeesModule } from './modules/late-fees/late-fees.module';
 import { OrganizationModule } from './modules/organization/organization.module';
 import { LeasesModule } from './modules/leases/leases.module';
+import { OwnershipsModule } from './modules/ownerships/ownerships.module';
 import { MaintenanceRequestsModule } from './modules/maintenance-requests/maintenance-requests.module';
 import { MembersModule } from './modules/members/members.module';
 import { OnboardingsModule } from './modules/onboardings/onboardings.module';
@@ -77,6 +78,7 @@ import { VehicleTypesModule } from './modules/vehicle-types/vehicle-types.module
     ParkingAttendantsModule,
     ResidentsModule,
     LeasesModule,
+    OwnershipsModule,
     BillsModule,
     LateFeesModule,
     OrganizationModule,

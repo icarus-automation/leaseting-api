@@ -41,6 +41,7 @@ describe('tenant RLS policies', () => {
     'parking_sessions',
     'late_fee_rules',
     'maintenance_requests',
+    'unit_ownerships',
     'audit_events',
   ])(
     'covers %s with FORCE ROW LEVEL SECURITY',
@@ -50,6 +51,11 @@ describe('tenant RLS policies', () => {
       expect(sql).toContain(`CREATE POLICY "tenant_isolation" ON "${table}"`);
     },
   );
+
+  it('enforces one current ownership per unit at the database', () => {
+    expect(sql).toContain('unit_ownerships_one_current_per_unit');
+    expect(sql).toContain('WHERE "end_date" IS NULL');
+  });
 
   it('enforces one open shift per terminal at the database', () => {
     expect(sql).toContain('parking_shifts_one_open_per_terminal');
@@ -80,13 +86,15 @@ describe('tenant RLS policies', () => {
     const sourceGuard = () =>
       block(sql, 'CREATE UNIQUE INDEX "bills_one_per_source_type_period"', '  WHERE "billing_period" IS NOT NULL;');
 
-    it('refuses a bill without exactly one billing source', () => {
-      expect(sourceCheck()).toContain('num_nonnulls("lease_id") = 1');
+    it('rejects both a bill with lease and ownership and a bill with neither', () => {
+      expect(sourceCheck()).toContain('num_nonnulls("lease_id", "ownership_id") = 1');
       expect(sql).toContain('ALTER TABLE "bills" DROP CONSTRAINT IF EXISTS "bills_one_billing_source";');
     });
 
-    it('keeps one rent or utility bill per billing source, type and period', () => {
-      expect(sourceGuard()).toContain('ON "bills" ("lease_id", "type", "billing_period") NULLS NOT DISTINCT');
+    it('keeps one bill per ownership, type, and period, and one per lease', () => {
+      expect(sourceGuard()).toContain(
+        'ON "bills" ("lease_id", "ownership_id", "type", "billing_period") NULLS NOT DISTINCT',
+      );
       expect(sourceGuard()).toContain('WHERE "billing_period" IS NOT NULL');
       expect(sql).toContain('DROP INDEX IF EXISTS "bills_one_per_source_type_period";');
     });
@@ -104,9 +112,14 @@ describe('tenant RLS policies', () => {
     });
 
     it('drops the lease-only unique it replaces', () => {
-      const applying = migrationsSql().find((migration) => migration.includes('bills_one_billing_source'));
+      const migrations = migrationsSql();
+      const legacy = migrations.find((migration) =>
+        migration.includes('DROP INDEX "bills_lease_id_type_billing_period_key";'),
+      );
 
-      expect(applying).toContain('DROP INDEX "bills_lease_id_type_billing_period_key";');
+      expect(legacy).toBeDefined();
+      expect(migrations.filter((migration) => migration.includes('bills_one_billing_source'))).toHaveLength(1);
+      expect(legacy).not.toContain('bills_one_billing_source');
     });
 
     it('keeps one late fee per rent bill through the unique source rent bill', () => {

@@ -26,6 +26,7 @@ import { normalizeLegacyStepsState } from './legacy-steps.util';
 import { priceOnboardingCharges, type UnitPricingInput } from '../properties/rent-pricing';
 import { leaseBillSource } from '../bills/bill-source';
 import { PROPERTY_UTILITY_DEFAULTS_SELECT, resolveLeaseUtilityBilling } from '../leases/lease-utility-billing.util';
+import { assertLeaseAllowed } from '../properties/property-mode.util';
 
 interface StepEntry {
   completedAt: string;
@@ -91,10 +92,11 @@ export class OnboardingsService {
     if (body.unitId) {
       const unit = await this.tenantPrisma.client.unit.findFirst({
         where: { id: body.unitId, isArchived: false },
-        select: { id: true, propertyId: true },
+        select: { id: true, propertyId: true, property: { select: { mode: true } } },
       });
       if (!unit) throw new NotFoundException('Unit not found');
       await this.propertyScope.assertProperty(unit.propertyId);
+      assertLeaseAllowed(unit.property.mode);
     }
 
     const onboarding = await this.tenantPrisma.client.residentOnboarding.create({
@@ -198,7 +200,7 @@ export class OnboardingsService {
             pricingBasis: true,
             floorAreaSqm: true,
             ratePerSqmOverride: true,
-            property: { select: { defaultRatePerSqm: true, ...PROPERTY_UTILITY_DEFAULTS_SELECT } },
+            property: { select: { mode: true, defaultRatePerSqm: true, ...PROPERTY_UTILITY_DEFAULTS_SELECT } },
           },
         }),
         tx.resident.findFirst({ where: { id: residentId, isArchived: false }, select: { id: true } }),
@@ -206,6 +208,7 @@ export class OnboardingsService {
       if (!unit) throw new ConflictException('The chosen unit no longer exists. Redo the overview step.');
       if (!resident) throw new ConflictException('The tenant no longer exists. Redo the tenant step.');
       await this.propertyScope.assertProperty(unit.propertyId);
+      assertLeaseAllowed(unit.property.mode);
 
       const startDate = new Date(overview.startDate);
       const endDate = new Date(overview.endDate);
@@ -316,10 +319,11 @@ export class OnboardingsService {
       const overview = stepData as OverviewStepDTO;
       const unit = await this.tenantPrisma.client.unit.findFirst({
         where: { id: overview.unitId, isArchived: false },
-        select: { id: true, propertyId: true },
+        select: { id: true, propertyId: true, property: { select: { mode: true } } },
       });
       if (!unit) throw new NotFoundException('Unit not found');
       await this.propertyScope.assertProperty(unit.propertyId);
+      assertLeaseAllowed(unit.property.mode);
 
       const startDate = new Date(overview.startDate);
       const endDate = new Date(overview.endDate);

@@ -1,11 +1,12 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { ConflictException, NotFoundException, ValidationPipe } from '@nestjs/common';
+import { Prisma, PropertyMode } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { CreatePropertyDTO } from './dto/create-property.dto';
+import { UpdatePropertyDTO } from './dto/update-property.dto';
 import { PropertiesService } from './properties.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
@@ -54,6 +55,7 @@ describe('PropertiesService', () => {
     propertyType: { id: 'type-1', name: 'Boarding House' },
     addressLine: '624 Quezon Ave.',
     city: 'Quezon City',
+    mode: PropertyMode.RENTAL,
     imageKey: null,
     isArchived: false,
     organizationId: 'org-1',
@@ -72,9 +74,9 @@ describe('PropertiesService', () => {
         {
           ...baseProperty,
           units: [
-            { id: 'u1', leases: [{ bills: [] }] },
-            { id: 'u2', leases: [{ bills: [{ id: 'b1' }] }] },
-            { id: 'u3', leases: [] },
+            { id: 'u1', leases: [{ bills: [] }], ownerships: [] },
+            { id: 'u2', leases: [{ bills: [{ id: 'b1' }] }], ownerships: [] },
+            { id: 'u3', leases: [], ownerships: [] },
           ],
         },
       ]);
@@ -96,7 +98,7 @@ describe('PropertiesService', () => {
 
       await expect(
         service.createProperty(
-          { name: 'Dup', propertyTypeId: 'type-1', addressLine: 'A', city: 'B' },
+          { name: 'Dup', propertyTypeId: 'type-1', addressLine: 'A', city: 'B', mode: PropertyMode.RENTAL },
           imageFile(),
         ),
       ).rejects.toBeInstanceOf(ConflictException);
@@ -108,7 +110,7 @@ describe('PropertiesService', () => {
       client.property.create.mockResolvedValue({ ...baseProperty, imageKey: 'properties/photo.png' });
 
       const result = await service.createProperty(
-        { name: 'Brickstone Boarding House', propertyTypeId: 'type-1', addressLine: 'A', city: 'B' },
+        { name: 'Brickstone Boarding House', propertyTypeId: 'type-1', addressLine: 'A', city: 'B', mode: PropertyMode.RENTAL },
         imageFile(),
       );
 
@@ -120,7 +122,7 @@ describe('PropertiesService', () => {
 
       await expect(
         service.createProperty(
-          { name: 'New', propertyTypeId: 'type-gone', addressLine: 'A', city: 'B' },
+          { name: 'New', propertyTypeId: 'type-gone', addressLine: 'A', city: 'B', mode: PropertyMode.RENTAL },
           undefined,
         ),
       ).rejects.toBeInstanceOf(NotFoundException);
@@ -141,6 +143,7 @@ describe('PropertiesService', () => {
           propertyTypeId: 'type-1',
           addressLine: 'A',
           city: 'B',
+          mode: PropertyMode.RENTAL,
           defaultRatePerSqm: 200,
         },
         undefined,
@@ -173,6 +176,7 @@ describe('PropertiesService', () => {
         addressLine: '624 Quezon Ave.',
         city: 'Quezon City',
         ...fields,
+        mode: PropertyMode.RENTAL,
       });
 
     it('reads the multipart text "true" and "false" as booleans, and refuses anything else', async () => {
@@ -198,7 +202,7 @@ describe('PropertiesService', () => {
       );
 
       const result = await service.createProperty(
-        { name: 'Brickstone', propertyTypeId: 'type-1', addressLine: 'A', city: 'B', billsWaterByDefault: false },
+        { name: 'Brickstone', propertyTypeId: 'type-1', addressLine: 'A', city: 'B', mode: PropertyMode.RENTAL, billsWaterByDefault: false },
         undefined,
       );
 
@@ -227,6 +231,67 @@ describe('PropertiesService', () => {
       );
       expect(client.lease.findFirst).not.toHaveBeenCalled();
       expect(result.billsElectricityByDefault).toBe(false);
+    });
+  });
+
+  describe('mode', () => {
+    const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
+
+    it('stores the mode chosen at create', async () => {
+      client.property.create.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
+        Promise.resolve({ ...baseProperty, defaultRatePerSqm: null, ...data }),
+      );
+
+      const result = await service.createProperty(
+        {
+          name: 'Mariposa',
+          propertyTypeId: 'type-1',
+          addressLine: 'A',
+          city: 'B',
+          mode: PropertyMode.CONDO,
+        },
+        undefined,
+      );
+
+      expect(client.property.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ mode: PropertyMode.CONDO }) as unknown }),
+      );
+      expect(result.mode).toBe(PropertyMode.CONDO);
+    });
+
+    it('rejects mode on update, and still accepts propertyTypeId', async () => {
+      await expect(
+        pipe.transform(
+          { mode: PropertyMode.RENTAL, propertyTypeId: '5f0c6a8e-2b1d-4c3e-9f7a-1d2e3f4a5b6c' },
+          { type: 'body', metatype: UpdatePropertyDTO },
+        ),
+      ).rejects.toThrow();
+
+      await expect(
+        pipe.transform(
+          { propertyTypeId: '5f0c6a8e-2b1d-4c3e-9f7a-1d2e3f4a5b6c' },
+          { type: 'body', metatype: UpdatePropertyDTO },
+        ),
+      ).resolves.toEqual({ propertyTypeId: '5f0c6a8e-2b1d-4c3e-9f7a-1d2e3f4a5b6c' });
+
+      client.property.findFirst.mockResolvedValue({ ...baseProperty, defaultRatePerSqm: null });
+      client.propertyType.findFirst.mockResolvedValue({ id: 'type-2' });
+      client.property.update.mockResolvedValue({
+        ...baseProperty,
+        propertyTypeId: 'type-2',
+        propertyType: { id: 'type-2', name: 'Condo' },
+        defaultRatePerSqm: null,
+      });
+
+      await service.updateProperty('prop-1', { propertyTypeId: 'type-2' }, undefined);
+
+      expect(client.property.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ propertyTypeId: 'type-2' }) as unknown,
+        }),
+      );
+      const update = (client.property.update.mock.calls as [[{ data: Record<string, unknown> }]])[0][0];
+      expect(update.data).not.toHaveProperty('mode');
     });
   });
 
