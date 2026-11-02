@@ -151,3 +151,12 @@ electricity, and water are ordinary bill types in these responses.
 ownership bill instead returns an `ownership` object with `id`, `startDate`, and
 `unit`; it does not return `lease`, `rentCharges`, or other rent data. Payment
 destinations and QR access resolve the property through either billing source.
+
+### Maintenance requests
+
+`POST /portal/maintenance-requests` also accepts a current condo owner with no
+active lease. The request is filed against the residence `GET /portal/me`
+reports: the active lease if there is one, otherwise the current ownership. The
+request body does not change. Portal and staff maintenance-request responses
+expose nullable `leaseId` and `ownershipId`; exactly one is set. A resident with
+neither still receives `409`.

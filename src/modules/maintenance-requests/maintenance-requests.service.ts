@@ -28,7 +28,9 @@ export interface MaintenanceRequestResponse {
   resolvedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
-  leaseId: string;
+  /** Exactly one of leaseId and ownershipId is set: the residence the request was filed through. */
+  leaseId: string | null;
+  ownershipId: string | null;
   resident: { id: string; firstName: string; lastName: string };
   unit: { id: string; unitNo: string; property: { id: string; name: string } };
 }
@@ -89,6 +91,7 @@ function toResponse(row: RequestRow, photoRoute: string): MaintenanceRequestResp
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     leaseId: row.leaseId,
+    ownershipId: row.ownershipId,
     resident: row.resident,
     unit: row.unit,
   };
@@ -135,12 +138,24 @@ export class MaintenanceRequestsService {
     const replay = replayKey ? await this.findReplay(residentId, replayKey) : null;
     if (replay) return toPortalResponse(replay);
 
+    // The same residence GET /portal/me reports: the active lease, else a current condo ownership.
+    const today = dateOnlyToday();
     const lease = await this.tenantPrisma.client.lease.findFirst({
-      where: { residentId, ...activeLeaseFilter(dateOnlyToday()) },
+      where: { residentId, ...activeLeaseFilter(today) },
       orderBy: { startDate: 'desc' },
       select: { id: true, unitId: true },
     });
-    if (!lease) throw new ConflictException('You need an active lease to report a maintenance issue.');
+    const ownership = lease
+      ? null
+      : await this.tenantPrisma.client.unitOwnership.findFirst({
+          where: { residentId, startDate: { lte: today }, endDate: null },
+          orderBy: { startDate: 'desc' },
+          select: { id: true, unitId: true },
+        });
+    const residence = lease ?? ownership;
+    if (!residence) {
+      throw new ConflictException('You need an active lease or a unit you own to report a maintenance issue.');
+    }
 
     const photoKeys = await this.uploadPhotos(photos);
     try {
@@ -148,8 +163,9 @@ export class MaintenanceRequestsService {
         data: {
           organizationId: this.tenantPrisma.organizationId,
           residentId,
-          leaseId: lease.id,
-          unitId: lease.unitId,
+          leaseId: lease?.id ?? null,
+          ownershipId: ownership?.id ?? null,
+          unitId: residence.unitId,
           title: body.title,
           notes: body.notes,
           photoKeys,

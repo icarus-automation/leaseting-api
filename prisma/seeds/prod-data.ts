@@ -366,7 +366,7 @@ export async function seedProdData(): Promise<void> {
         method: PaymentMethod.OTHER,
         accountName: 'Ace Gabriel Pasiliao',
         accountNumber: '09917897907',
-        instructions: 'Send via Maya. Put your unit number in the message.',
+        instructions: null,
         isEnabled: true,
         displayOrder: 0,
         propertyId: null,
@@ -938,6 +938,7 @@ export async function seedCondoProperty(): Promise<void> {
     );
 
     await provisionResidenceCare(tx, organization.id, elena, 'elena.cruz@gmail.com', 'elena301owner');
+    await provisionResidenceCare(tx, organization.id, paolo, 'paolo.ramos@gmail.com', 'paolo303owner');
   });
 
   console.log(`Seeded "${MARIPOSA}" for "${ORG_SLUG}".`);

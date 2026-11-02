@@ -368,6 +368,11 @@ ALTER TABLE "maintenance_requests" ADD CONSTRAINT "maintenance_requests_at_most_
   cardinality("photo_keys") <= 3
 );
 
+ALTER TABLE "maintenance_requests" DROP CONSTRAINT IF EXISTS "maintenance_requests_one_residence";
+ALTER TABLE "maintenance_requests" ADD CONSTRAINT "maintenance_requests_one_residence" CHECK (
+  num_nonnulls("lease_id", "ownership_id") = 1
+);
+
 ALTER TABLE "audit_events" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "audit_events" FORCE ROW LEVEL SECURITY;
 

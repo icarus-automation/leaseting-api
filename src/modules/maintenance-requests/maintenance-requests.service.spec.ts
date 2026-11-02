@@ -14,6 +14,7 @@ import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture'
 describe('MaintenanceRequestsService', () => {
   const client = {
     lease: { findFirst: jest.fn() },
+    unitOwnership: { findFirst: jest.fn() },
     maintenanceRequest: {
       create: jest.fn(),
       findFirst: jest.fn(),
@@ -48,6 +49,7 @@ describe('MaintenanceRequestsService', () => {
     organizationId: 'org-1',
     residentId: 'resident-1',
     leaseId: 'lease-1',
+    ownershipId: null,
     unitId: 'unit-1',
     startedByUserId: null,
     resolvedByUserId: null,
@@ -82,9 +84,13 @@ describe('MaintenanceRequestsService', () => {
         organizationId: 'org-1',
         residentId: 'resident-1',
         leaseId: 'lease-1',
+        ownershipId: null,
         unitId: 'unit-1',
         photoKeys: ['maintenance-request-photos/a.jpg', 'maintenance-request-photos/b.jpg'],
       });
+      expect(client.unitOwnership.findFirst).not.toHaveBeenCalled();
+      expect(result.leaseId).toBe('lease-1');
+      expect(result.ownershipId).toBeNull();
       expect(storage.uploadObject).toHaveBeenCalledWith(photo, MAINTENANCE_REQUEST_PHOTO_PREFIX);
       expect(result.status).toBe(MaintenanceRequestStatus.OPEN);
       expect(result.photoUrls).toEqual([
@@ -98,8 +104,35 @@ describe('MaintenanceRequestsService', () => {
       expect(isPrivateMediaKey(`${MAINTENANCE_REQUEST_PHOTO_PREFIX}/a.jpg`)).toBe(true);
     });
 
-    it('refuses a tenant with no lease in force before uploading anything', async () => {
+    it('files a condo owner with no lease against their current ownership and its unit', async () => {
       client.lease.findFirst.mockResolvedValue(null);
+      client.unitOwnership.findFirst.mockResolvedValue({ id: 'ownership-1', unitId: 'unit-3' });
+      client.maintenanceRequest.create.mockResolvedValue({
+        ...row,
+        leaseId: null,
+        ownershipId: 'ownership-1',
+        unitId: 'unit-3',
+        photoKeys: [],
+      });
+
+      const result = await service.createResidentMaintenanceRequest('resident-1', body, []);
+
+      const [ownershipQuery] = client.unitOwnership.findFirst.mock.calls[0] as [Prisma.UnitOwnershipFindFirstArgs];
+      expect(ownershipQuery.where).toMatchObject({ residentId: 'resident-1', endDate: null });
+      const [createArgs] = client.maintenanceRequest.create.mock.calls[0] as [Prisma.MaintenanceRequestCreateArgs];
+      expect(createArgs.data).toMatchObject({
+        residentId: 'resident-1',
+        leaseId: null,
+        ownershipId: 'ownership-1',
+        unitId: 'unit-3',
+      });
+      expect(result.leaseId).toBeNull();
+      expect(result.ownershipId).toBe('ownership-1');
+    });
+
+    it('refuses a resident with neither a lease in force nor a current ownership before uploading anything', async () => {
+      client.lease.findFirst.mockResolvedValue(null);
+      client.unitOwnership.findFirst.mockResolvedValue(null);
 
       await expect(service.createResidentMaintenanceRequest('resident-1', body, [photo])).rejects.toBeInstanceOf(
         ConflictException,
