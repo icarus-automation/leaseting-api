@@ -3,7 +3,8 @@ name: prisma-nest-postgres
 description: >
   Enforces correct Prisma ORM usage in a NestJS + PostgreSQL project. ALWAYS
   activate this skill when working in any NestJS codebase that uses Prisma — any
-  task touching schema.prisma, migrations, PrismaService, database models, data
+  task touching the Prisma schema (prisma/schema/*.prisma), migrations,
+  PrismaService, database models, data
   seeding, or ETL logic. This skill prevents the most common and dangerous agent
   mistake: hand-crafting migration files instead of delegating migration creation
   to the Prisma CLI. It also covers PrismaService setup, PostgreSQL best
@@ -28,7 +29,7 @@ When an AI agent hand-writes migration files, it:
 - Corrupts the `_prisma_migrations` history table, making future `migrate deploy` fail
 - Creates SQL that may not match what Prisma would actually generate (different column ordering, constraint names, index names, etc.)
 
-The human developer controls migration creation. The agent controls only `schema.prisma`.
+The human developer controls migration creation. The agent controls only the schema files in `prisma/schema/`.
 
 ---
 
@@ -56,12 +57,12 @@ Migration files run automatically as part of deploy. Mixing data transformation 
 
 Data backfills and ETL scripts belong in separate, purpose-built scripts (e.g., `scripts/backfill-<name>.ts`) run manually or via a one-off job, never inside `migration.sql`.
 
-### Rule 4 — Schema changes stop at `schema.prisma`
+### Rule 4 — Schema changes stop at the schema files
 
-Your job ends at editing `schema.prisma`. After that, hand off to the human developer.
+Your job ends at editing the schema files in `prisma/schema/`. After that, hand off to the human developer.
 
 When a schema change is needed, you:
-1. Edit `prisma/schema.prisma` with the desired model change
+1. Edit the model in `prisma/schema/<domain>.prisma` (the domain that owns it; a new domain gets a new file, never `schema.prisma` — see `AGENTS.md`)
 2. Stop
 3. Print this exact block to the developer:
 
@@ -242,7 +243,7 @@ Never commit real credentials. Use `.env.example` with placeholder values.
 
 ## Common Mistakes to Avoid
 
-- **Do not** run `bun x prisma generate` and skip `migrate dev` when you've changed `schema.prisma` — the client will be out of sync with the actual database schema
+- **Do not** run `bun x prisma generate` and skip `migrate dev` when you have changed the schema files — the client will be out of sync with the actual database schema
 - **Do not** edit migration files that have already been applied — create a new migration instead
 - **Do not** check in `.env` with real credentials — only `.env.example`
 - **Do not** import from `@prisma/client` directly if the project uses a custom `output` path — use the project-specific import path (e.g., `../generated/prisma/client.js`)

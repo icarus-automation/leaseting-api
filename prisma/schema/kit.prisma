@@ -1,0 +1,158 @@
+enum KitEventType {
+  RENT_OVERDUE
+  LEASE_EXPIRING
+  UNIT_VACANT
+}
+
+enum KitSeverity {
+  INFO
+  WARNING
+  URGENT
+}
+
+enum KitEventStatus {
+  ACTIVE
+  DISMISSED
+  RESOLVED
+}
+
+enum KitChatRole {
+  USER
+  ASSISTANT
+}
+
+enum KitDocumentFormat {
+  PDF
+  XLSX
+}
+
+enum KitDocumentStatus {
+  PENDING
+  READY
+  FAILED
+}
+
+model KitEvent {
+  id          String         @id @default(uuid())
+  type        KitEventType
+  severity    KitSeverity
+  status      KitEventStatus @default(ACTIVE)
+  entityType  String         @map("entity_type")
+  entityId    String         @map("entity_id")
+  dedupeKey   String         @map("dedupe_key")
+  message     String
+  flavor      String?
+  rank        Int
+  dismissedAt DateTime?      @map("dismissed_at")
+  resolvedAt  DateTime?      @map("resolved_at")
+  // The properties the event concerns, set by the sweep. Staff with property
+  // limits see an event only when they cover every one of them.
+  propertyIds String[]       @default([]) @map("property_ids")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  dismissedById  String?      @map("dismissed_by_id")
+  dismissedBy    User?        @relation(fields: [dismissedById], references: [id], onDelete: SetNull)
+
+  @@unique([organizationId, dedupeKey])
+  @@index([organizationId, status, rank])
+  @@map("kit_events")
+}
+
+model KitConversation {
+  title String
+
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String       @map("user_id")
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  messages KitMessage[]
+
+  @@index([organizationId, userId, updatedAt])
+  @@map("kit_conversations")
+}
+
+model KitMessage {
+  id      String      @id @default(uuid())
+  role    KitChatRole
+  content String
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String          @map("organization_id")
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  conversationId String          @map("conversation_id")
+  conversation   KitConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  document KitDocument?
+
+  @@index([conversationId, createdAt])
+  @@map("kit_messages")
+}
+
+model KitDocument {
+  id     String            @id @default(uuid())
+  status KitDocumentStatus @default(PENDING)
+
+  format KitDocumentFormat?
+
+  title String
+
+  instruction String @default("")
+
+  fileName String? @map("file_name")
+
+  error String?
+
+  expiresAt DateTime @map("expires_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  messageId String     @unique @map("message_id")
+  message   KitMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@map("kit_documents")
+}
+
+model KitAiCall {
+  id String @id @default(uuid())
+
+  role String
+
+  provider String
+  model    String
+
+  outcome String
+
+  inputTokens  Int @default(0) @map("input_tokens")
+  outputTokens Int @default(0) @map("output_tokens")
+  cachedTokens Int @default(0) @map("cached_tokens")
+
+  costUsd Decimal? @map("cost_usd") @db.Decimal(12, 6)
+
+  latencyMs Int @map("latency_ms")
+  attempts  Int @default(1)
+
+  detail String?
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, role, createdAt])
+  @@map("kit_ai_calls")
+}

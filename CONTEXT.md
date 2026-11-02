@@ -2,6 +2,8 @@
 
 Leaseting manages residences, leases, charges, and collections for property organizations. Residence Care gives residents a restricted view of their own residence and financial records.
 
+Coding agents: follow the repo rules in [AGENTS.md](AGENTS.md).
+
 ## People and access
 
 **Organization**:

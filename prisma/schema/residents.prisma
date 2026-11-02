@@ -1,0 +1,102 @@
+enum ResidentAccountStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum OnboardingStatus {
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+model Resident {
+  id         String  @id @default(uuid())
+  firstName  String  @map("first_name")
+  lastName   String  @map("last_name")
+  email      String?
+  contactNo  String  @map("contact_no")
+  photoKey   String? @map("photo_key")
+  notes      String?
+  isArchived Boolean @default(false) @map("is_archived")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  leases              Lease[]
+  ownerships          UnitOwnership[]
+  bills               Bill[]
+  documents           ResidentDocument[]
+  onboardings         ResidentOnboarding[]
+  account             ResidentAccount?
+  submissions         PaymentSubmission[]
+  maintenanceRequests MaintenanceRequest[]
+
+  @@index([organizationId])
+  @@map("residents")
+}
+
+model ResidentDocument {
+  id        String  @id @default(uuid())
+  fileKey   String  @map("file_key")
+  fileName  String  @map("file_name")
+  mimeType  String  @map("mime_type")
+  sizeBytes Int     @map("size_bytes")
+  label     String?
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  residentId     String       @map("resident_id")
+  resident       Resident     @relation(fields: [residentId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([residentId])
+  @@map("resident_documents")
+}
+
+model ResidentAccount {
+  id                 String                @id @default(uuid())
+  status             ResidentAccountStatus @default(ACTIVE)
+  mustChangePassword Boolean               @default(true) @map("must_change_password")
+  activatedAt        DateTime              @default(now()) @map("activated_at")
+  disabledAt         DateTime?             @map("disabled_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  residentId     String       @unique @map("resident_id")
+  resident       Resident     @relation(fields: [residentId], references: [id], onDelete: Restrict)
+  userId         String       @unique @map("user_id")
+  user           User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId])
+  @@map("resident_accounts")
+}
+
+model ResidentOnboarding {
+  id             String           @id @default(uuid())
+  status         OnboardingStatus @default(IN_PROGRESS)
+  currentStepKey String           @default("overview") @map("current_step_key")
+  stepsState     Json             @default("{}") @map("steps_state")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  residentId     String?      @map("resident_id")
+  resident       Resident?    @relation(fields: [residentId], references: [id], onDelete: SetNull)
+  unitId         String?      @map("unit_id")
+  unit           Unit?        @relation(fields: [unitId], references: [id], onDelete: SetNull)
+  leaseId        String?      @map("lease_id")
+  lease          Lease?       @relation(fields: [leaseId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, status])
+  @@map("resident_onboardings")
+}

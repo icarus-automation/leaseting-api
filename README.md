@@ -129,7 +129,8 @@ under `/api/v1/auth/*` per `src/core/auth/auth.ts`.
 2. Update `.env`.
 3. Change the seed user in `prisma/seeds/index.ts`.
 4. Add business modules under `src/modules`.
-5. Update `prisma/schema.prisma`, then run `bunx prisma migrate dev`.
+5. Add or change models in `prisma/schema/<domain>.prisma` (see `AGENTS.md`),
+   then run `bunx prisma migrate dev`.
 6. For a new tenant-owned table: add its block to `prisma/rls/tenant-policies.sql`
    and paste the same block into the migration that creates it.
 

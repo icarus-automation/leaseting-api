@@ -1,0 +1,47 @@
+enum MaintenanceRequestStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+}
+
+// Prisma has no CHECK concept. Status/timestamp consistency and the
+// exactly-one residence (lease or ownership) rule live in prisma/rls/tenant-policies.sql.
+model MaintenanceRequest {
+  id             String                   @id @default(uuid())
+  title          String
+  notes          String
+  status         MaintenanceRequestStatus @default(OPEN)
+  photoKeys      String[]                 @default([]) @map("photo_keys")
+  resolveNote    String?                  @map("resolve_note")
+  startedAt      DateTime?                @map("started_at")
+  resolvedAt     DateTime?                @map("resolved_at")
+  idempotencyKey String?                  @map("idempotency_key")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId   String         @map("organization_id")
+  organization     Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  residentId       String         @map("resident_id")
+  resident         Resident       @relation(fields: [residentId], references: [id], onDelete: Restrict)
+  leaseId          String?        @map("lease_id")
+  lease            Lease?         @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  ownershipId      String?        @map("ownership_id")
+  ownership        UnitOwnership? @relation(fields: [ownershipId], references: [id], onDelete: Restrict)
+  unitId           String         @map("unit_id")
+  unit             Unit           @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  startedByUserId  String?        @map("started_by_user_id")
+  startedBy        User?          @relation("MaintenanceRequestStartedBy", fields: [startedByUserId], references: [id], onDelete: SetNull)
+  resolvedByUserId String?        @map("resolved_by_user_id")
+  resolvedBy       User?          @relation("MaintenanceRequestResolvedBy", fields: [resolvedByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([residentId, idempotencyKey])
+  @@index([organizationId, status, createdAt])
+  @@index([residentId, createdAt])
+  @@index([leaseId])
+  @@index([ownershipId])
+  @@index([unitId])
+  @@index([startedByUserId])
+  @@index([resolvedByUserId])
+  @@map("maintenance_requests")
+}

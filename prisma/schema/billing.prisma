@@ -1,0 +1,307 @@
+enum BillType {
+  RENT
+  ELECTRICITY
+  WATER
+  INTERNET
+  ASSOCIATION_DUES
+  OTHER
+}
+
+enum LateFeeBasis {
+  FIXED
+  PERCENT
+}
+
+enum BillStatus {
+  UNPAID
+  PAID
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  GCASH
+  CHECK
+  OTHER
+}
+
+enum PaymentSubmissionStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum PaymentSource {
+  STAFF
+  SUBMISSION
+  ONBOARDING
+  LEGACY
+}
+
+enum SoaSmsStatus {
+  NOT_SENT
+  SENT
+  FAILED
+}
+
+enum SmsLogStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+enum SmsLogOrigin {
+  SCHEDULED
+  MANUAL
+}
+
+model ChargeItem {
+  id            String   @id @default(uuid())
+  name          String
+  billType      BillType @default(OTHER) @map("bill_type")
+  defaultAmount Decimal? @map("default_amount") @db.Decimal(12, 2)
+  isArchived    Boolean  @default(false) @map("is_archived")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  lateFeeRules LateFeeRule[] @relation("LateFeeRuleChargeItem")
+
+  @@unique([organizationId, name])
+  @@index([organizationId])
+  @@map("charge_items")
+}
+
+model LateFeeRule {
+  id          String       @id @default(uuid())
+  isEnabled   Boolean      @default(false) @map("is_enabled")
+  graceDays   Int          @default(5) @map("grace_days")
+  basis       LateFeeBasis @default(FIXED)
+  fixedAmount Decimal?     @map("fixed_amount") @db.Decimal(12, 2)
+  percentRate Decimal?     @map("percent_rate") @db.Decimal(5, 4)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @unique @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  chargeItemId   String?      @map("charge_item_id")
+  chargeItem     ChargeItem?  @relation("LateFeeRuleChargeItem", fields: [chargeItemId], references: [id], onDelete: Restrict)
+
+  @@index([chargeItemId])
+  @@map("late_fee_rules")
+}
+
+model Bill {
+  id               String     @id @default(uuid())
+  type             BillType
+  amount           Decimal    @db.Decimal(12, 2)
+  dueDate          DateTime   @map("due_date") @db.Date
+  status           BillStatus @default(UNPAID)
+  paidAt           DateTime?  @map("paid_at")
+  notes            String?
+  utilityDetail    Json?      @map("utility_detail")
+  // Set on rent and utility bills. The one-bill-per-source-type-and-period
+  // guard lives in prisma/rls/tenant-policies.sql (Prisma has no partial
+  // index); bills without a period, such as manual charges, are not limited.
+  billingPeriod    DateTime?  @map("billing_period") @db.Date
+  chargeName       String?    @map("charge_name")
+  sourceRentBillId String?    @unique @map("source_rent_bill_id")
+  sourceRentBill   Bill?      @relation("BillLateFee", fields: [sourceRentBillId], references: [id], onDelete: SetNull)
+  lateFeeBill      Bill?      @relation("BillLateFee")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String         @map("organization_id")
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // A bill belongs to a resident plus exactly one billing source: a lease or a
+  // unit ownership. The check that exactly one source is set lives in
+  // prisma/rls/tenant-policies.sql. Read a bill's unit or property through
+  // src/modules/bills/bill-source.ts, never through `lease` or `ownership` directly.
+  residentId     String         @map("resident_id")
+  resident       Resident       @relation(fields: [residentId], references: [id], onDelete: Restrict)
+  leaseId        String?        @map("lease_id")
+  // Keyed on (lease, resident), so a lease's bill always belongs to the
+  // lease's own resident.
+  lease          Lease?         @relation(fields: [leaseId, residentId], references: [id, residentId], onDelete: Cascade)
+  ownershipId    String?        @map("ownership_id")
+  ownership      UnitOwnership? @relation(fields: [ownershipId, residentId], references: [id, residentId], onDelete: Cascade)
+
+  payments    Payment[]
+  smsLogs     SmsLog[]
+  submissions PaymentSubmission[]
+
+  @@index([organizationId])
+  @@index([organizationId, type, status, dueDate])
+  @@index([leaseId, status])
+  @@index([residentId, status])
+  @@map("bills")
+}
+
+model Payment {
+  id          String        @id @default(uuid())
+  amount      Decimal       @db.Decimal(12, 2)
+  paidOn      DateTime      @map("paid_on") @db.Date
+  method      PaymentMethod
+  referenceNo String?       @map("reference_no")
+  notes       String?
+  receiptKey  String?       @map("receipt_key")
+  source      PaymentSource @default(LEGACY)
+  voidedAt    DateTime?     @map("voided_at")
+  voidReason  String?       @map("void_reason")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId  String             @map("organization_id")
+  organization    Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  billId          String             @map("bill_id")
+  bill            Bill               @relation(fields: [billId], references: [id], onDelete: Cascade)
+  createdByUserId String?            @map("created_by_user_id")
+  createdBy       User?              @relation("PaymentRecordedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  voidedByUserId  String?            @map("voided_by_user_id")
+  voidedBy        User?              @relation("PaymentVoidedBy", fields: [voidedByUserId], references: [id], onDelete: SetNull)
+  submissionId    String?            @unique @map("submission_id")
+  submission      PaymentSubmission? @relation(fields: [submissionId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([billId])
+  @@index([createdByUserId])
+  @@index([voidedByUserId])
+  @@map("payments")
+}
+
+model PaymentDestination {
+  id            String        @id @default(uuid())
+  displayName   String        @map("display_name")
+  method        PaymentMethod
+  accountName   String        @map("account_name")
+  accountNumber String        @map("account_number")
+  qrImageKey    String        @map("qr_image_key")
+  instructions  String?
+  isEnabled     Boolean       @default(true) @map("is_enabled")
+  displayOrder  Int           @default(0) @map("display_order")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  propertyId     String?      @map("property_id")
+  property       Property?    @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+
+  submissions PaymentSubmission[]
+
+  @@index([organizationId, isEnabled, displayOrder])
+  @@index([propertyId])
+  @@map("payment_destinations")
+}
+
+model PaymentSubmission {
+  id              String                  @id @default(uuid())
+  status          PaymentSubmissionStatus @default(PENDING_REVIEW)
+  amount          Decimal                 @db.Decimal(12, 2)
+  paidOn          DateTime                @map("paid_on") @db.Date
+  referenceNo     String?                 @map("reference_no")
+  residentNote    String?                 @map("resident_note")
+  proofKey        String                  @map("proof_key")
+  proofMime       String                  @map("proof_mime")
+  proofBytes      Int                     @map("proof_bytes")
+  destinationName String                  @map("destination_name")
+  accountName     String                  @map("account_name")
+  accountNumber   String                  @map("account_number")
+  rejectionReason String?                 @map("rejection_reason")
+  reviewedAt      DateTime?               @map("reviewed_at")
+  cancelledAt     DateTime?               @map("cancelled_at")
+  idempotencyKey  String?                 @map("idempotency_key")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId   String              @map("organization_id")
+  organization     Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  residentId       String              @map("resident_id")
+  resident         Resident            @relation(fields: [residentId], references: [id], onDelete: Restrict)
+  leaseId          String?             @map("lease_id")
+  lease            Lease?              @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  ownershipId      String?             @map("ownership_id")
+  ownership        UnitOwnership?      @relation(fields: [ownershipId], references: [id], onDelete: Restrict)
+  billId           String              @map("bill_id")
+  bill             Bill                @relation(fields: [billId], references: [id], onDelete: Restrict)
+  destinationId    String?             @map("destination_id")
+  destination      PaymentDestination? @relation(fields: [destinationId], references: [id], onDelete: SetNull)
+  reviewedByUserId String?             @map("reviewed_by_user_id")
+  reviewedBy       User?               @relation("SubmissionReviewedBy", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
+  payment          Payment?
+
+  @@unique([residentId, idempotencyKey])
+  @@index([organizationId, status])
+  @@index([billId, status])
+  @@index([residentId, createdAt])
+  @@index([ownershipId])
+  @@map("payment_submissions")
+}
+
+model SoaStatement {
+  id            String       @id @default(uuid())
+  soaNo         String       @map("soa_no")
+  statementDate DateTime     @map("statement_date") @db.Date
+  totalDue      Decimal      @map("total_due") @db.Decimal(12, 2)
+  lines         Json
+  fileKey       String       @map("file_key")
+  smsStatus     SoaSmsStatus @default(NOT_SENT) @map("sms_status")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String         @map("organization_id")
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  leaseId        String?        @map("lease_id")
+  lease          Lease?         @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  ownershipId    String?        @map("ownership_id")
+  ownership      UnitOwnership? @relation(fields: [ownershipId], references: [id], onDelete: Restrict)
+
+  smsLogs SmsLog[]
+
+  @@unique([organizationId, soaNo])
+  @@index([organizationId])
+  @@index([leaseId])
+  @@index([ownershipId])
+  @@map("soa_statements")
+}
+
+model SoaCounter {
+  organizationId String @map("organization_id")
+  year           Int
+  value          Int    @default(0)
+
+  @@id([organizationId, year])
+  @@map("soa_counters")
+}
+
+model SmsLog {
+  id                String       @id @default(uuid())
+  recipient         String
+  body              String
+  status            SmsLogStatus @default(PENDING)
+  providerMessageId String?      @map("provider_message_id")
+  error             String?
+  reminderStage     String?      @map("reminder_stage")
+  origin            SmsLogOrigin @default(SCHEDULED)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String        @map("organization_id")
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  soaId          String?       @map("soa_id")
+  soa            SoaStatement? @relation(fields: [soaId], references: [id], onDelete: SetNull)
+  billId         String?       @map("bill_id")
+  bill           Bill?         @relation(fields: [billId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([billId, reminderStage])
+  @@map("sms_logs")
+}

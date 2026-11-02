@@ -1,0 +1,188 @@
+model Organization {
+  id       String  @id @default(uuid())
+  name     String
+  slug     String  @unique
+  logo     String?
+  metadata String?
+
+  addressLine String? @map("address_line")
+  city        String?
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  members                     Member[]
+  invitations                 Invitation[]
+  roles                       OrganizationRole[]
+  propertyTypes               PropertyType[]
+  chargeItems                 ChargeItem[]
+  vehicleTypes                VehicleType[]
+  ratePlans                   RatePlan[]
+  ratePlanAmounts             RatePlanAmount[]
+  ratePlanDurationTiers       RatePlanDurationTier[]
+  ratePlanDurationTierAmounts RatePlanDurationTierAmount[]
+  ratePlanOvertimeAmounts     RatePlanOvertimeAmount[]
+  parkingRules                ParkingRules?
+  parkingTerminals            ParkingTerminal[]
+  parkingShifts               ParkingShift[]
+  parkingSessions             ParkingSession[]
+  properties                  Property[]
+  floors                      Floor[]
+  units                       Unit[]
+  residents                   Resident[]
+  residentDocuments           ResidentDocument[]
+  leases                      Lease[]
+  unitOwnerships              UnitOwnership[]
+  bills                       Bill[]
+  lateFeeRule                 LateFeeRule?
+  payments                    Payment[]
+  soaStatements               SoaStatement[]
+  smsLogs                     SmsLog[]
+  onboardings                 ResidentOnboarding[]
+  kitEvents                   KitEvent[]
+  kitConversations            KitConversation[]
+  kitMessages                 KitMessage[]
+  kitDocuments                KitDocument[]
+  kitAiCalls                  KitAiCall[]
+  residentAccounts            ResidentAccount[]
+  paymentDestinations         PaymentDestination[]
+  paymentSubmissions          PaymentSubmission[]
+  maintenanceRequests         MaintenanceRequest[]
+
+  @@map("organizations")
+}
+
+// Better Auth does not know `status` or `deactivatedAt`: rows it creates take
+// the ACTIVE default. Deactivation is per organization, so it lives here and
+// not on the user (the admin plugin's ban is platform-wide).
+enum MemberStatus {
+  ACTIVE
+  DEACTIVATED
+}
+
+model Member {
+  id            String       @id @default(uuid())
+  role          String       @default("member")
+  status        MemberStatus @default(ACTIVE)
+  deactivatedAt DateTime?    @map("deactivated_at")
+  // Property limits for staff and parking attendants: the only properties
+  // this person works with here. Empty means every property. Owners are never
+  // limited, whatever this holds. No foreign keys: Postgres has none for array
+  // elements, and an archived property stays listed.
+  propertyIds   String[]     @default([]) @map("property_ids")
+  // The last request this person made in this organization, recorded at most
+  // every few minutes (MemberActivityService).
+  lastActiveAt  DateTime?    @map("last_active_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String       @map("user_id")
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([organizationId])
+  @@index([userId])
+  @@map("members")
+}
+
+model Invitation {
+  id          String   @id @default(uuid())
+  email       String
+  role        String?
+  status      String   @default("pending")
+  expiresAt   DateTime @map("expires_at")
+  // The property limits the membership gets on accept. Empty means every property.
+  propertyIds String[] @default([]) @map("property_ids")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  inviterId      String       @map("inviter_id")
+  user           User         @relation(fields: [inviterId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([email])
+  @@map("invitations")
+}
+
+// Custom roles: the organization plugin's dynamic access control table.
+// Better Auth resolves `members.role` against `role`, so for a custom role
+// `role` holds a UUID the API uses as the role's id, and it never changes on
+// a rename. `id` is only Better Auth's row key. `permission` is Better Auth's
+// JSON statement, e.g. {"bills":["view"]}, built from permissions.ts codes.
+// Not under RLS, like members: Better Auth reads it outside any org context.
+model OrganizationRole {
+  id          String  @id @default(uuid())
+  role        String
+  permission  String
+  name        String
+  // `name` trimmed, single-spaced and lowercased: names are unique per
+  // organization regardless of case.
+  nameKey     String  @map("name_key")
+  description String?
+  // Inactive roles cannot be newly assigned; members who hold one keep it.
+  isActive    Boolean @default(true) @map("is_active")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, role])
+  @@unique([organizationId, nameKey])
+  @@map("organization_roles")
+}
+
+enum AuditAction {
+  INVITATION_CREATED
+  INVITATION_RESENT
+  INVITATION_REVOKED
+  INVITATION_ACCEPTED
+  MEMBER_ROLE_CHANGED
+  MEMBER_DEACTIVATED
+  MEMBER_REACTIVATED
+  OWNERSHIP_TRANSFERRED
+  GOOGLE_ACCOUNT_LINKED
+  ROLE_CREATED
+  ROLE_UPDATED
+  ROLE_DUPLICATED
+  ROLE_ACTIVATED
+  ROLE_DEACTIVATED
+  ROLE_DELETED
+  MEMBER_PROPERTY_ACCESS_CHANGED
+}
+
+enum AuditTargetType {
+  MEMBER
+  INVITATION
+  ROLE
+}
+
+// Append-only: a trigger (prisma/rls/tenant-policies.sql) rejects UPDATE and
+// DELETE. No foreign keys on purpose, so deleting a user or an organization
+// can neither cascade into the log nor be blocked by it. Actor and target
+// labels are snapshots taken when the event is written.
+model AuditEvent {
+  id          String          @id @default(uuid())
+  action      AuditAction
+  actorUserId String?         @map("actor_user_id")
+  actorName   String?         @map("actor_name")
+  actorEmail  String?         @map("actor_email")
+  targetType  AuditTargetType @map("target_type")
+  targetId    String          @map("target_id")
+  targetLabel String?         @map("target_label")
+  before      Json?
+  after       Json?
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String @map("organization_id")
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, actorUserId])
+  @@index([organizationId, action])
+  @@map("audit_events")
+}
