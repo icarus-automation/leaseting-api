@@ -278,7 +278,18 @@ Admin only, with no body. It raises the next month's bill on a linked, open pass
 
 Admin only. `amount` is greater than 0, with at most two decimal places. The sum of refunds on a payment cannot exceed that payment. `reason` is 3 to 500 characters. The audit action is `PARKING_PASS_REFUNDED` on target `PARKING_PASS_PAYMENT`.
 
-A payment with `billId` set is refused with 409. Its money sits on the bill's payments, and refunding it would need a credit on that bill. Bills have no credit or adjustment yet.
+A payment with `billId` set is refused with 409. Its money sits on the bill's payments, and refunding it would need a credit on that bill. Bills have no credit or adjustment yet. The error body carries a `code`:
+
+```json
+{
+  "statusCode": 409,
+  "message": "This month was paid through a bill. Bill refunds aren't supported yet.",
+  "error": "Conflict",
+  "code": "BILL_PAID_REFUND_UNSUPPORTED",
+  "path": "/api/v1/parking-pass-payments/c3d4e5f6-a7b8-4901-8c2d-3e4f5a6b7c8d/refunds",
+  "timestamp": "2026-03-12T01:00:00.000Z"
+}
+```
 
 ```json
 { "amount": 500, "reason": "Charged the wrong vehicle type" }

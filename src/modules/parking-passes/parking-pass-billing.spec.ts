@@ -394,15 +394,21 @@ describe('parking pass billing', () => {
   });
 
   describe('refunds', () => {
-    it('refuses a refund on a month paid through a bill, since bills have no credit path', async () => {
+    it('refuses a refund on a month paid through a bill with a coded 409, since bills have no credit path', async () => {
       const sold = await sellLinked();
       const [first] = mockLedger.passBills(sold.id);
       await payBill(first.id, '2026-03-05');
       const billPaid = mockLedger.passPayments.find((row) => row.billId === first.id);
 
-      await expect(
-        passes().refundParkingPassPayment(admin, billPaid?.id ?? '', { amount: 100, reason: 'Wrong car' }),
-      ).rejects.toThrow('bills have no credit yet');
+      const refusal = passes().refundParkingPassPayment(admin, billPaid?.id ?? '', { amount: 100, reason: 'Wrong car' });
+
+      await expect(refusal).rejects.toBeInstanceOf(ConflictException);
+      await expect(refusal).rejects.toMatchObject({
+        response: {
+          code: 'BILL_PAID_REFUND_UNSUPPORTED',
+          message: "This month was paid through a bill. Bill refunds aren't supported yet.",
+        },
+      });
       expect(mockLedger.refunds).toHaveLength(0);
       expect(first.status).toBe(BillStatus.PAID);
     });

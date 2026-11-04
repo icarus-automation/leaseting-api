@@ -137,8 +137,12 @@ export interface PlateCheckResponse {
 
 const DUPLICATE_PLATE = 'This plate already has a pass at this property.';
 const PASS_ENDED = 'This pass has ended.';
-const BILL_PAID_REFUND =
-  'This month was paid through a parking pass bill. Refunding it needs a credit on that bill, and bills have no credit yet.';
+/** The month's money sits on its bill's payments, and bills have no credit or adjustment yet. */
+export const BILL_PAID_REFUND_UNSUPPORTED = {
+  error: 'Conflict',
+  code: 'BILL_PAID_REFUND_UNSUPPORTED',
+  message: "This month was paid through a bill. Bill refunds aren't supported yet.",
+} as const;
 
 const ZERO = new Prisma.Decimal(0);
 
@@ -543,9 +547,8 @@ export class ParkingPassesService {
     });
     if (!payment) throw new NotFoundException('Payment not found');
     await this.propertyScope.assertProperty(payment.pass.propertyId);
-    // The money for a bill-paid month sits on the bill's payments. Refunding it here
-    // would leave the bill paid in full, and bills have no credit or adjustment path.
-    if (payment.billId) throw new ConflictException(BILL_PAID_REFUND);
+    // Refunding a bill-paid month here would leave its bill paid in full.
+    if (payment.billId) throw new ConflictException(BILL_PAID_REFUND_UNSUPPORTED);
 
     const amount = new Prisma.Decimal(body.amount.toFixed(2));
     const already = payment.refunds.reduce((sum, refund) => sum.add(refund.amount), new Prisma.Decimal(0));
