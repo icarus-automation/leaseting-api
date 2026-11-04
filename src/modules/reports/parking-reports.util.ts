@@ -1,6 +1,7 @@
 import { ParkingShiftStatus, Prisma } from '@prisma/client';
 
 import { manilaDateOnly } from '../../common/utils/date.util';
+import { ParkingRevenueLine, PassMoneyTotals, parkingRevenueLines } from './parking-pass-reports.util';
 import { manilaTimestampLabel } from './report-format.util';
 
 
@@ -58,18 +59,27 @@ export interface ParkingRevenueTotals {
 export interface ParkingRevenueReport {
   from: string;
   to: string;
+  /** Gate fees only: `totals` and `breakdowns` describe paid exits. */
   totals: ParkingRevenueTotals;
   breakdowns: Record<ParkingRevenueGrouping, ParkingRevenueGroupRow[]>;
+  /** Gate fees beside monthly pass payments and pass refunds in the same window. */
+  lines: ParkingRevenueLine[];
+  /** The lines added up: gate fees plus pass payments, less pass refunds. */
+  net: string;
 }
+
+const NO_PASS_MONEY: PassMoneyTotals = { payments: 0, collected: '0.00', refunds: 0, refunded: '0.00', net: '0.00' };
 
 export function buildParkingRevenueReport(
   exits: PaidExit[],
   window: { from: string; to: string },
+  passMoney: PassMoneyTotals = NO_PASS_MONEY,
 ): ParkingRevenueReport {
   const collected = sumFees(exits);
   const billedMinutes = exits.reduce((sum, exit) => sum + exit.billedMinutes, 0);
 
   return {
+    ...parkingRevenueLines({ exits: exits.length, collected }, passMoney),
     from: window.from,
     to: window.to,
     totals: {

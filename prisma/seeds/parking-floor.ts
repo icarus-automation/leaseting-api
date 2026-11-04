@@ -17,6 +17,7 @@ import {
   VehicleTypeName,
   planParkingFloor,
 } from './parking-floor.plan';
+import { ensureParkingPasses } from './parking-passes';
 import { Tx } from './support';
 
 
@@ -66,11 +67,17 @@ interface PricedStay {
   feeAmount: Prisma.Decimal | null;
 }
 
+/** Terminals with two months of shifts and stays, then monthly passes. Each part skips itself once seeded. */
 export async function ensureParkingFloor(
   tx: Tx,
   organizationId: string,
   now: Date = new Date(),
 ): Promise<void> {
+  await layParkingFloor(tx, organizationId, now);
+  await ensureParkingPasses(tx, organizationId, now);
+}
+
+async function layParkingFloor(tx: Tx, organizationId: string, now: Date): Promise<void> {
   const existing = await tx.parkingTerminal.findFirst({
     where: { organizationId },
     select: { id: true },

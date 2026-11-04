@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { AuditAction, AuditTargetType, PaymentMethod, Prisma } from '@prisma/client';
+import { AuditAction, AuditTargetType, BillStatus, PaymentMethod, Prisma } from '@prisma/client';
 
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
@@ -24,9 +24,21 @@ import { RefundParkingPassPaymentDTO } from './dto/refund-parking-pass-payment.d
 import { RenewParkingPassDTO } from './dto/renew-parking-pass.dto';
 import { ReplaceParkingPassPricesDTO } from './dto/replace-parking-pass-prices.dto';
 import { SellParkingPassDTO } from './dto/sell-parking-pass.dto';
+import { SetParkingPassAutoRenewDTO } from './dto/set-parking-pass-auto-renew.dto';
 import {
+  NO_PASS_PRICE,
+  assertPassBillable,
+  createNextPassBill,
+  findBillingPass,
+  lockParkingPass,
+  syncParkingPassBills,
+} from './parking-pass-billing';
+import {
+  PassBillReviewReason,
   PlateCheckReason,
   firstPassPeriod,
+  passBillLabel,
+  passBillReviewReason,
   passCovers,
   plateCheckReason,
   plateDisplay,
@@ -72,9 +84,22 @@ export interface ParkingPassPaymentResponse {
   destinationName: string | null;
   takenById: string;
   shiftId: string | null;
+  /** The PARKING_PASS bill this month was paid through, or null for a terminal or office sale. */
+  billId: string | null;
   refundedAmount: string;
   refunds: ParkingPassRefundResponse[];
   createdAt: Date;
+}
+
+export interface ParkingPassBillResponse {
+  id: string;
+  amount: string;
+  paidAmount: string;
+  balance: string;
+  dueDate: string;
+  billingPeriod: string | null;
+  needsReview: boolean;
+  reviewReason: PassBillReviewReason | null;
 }
 
 export interface ParkingPassResponse {
@@ -92,9 +117,13 @@ export interface ParkingPassResponse {
   paidUntil: string;
   graceDays: number;
   valid: boolean;
+  /** Always false on an unlinked pass, which never gets bills. */
+  autoRenew: boolean;
   endedAt: Date | null;
   endReason: string | null;
   payments: ParkingPassPaymentResponse[];
+  /** Unpaid PARKING_PASS bills, oldest due first. */
+  openBills: ParkingPassBillResponse[];
 }
 
 export interface PlateCheckResponse {
@@ -107,7 +136,11 @@ export interface PlateCheckResponse {
 }
 
 const DUPLICATE_PLATE = 'This plate already has a pass at this property.';
-const NO_PRICE = 'This vehicle type has no monthly pass price at this property.';
+const PASS_ENDED = 'This pass has ended.';
+const BILL_PAID_REFUND =
+  'This month was paid through a parking pass bill. Refunding it needs a credit on that bill, and bills have no credit yet.';
+
+const ZERO = new Prisma.Decimal(0);
 
 const passInclude = {
   property: {
@@ -121,6 +154,18 @@ const passInclude = {
         orderBy: { createdAt: 'asc' as const },
         select: { id: true, amount: true, reason: true, refundedById: true, createdAt: true },
       },
+    },
+  },
+  bills: {
+    where: { status: BillStatus.UNPAID },
+    orderBy: { dueDate: 'asc' as const },
+    select: {
+      id: true,
+      amount: true,
+      dueDate: true,
+      billingPeriod: true,
+      payments: { select: { amount: true, voidedAt: true } },
+      _count: { select: { submissions: true } },
     },
   },
 } satisfies Prisma.ParkingPassInclude;
@@ -226,11 +271,11 @@ export class ParkingPassesService {
       include: passInclude,
       orderBy: [{ paidUntil: 'desc' }, { plateDisplay: 'asc' }],
     });
-    return rows.map((row) => this.toPass(row, today));
+    return rows.map((row) => toPassResponse(row, today));
   }
 
   async getParkingPass(id: string, today = dateOnlyToday()): Promise<ParkingPassResponse> {
-    return this.toPass(await this.requirePass(id), today);
+    return toPassResponse(await this.requirePass(id), today);
   }
 
   /**
@@ -265,6 +310,7 @@ export class ParkingPassesService {
     };
   }
 
+  /** A linked pass starts with auto-renew on, and its next month's bill is raised in the same transaction. */
   async sellParkingPass(actor: PassActor, body: SellParkingPassDTO, today = dateOnlyToday()): Promise<ParkingPassResponse> {
     this.assertCanSell(actor);
     await this.requireProperty(body.propertyId);
@@ -281,7 +327,7 @@ export class ParkingPassesService {
           select: { id: true },
         });
         if (open) throw new ConflictException(DUPLICATE_PLATE);
-        return tx.parkingPass.create({
+        const pass = await tx.parkingPass.create({
           data: {
             organizationId: this.tenantPrisma.organizationId,
             propertyId: body.propertyId,
@@ -292,6 +338,7 @@ export class ParkingPassesService {
             holderContact: holder.holderContact,
             leaseId: holder.leaseId,
             ownershipId: holder.ownershipId,
+            autoRenew: holder.leaseId !== null || holder.ownershipId !== null,
             paidUntil: period.periodEnd,
             payments: {
               create: {
@@ -307,15 +354,22 @@ export class ParkingPassesService {
               },
             },
           },
-          include: passInclude,
+          select: { id: true },
         });
+        await syncParkingPassBills(tx, pass.id, today);
+        return tx.parkingPass.findUniqueOrThrow({ where: { id: pass.id }, include: passInclude });
       });
-      return this.toPass(created, today);
+      return toPassResponse(created, today);
     } catch (error) {
       throw mapPrismaWriteError(error, DUPLICATE_PLATE);
     }
   }
 
+  /**
+   * Adds a month from the paid-through date read under the pass lock. A waiting bill for
+   * the month this covers is cancelled (or kept for review when it has payments), and the
+   * following month is billed when auto-renew is on.
+   */
   async renewParkingPass(
     actor: PassActor,
     id: string,
@@ -324,13 +378,16 @@ export class ParkingPassesService {
   ): Promise<ParkingPassResponse> {
     this.assertCanSell(actor);
     const pass = await this.requirePass(id);
-    if (pass.endedAt) throw new ConflictException('This pass has ended.');
+    if (pass.endedAt) throw new ConflictException(PASS_ENDED);
     const amount = await this.requirePrice(pass.propertyId, pass.vehicleTypeId);
     const collected = await this.collectPayment(actor, pass.propertyId, body.destinationId, body.shiftId);
     const graceDays = pass.property.parkingPassSettings?.graceDays ?? 0;
-    const period = renewedPassPeriod(pass.paidUntil, today, graceDays);
 
     const updated = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      await lockParkingPass(tx, pass.id);
+      const current = await findBillingPass(tx, pass.id);
+      if (current.endedAt) throw new ConflictException(PASS_ENDED);
+      const period = renewedPassPeriod(current.paidUntil, today, graceDays);
       await tx.parkingPassPayment.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
@@ -345,13 +402,11 @@ export class ParkingPassesService {
           shiftId: collected.shiftId,
         },
       });
-      return tx.parkingPass.update({
-        where: { id: pass.id },
-        data: { paidUntil: period.periodEnd },
-        include: passInclude,
-      });
+      await tx.parkingPass.update({ where: { id: pass.id }, data: { paidUntil: period.periodEnd } });
+      await syncParkingPassBills(tx, pass.id, today);
+      return tx.parkingPass.findUniqueOrThrow({ where: { id: pass.id }, include: passInclude });
     });
-    return this.toPass(updated, today);
+    return toPassResponse(updated, today);
   }
 
   async changeParkingPassPlate(
@@ -361,10 +416,10 @@ export class ParkingPassesService {
     today = dateOnlyToday(),
   ): Promise<ParkingPassResponse> {
     const pass = await this.requirePass(id);
-    if (pass.endedAt) throw new ConflictException('This pass has ended.');
+    if (pass.endedAt) throw new ConflictException(PASS_ENDED);
     const plateKey = this.requirePlateKey(body.plate);
     const nextDisplay = plateDisplay(body.plate);
-    if (plateKey === pass.plateKey && nextDisplay === pass.plateDisplay) return this.toPass(pass, today);
+    if (plateKey === pass.plateKey && nextDisplay === pass.plateDisplay) return toPassResponse(pass, today);
 
     try {
       const updated = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
@@ -378,6 +433,11 @@ export class ParkingPassesService {
           data: { plateDisplay: nextDisplay, plateKey },
           include: passInclude,
         });
+        // Open bills follow the plate. A paid bill keeps the plate it was paid under.
+        await tx.bill.updateMany({
+          where: { parkingPassId: pass.id, status: BillStatus.UNPAID },
+          data: { chargeName: passBillLabel(nextDisplay) },
+        });
         await this.audit.record(tx, {
           organizationId: this.tenantPrisma.organizationId,
           action: AuditAction.PARKING_PASS_PLATE_CHANGED,
@@ -388,33 +448,85 @@ export class ParkingPassesService {
         });
         return row;
       });
-      return this.toPass(updated, today);
+      return toPassResponse(updated, today);
     } catch (error) {
       throw mapPrismaWriteError(error, DUPLICATE_PLATE);
     }
   }
 
+  /** Ending cancels the pass's unpaid bills. One with payments or a submission stays open for review. */
   async endParkingPass(actor: PassActor, id: string, body: EndParkingPassDTO, today = dateOnlyToday()): Promise<ParkingPassResponse> {
     const pass = await this.requirePass(id);
-    if (pass.endedAt) throw new ConflictException('This pass has ended.');
+    if (pass.endedAt) throw new ConflictException(PASS_ENDED);
     const endedAt = new Date();
+    const reason = body.reason.trim();
     const updated = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
-      const row = await tx.parkingPass.update({
+      await lockParkingPass(tx, pass.id);
+      const current = await findBillingPass(tx, pass.id);
+      if (current.endedAt) throw new ConflictException(PASS_ENDED);
+      await tx.parkingPass.update({
         where: { id: pass.id },
-        data: { endedAt, endReason: body.reason.trim(), endedById: actor.id },
-        include: passInclude,
+        data: { endedAt, endReason: reason, endedById: actor.id },
       });
+      const bills = await syncParkingPassBills(tx, pass.id, today);
       await this.audit.record(tx, {
         organizationId: this.tenantPrisma.organizationId,
         action: AuditAction.PARKING_PASS_ENDED,
         actor: this.auditActor(actor),
         target: { type: AuditTargetType.PARKING_PASS, id: pass.id, label: pass.plateDisplay },
         before: { endedAt: null },
-        after: { endedAt: endedAt.toISOString(), endReason: body.reason.trim() },
+        after: {
+          endedAt: endedAt.toISOString(),
+          endReason: reason,
+          ...(bills.cancelledBillIds.length > 0 && { cancelledBillIds: bills.cancelledBillIds }),
+          ...(bills.keptBillIds.length > 0 && { keptBillIds: bills.keptBillIds }),
+        },
       });
-      return row;
+      return tx.parkingPass.findUniqueOrThrow({ where: { id: pass.id }, include: passInclude });
     });
-    return this.toPass(updated, today);
+    return toPassResponse(updated, today);
+  }
+
+  /**
+   * Turning auto-renew on bills the next month now. Turning it off cancels the unpaid
+   * bill; one with payments or a submission stays open and reads as needing review.
+   */
+  async setParkingPassAutoRenew(
+    id: string,
+    body: SetParkingPassAutoRenewDTO,
+    today = dateOnlyToday(),
+  ): Promise<ParkingPassResponse> {
+    const pass = await this.requirePass(id);
+    if (pass.endedAt) throw new ConflictException(PASS_ENDED);
+    const updated = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      await lockParkingPass(tx, pass.id);
+      const current = await findBillingPass(tx, pass.id);
+      if (current.endedAt) throw new ConflictException(PASS_ENDED);
+      if (body.autoRenew) await assertPassBillable(tx, current, today);
+      await tx.parkingPass.update({ where: { id: pass.id }, data: { autoRenew: body.autoRenew } });
+      await syncParkingPassBills(tx, pass.id, today, { cancelCurrent: current.autoRenew && !body.autoRenew });
+      return tx.parkingPass.findUniqueOrThrow({ where: { id: pass.id }, include: passInclude });
+    });
+    return toPassResponse(updated, today);
+  }
+
+  /**
+   * Bills the next month by hand, for a pass with auto-renew off. Repeating it, or calling
+   * it while auto-renew already billed that month, returns the same bill.
+   */
+  async createParkingPassBill(id: string, today = dateOnlyToday()): Promise<ParkingPassResponse> {
+    const pass = await this.requirePass(id);
+    if (pass.endedAt) throw new ConflictException(PASS_ENDED);
+    const updated = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      await lockParkingPass(tx, pass.id);
+      const current = await findBillingPass(tx, pass.id);
+      if (current.endedAt) throw new ConflictException(PASS_ENDED);
+      await assertPassBillable(tx, current, today);
+      await syncParkingPassBills(tx, pass.id, today);
+      await createNextPassBill(tx, current, today);
+      return tx.parkingPass.findUniqueOrThrow({ where: { id: pass.id }, include: passInclude });
+    });
+    return toPassResponse(updated, today);
   }
 
   async refundParkingPassPayment(
@@ -431,6 +543,9 @@ export class ParkingPassesService {
     });
     if (!payment) throw new NotFoundException('Payment not found');
     await this.propertyScope.assertProperty(payment.pass.propertyId);
+    // The money for a bill-paid month sits on the bill's payments. Refunding it here
+    // would leave the bill paid in full, and bills have no credit or adjustment path.
+    if (payment.billId) throw new ConflictException(BILL_PAID_REFUND);
 
     const amount = new Prisma.Decimal(body.amount.toFixed(2));
     const already = payment.refunds.reduce((sum, refund) => sum.add(refund.amount), new Prisma.Decimal(0));
@@ -487,7 +602,7 @@ export class ParkingPassesService {
     const price = await this.tenantPrisma.client.parkingPassPrice.findUnique({
       where: { propertyId_vehicleTypeId: { propertyId, vehicleTypeId } },
     });
-    if (!price) throw new BadRequestException(NO_PRICE);
+    if (!price) throw new BadRequestException(NO_PASS_PRICE);
     return price.amount;
   }
 
@@ -608,52 +723,77 @@ export class ParkingPassesService {
   private auditActor(actor: PassActor): AuditActor {
     return { id: actor.id, name: actor.name, email: actor.email };
   }
+}
 
-  private toPass(row: PassRow, today: Date): ParkingPassResponse {
-    const graceDays = row.property.parkingPassSettings?.graceDays ?? 0;
-    const valid = row.endedAt === null && passCovers(row.paidUntil, graceDays, today);
-    return {
-      id: row.id,
-      plateDisplay: row.plateDisplay,
-      plateKey: row.plateKey,
-      holderName: row.holderName,
-      holderContact: row.holderContact,
-      propertyId: row.propertyId,
-      propertyName: row.property.name,
-      vehicleTypeId: row.vehicleTypeId,
-      vehicleTypeName: row.vehicleType.name,
-      leaseId: row.leaseId,
-      ownershipId: row.ownershipId,
-      paidUntil: dayIso(row.paidUntil),
-      graceDays,
-      valid,
-      endedAt: row.endedAt,
-      endReason: row.endReason,
-      payments: row.payments.map((payment) => {
-        const refunded = payment.refunds.reduce((sum, refund) => sum.add(refund.amount), new Prisma.Decimal(0));
-        return {
-          id: payment.id,
-          amount: payment.amount.toFixed(2),
-          periodStart: dayIso(payment.periodStart),
-          periodEnd: dayIso(payment.periodEnd),
-          method: payment.method,
-          destinationId: payment.destinationId,
-          destinationName: payment.destinationName,
-          takenById: payment.takenById,
-          shiftId: payment.shiftId,
-          refundedAmount: refunded.toFixed(2),
-          createdAt: payment.createdAt,
-          refunds: payment.refunds.map((refund) => ({
-            id: refund.id,
-            amount: refund.amount.toFixed(2),
-            reason: refund.reason,
-            refundedById: refund.refundedById,
-            createdAt: refund.createdAt,
-          })),
-        };
-      }),
-    };
-  }
+function toPassResponse(row: PassRow, today: Date): ParkingPassResponse {
+  const graceDays = row.property.parkingPassSettings?.graceDays ?? 0;
+  const valid = row.endedAt === null && passCovers(row.paidUntil, graceDays, today);
+  const linked = row.leaseId !== null || row.ownershipId !== null;
+  return {
+    id: row.id,
+    plateDisplay: row.plateDisplay,
+    plateKey: row.plateKey,
+    holderName: row.holderName,
+    holderContact: row.holderContact,
+    propertyId: row.propertyId,
+    propertyName: row.property.name,
+    vehicleTypeId: row.vehicleTypeId,
+    vehicleTypeName: row.vehicleType.name,
+    leaseId: row.leaseId,
+    ownershipId: row.ownershipId,
+    paidUntil: dayIso(row.paidUntil),
+    graceDays,
+    valid,
+    autoRenew: linked && row.autoRenew,
+    endedAt: row.endedAt,
+    endReason: row.endReason,
+    payments: row.payments.map((payment) => {
+      const refunded = payment.refunds.reduce((sum, refund) => sum.add(refund.amount), ZERO);
+      return {
+        id: payment.id,
+        amount: payment.amount.toFixed(2),
+        periodStart: dayIso(payment.periodStart),
+        periodEnd: dayIso(payment.periodEnd),
+        method: payment.method,
+        destinationId: payment.destinationId,
+        destinationName: payment.destinationName,
+        takenById: payment.takenById,
+        shiftId: payment.shiftId,
+        billId: payment.billId,
+        refundedAmount: refunded.toFixed(2),
+        createdAt: payment.createdAt,
+        refunds: payment.refunds.map((refund) => ({
+          id: refund.id,
+          amount: refund.amount.toFixed(2),
+          reason: refund.reason,
+          refundedById: refund.refundedById,
+          createdAt: refund.createdAt,
+        })),
+      };
+    }),
+    openBills: row.bills.map((bill) => toPassBillResponse(bill, row)),
+  };
+}
+
+function toPassBillResponse(bill: PassRow['bills'][number], pass: PassRow): ParkingPassBillResponse {
+  const paid = bill.payments
+    .filter((payment) => payment.voidedAt === null)
+    .reduce((sum, payment) => sum.add(payment.amount), ZERO);
+  const balance = bill.amount.minus(paid);
+  const reviewReason = passBillReviewReason(
+    { billingPeriod: bill.billingPeriod, hasActivity: bill.payments.length > 0 || bill._count.submissions > 0 },
+    pass,
+  );
+  return {
+    id: bill.id,
+    amount: bill.amount.toFixed(2),
+    paidAmount: paid.toFixed(2),
+    balance: (balance.isNegative() ? ZERO : balance).toFixed(2),
+    dueDate: dayIso(bill.dueDate),
+    billingPeriod: bill.billingPeriod ? dayIso(bill.billingPeriod) : null,
+    needsReview: reviewReason !== null,
+    reviewReason,
+  };
 }
 
 function dayIso(date: Date): string {

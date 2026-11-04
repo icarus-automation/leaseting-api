@@ -1,0 +1,443 @@
+import { BadRequestException, ConflictException } from '@nestjs/common';
+import { AuditAction, BillStatus, BillType, PaymentMethod, Prisma } from '@prisma/client';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
+import { PrismaService } from '../../core/database/prisma.service';
+import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { R2StorageService } from '../../core/storage/r2-storage.service';
+import { AuditEventsService } from '../audit-events/audit-events.service';
+import { BillsService } from '../bills/bills.service';
+import { CreateBillDTO } from '../bills/dto/create-bill.dto';
+import { PaymentsService, recomputeBillSettlement } from '../bills/payments.service';
+import { CreateChargeItemDTO } from '../charge-items/dto/create-charge-item.dto';
+import { PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
+import { PaymentSubmissionsService } from '../payment-submissions/payment-submissions.service';
+import { settleParkingPassBill, syncParkingPassBills } from './parking-pass-billing';
+import { CAR_ID, ORG_ID, PROPERTY_ID, ParkingPassLedger, day } from './parking-pass-ledger.fixture';
+import { ParkingPassesService, PassActor } from './parking-passes.service';
+
+let mockLedger = new ParkingPassLedger();
+
+jest.mock('../../core/database/tenant-context', () => ({
+  runInTenantTransaction: (_prisma: unknown, _org: unknown, fn: (tx: unknown) => unknown) => fn(mockLedger.client),
+}));
+
+const admin: PassActor = {
+  id: 'user-1',
+  name: 'Ada Admin',
+  email: 'ada@example.com',
+  audience: 'staff',
+  permissions: ['parking_passes:sell', 'parking_passes:administer', 'parking:view'],
+};
+
+const SOLD_ON = day('2026-02-10');
+
+describe('parking pass billing', () => {
+  const audit = { record: jest.fn() };
+  const destinations = { getEffectiveDestinations: jest.fn().mockResolvedValue([]) };
+  const storage = { uploadObject: jest.fn(), deleteObject: jest.fn() };
+
+  const tenant = () => ({ client: mockLedger.client, organizationId: ORG_ID }) as unknown as TenantPrismaService;
+  const tx = () => mockLedger.client as unknown as Prisma.TransactionClient;
+  const passes = () =>
+    new ParkingPassesService(
+      {} as PrismaService,
+      tenant(),
+      propertyScopeServiceFor(),
+      destinations as unknown as PaymentDestinationsService,
+      audit as unknown as AuditEventsService,
+    );
+  const payments = () =>
+    new PaymentsService({} as PrismaService, tenant(), storage as unknown as R2StorageService, propertyScopeServiceFor());
+
+  const sellLinked = (plate = 'ABC-123', link: { leaseId?: string; ownershipId?: string } = { leaseId: 'lease-1' }) =>
+    passes().sellParkingPass(admin, { propertyId: PROPERTY_ID, vehicleTypeId: CAR_ID, plate, ...link }, SOLD_ON);
+
+  const payBill = (billId: string, paidOn: string, amount = 1500) =>
+    payments().recordPayment(
+      billId,
+      { amount, paidOn, method: PaymentMethod.GCASH, notes: 'Paid at the office' },
+      'user-1',
+    );
+
+  beforeEach(() => {
+    mockLedger = new ParkingPassLedger();
+    mockLedger.addLease('lease-1', 'resident-1');
+    jest.clearAllMocks();
+  });
+
+  describe('selling', () => {
+    it('raises exactly one bill for the month after paid-through, at today’s price, due on paid-through', async () => {
+      const sold = await sellLinked();
+
+      expect(sold.paidUntil).toBe('2026-03-10');
+      expect(sold.autoRenew).toBe(true);
+      const bills = mockLedger.passBills(sold.id);
+      expect(bills).toHaveLength(1);
+      expect(bills[0]).toMatchObject({
+        type: BillType.PARKING_PASS,
+        status: BillStatus.UNPAID,
+        residentId: 'resident-1',
+        leaseId: 'lease-1',
+        ownershipId: null,
+        billingPeriod: day('2026-03-11'),
+        dueDate: day('2026-03-10'),
+        chargeName: 'Parking pass ABC-123',
+      });
+      expect(bills[0].amount.toFixed(2)).toBe('1500.00');
+      expect(sold.openBills).toEqual([
+        expect.objectContaining({
+          id: bills[0].id,
+          dueDate: '2026-03-10',
+          billingPeriod: '2026-03-11',
+          balance: '1500.00',
+          needsReview: false,
+          reviewReason: null,
+        }),
+      ]);
+    });
+
+    it('bills an ownership-linked pass to the owner under the ownership', async () => {
+      mockLedger.addOwnership('ownership-1', 'resident-9');
+
+      const sold = await sellLinked('OWN-1', { ownershipId: 'ownership-1' });
+
+      expect(mockLedger.passBills(sold.id)).toEqual([
+        expect.objectContaining({ residentId: 'resident-9', ownershipId: 'ownership-1', leaseId: null }),
+      ]);
+    });
+
+    it('never bills an unlinked pass, even through renewals or an admin', async () => {
+      const service = passes();
+      const sold = await service.sellParkingPass(
+        admin,
+        { propertyId: PROPERTY_ID, vehicleTypeId: CAR_ID, plate: 'WALK-1', holderName: 'Visitor' },
+        SOLD_ON,
+      );
+      await service.renewParkingPass(admin, sold.id, {}, day('2026-03-01'));
+
+      expect(sold.autoRenew).toBe(false);
+      expect(mockLedger.bills).toHaveLength(0);
+      await expect(service.setParkingPassAutoRenew(sold.id, { autoRenew: true }, SOLD_ON)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      await expect(service.createParkingPassBill(sold.id, SOLD_ON)).rejects.toBeInstanceOf(BadRequestException);
+      expect(mockLedger.bills).toHaveLength(0);
+    });
+
+    it('raises no bill when the linked lease has already ended', async () => {
+      mockLedger.addLease('lease-old', 'resident-2', day('2026-01-31'));
+
+      const sold = await sellLinked('OLD-1', { leaseId: 'lease-old' });
+
+      expect(mockLedger.passBills(sold.id)).toHaveLength(0);
+      await expect(
+        passes().setParkingPassAutoRenew(sold.id, { autoRenew: true }, SOLD_ON),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('paying the bill', () => {
+    it('extends the pass from paid-through and raises the following month', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+
+      await payBill(first.id, '2026-03-05');
+
+      expect(first.status).toBe(BillStatus.PAID);
+      expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-04-10'));
+      const billPaid = mockLedger.passPayments.filter((payment) => payment.billId === first.id);
+      expect(billPaid).toEqual([
+        expect.objectContaining({
+          passId: sold.id,
+          periodStart: day('2026-03-11'),
+          periodEnd: day('2026-04-10'),
+          method: PaymentMethod.GCASH,
+          takenById: 'user-1',
+          shiftId: null,
+        }),
+      ]);
+      expect(billPaid[0].amount.toFixed(2)).toBe('1500.00');
+      expect(mockLedger.openPassBills(sold.id)).toEqual([
+        expect.objectContaining({ billingPeriod: day('2026-04-11'), dueDate: day('2026-04-10') }),
+      ]);
+    });
+
+    it('starts the month on the payment day when the pass lapsed before the bill was paid', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+
+      await payBill(first.id, '2026-03-20');
+
+      expect(mockLedger.passPayments.find((payment) => payment.billId === first.id)).toMatchObject({
+        periodStart: day('2026-03-20'),
+        periodEnd: day('2026-04-20'),
+      });
+      expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-04-20'));
+      expect(mockLedger.openPassBills(sold.id)).toEqual([
+        expect.objectContaining({ billingPeriod: day('2026-04-21'), dueDate: day('2026-04-20') }),
+      ]);
+    });
+
+    it('extends the pass when staff approve a Residence Care submission for the bill', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+      const submissionId = mockLedger.addSubmission(first.id, '1500.00', day('2026-03-04'));
+      const submissions = new PaymentSubmissionsService(
+        {} as PrismaService,
+        tenant(),
+        storage as unknown as R2StorageService,
+        propertyScopeServiceFor(),
+      );
+
+      await submissions.approveSubmission(submissionId, 'user-7');
+
+      expect(first.status).toBe(BillStatus.PAID);
+      expect(mockLedger.passPayments.find((payment) => payment.billId === first.id)).toMatchObject({
+        destinationId: 'dest-gcash',
+        destinationName: 'GCash',
+        takenById: 'user-7',
+        periodEnd: day('2026-04-10'),
+      });
+      expect(mockLedger.openPassBills(sold.id)).toHaveLength(1);
+    });
+
+    it('does not extend the pass on a partial payment', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+
+      await payBill(first.id, '2026-03-05', 500);
+
+      expect(first.status).toBe(BillStatus.UNPAID);
+      expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-03-10'));
+      expect(mockLedger.passPayments.filter((payment) => payment.billId)).toHaveLength(0);
+    });
+
+    it('still extends a pass whose vehicle type lost its price, and raises no next bill', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+      mockLedger.prices.clear();
+
+      await payBill(first.id, '2026-03-05');
+
+      expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-04-10'));
+      expect(mockLedger.openPassBills(sold.id)).toHaveLength(0);
+    });
+  });
+
+  describe('idempotency', () => {
+    it('never adds a second bill for the same month on repeat', async () => {
+      const sold = await sellLinked();
+
+      await syncParkingPassBills(tx(), sold.id, SOLD_ON);
+      await syncParkingPassBills(tx(), sold.id, SOLD_ON);
+      await passes().createParkingPassBill(sold.id, SOLD_ON);
+      await passes().setParkingPassAutoRenew(sold.id, { autoRenew: true }, SOLD_ON);
+
+      expect(mockLedger.passBills(sold.id)).toHaveLength(1);
+    });
+
+    it('extends the pass once however often the paid bill is settled', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+      await payBill(first.id, '2026-03-05');
+
+      await settleParkingPassBill(tx(), first);
+      await recomputeBillSettlement(tx(), first.id);
+
+      expect(mockLedger.passPayments.filter((payment) => payment.billId === first.id)).toHaveLength(1);
+      expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-04-10'));
+      expect(mockLedger.openPassBills(sold.id)).toHaveLength(1);
+    });
+  });
+
+  describe('auto-renew and ending', () => {
+    it('cancels the waiting bill when auto-renew goes off, and bills again when it comes back', async () => {
+      const service = passes();
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+
+      const off = await service.setParkingPassAutoRenew(sold.id, { autoRenew: false }, SOLD_ON);
+      expect(off.autoRenew).toBe(false);
+      expect(off.openBills).toEqual([]);
+      expect(mockLedger.bills.find((bill) => bill.id === first.id)).toBeUndefined();
+
+      const on = await service.setParkingPassAutoRenew(sold.id, { autoRenew: true }, SOLD_ON);
+      expect(on.openBills).toEqual([expect.objectContaining({ billingPeriod: '2026-03-11', needsReview: false })]);
+    });
+
+    it('keeps a partly paid bill open for review when auto-renew goes off', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+      await payBill(first.id, '2026-03-05', 500);
+
+      const off = await passes().setParkingPassAutoRenew(sold.id, { autoRenew: false }, SOLD_ON);
+
+      expect(off.openBills).toEqual([
+        expect.objectContaining({
+          id: first.id,
+          paidAmount: '500.00',
+          balance: '1000.00',
+          needsReview: true,
+          reviewReason: 'auto-renew-off',
+        }),
+      ]);
+    });
+
+    it('lets an admin bill by hand with auto-renew off, and keeps that bill through a repeated off', async () => {
+      const service = passes();
+      const sold = await sellLinked();
+      await service.setParkingPassAutoRenew(sold.id, { autoRenew: false }, SOLD_ON);
+
+      const billed = await service.createParkingPassBill(sold.id, SOLD_ON);
+      expect(billed.openBills).toEqual([expect.objectContaining({ billingPeriod: '2026-03-11', needsReview: false })]);
+
+      const again = await service.setParkingPassAutoRenew(sold.id, { autoRenew: false }, SOLD_ON);
+      expect(again.openBills).toHaveLength(1);
+
+      await payBill(billed.openBills[0].id, '2026-03-05');
+      expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-04-10'));
+      expect(mockLedger.openPassBills(sold.id)).toHaveLength(0);
+    });
+
+    it('cancels the unpaid bill when the pass ends, and records which bills it touched', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+
+      const ended = await passes().endParkingPass(admin, sold.id, { reason: 'Moved out' }, SOLD_ON);
+
+      expect(ended.openBills).toEqual([]);
+      expect(mockLedger.passBills(sold.id)).toHaveLength(0);
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          action: AuditAction.PARKING_PASS_ENDED,
+          after: expect.objectContaining({ endReason: 'Moved out', cancelledBillIds: [first.id] }) as unknown,
+        }),
+      );
+    });
+
+    it('keeps a partly paid bill open for review when the pass ends', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+      await payBill(first.id, '2026-03-05', 500);
+
+      const ended = await passes().endParkingPass(admin, sold.id, { reason: 'Moved out' }, SOLD_ON);
+
+      expect(ended.openBills).toEqual([
+        expect.objectContaining({ id: first.id, needsReview: true, reviewReason: 'pass-ended' }),
+      ]);
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ after: expect.objectContaining({ keptBillIds: [first.id] }) as unknown }),
+      );
+    });
+  });
+
+  describe('renewing at the terminal or office', () => {
+    it('cancels the waiting bill for the month it covers and bills the following month', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+
+      const renewed = await passes().renewParkingPass(admin, sold.id, {}, day('2026-03-01'));
+
+      expect(renewed.paidUntil).toBe('2026-04-10');
+      expect(mockLedger.bills.find((bill) => bill.id === first.id)).toBeUndefined();
+      expect(renewed.openBills).toEqual([expect.objectContaining({ billingPeriod: '2026-04-11', dueDate: '2026-04-10' })]);
+    });
+
+    it('keeps a partly paid bill for a month the renewal covered, flagged for review', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+      await payBill(first.id, '2026-02-20', 500);
+
+      const renewed = await passes().renewParkingPass(admin, sold.id, {}, day('2026-03-01'));
+
+      expect(renewed.openBills).toEqual([
+        expect.objectContaining({ id: first.id, needsReview: true, reviewReason: 'month-covered' }),
+        expect.objectContaining({ billingPeriod: '2026-04-11', needsReview: false }),
+      ]);
+    });
+  });
+
+  describe('voiding the bill payment', () => {
+    it('takes the month back and makes the reopened bill the waiting one again', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+      const payment = await payBill(first.id, '2026-03-05');
+
+      await payments().voidPayment(payment.id, { reason: 'Bounced' }, 'user-1');
+
+      expect(first.status).toBe(BillStatus.UNPAID);
+      expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-03-10'));
+      expect(mockLedger.passPayments.filter((row) => row.billId)).toHaveLength(0);
+      expect(mockLedger.openPassBills(sold.id).map((bill) => bill.id)).toEqual([first.id]);
+
+      await payBill(first.id, '2026-03-06');
+      expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-04-10'));
+      expect(mockLedger.passPayments.filter((row) => row.billId === first.id)).toHaveLength(1);
+    });
+
+    it('refuses the void once the pass was renewed after that month', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+      const payment = await payBill(first.id, '2026-03-05');
+      await passes().renewParkingPass(admin, sold.id, {}, day('2026-03-08'));
+
+      await expect(payments().voidPayment(payment.id, { reason: 'Bounced' }, 'user-1')).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+    });
+  });
+
+  describe('refunds', () => {
+    it('refuses a refund on a month paid through a bill, since bills have no credit path', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+      await payBill(first.id, '2026-03-05');
+      const billPaid = mockLedger.passPayments.find((row) => row.billId === first.id);
+
+      await expect(
+        passes().refundParkingPassPayment(admin, billPaid?.id ?? '', { amount: 100, reason: 'Wrong car' }),
+      ).rejects.toThrow('bills have no credit yet');
+      expect(mockLedger.refunds).toHaveLength(0);
+      expect(first.status).toBe(BillStatus.PAID);
+    });
+
+    it('still refunds a month paid at the terminal or office', async () => {
+      const sold = await sellLinked();
+      const sale = mockLedger.passPayments.find((row) => row.passId === sold.id && row.billId === null);
+
+      await passes().refundParkingPassPayment(admin, sale?.id ?? '', { amount: 100, reason: 'Wrong car' });
+
+      expect(mockLedger.refunds).toHaveLength(1);
+    });
+  });
+
+  describe('bills raised by hand', () => {
+    it('refuses the parking pass type on a manual bill or charge item', async () => {
+      const bill = await validate(
+        plainToInstance(CreateBillDTO, { type: BillType.PARKING_PASS, amount: 1500, dueDate: '2026-03-10' }),
+      );
+      const item = await validate(plainToInstance(CreateChargeItemDTO, { name: 'Parking', billType: BillType.PARKING_PASS }));
+
+      expect(bill.map((error) => error.property)).toEqual(['type']);
+      expect(item.map((error) => error.property)).toEqual(['billType']);
+    });
+
+    it('will not delete the waiting bill of an auto-renew pass, but deletes a hand-raised one', async () => {
+      const bills = new BillsService(tenant(), storage as unknown as R2StorageService, propertyScopeServiceFor());
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+
+      await expect(bills.deleteBill(first.id)).rejects.toBeInstanceOf(ConflictException);
+
+      await passes().setParkingPassAutoRenew(sold.id, { autoRenew: false }, SOLD_ON);
+      const billed = await passes().createParkingPassBill(sold.id, SOLD_ON);
+      await bills.deleteBill(billed.openBills[0].id);
+      expect(mockLedger.passBills(sold.id)).toHaveLength(0);
+    });
+  });
+});

@@ -5,6 +5,7 @@ enum BillType {
   INTERNET
   ASSOCIATION_DUES
   OTHER
+  PARKING_PASS
 }
 
 enum LateFeeBasis {
@@ -105,9 +106,10 @@ model Bill {
   paidAt           DateTime?  @map("paid_at")
   notes            String?
   utilityDetail    Json?      @map("utility_detail")
-  // Set on rent and utility bills. The one-bill-per-source-type-and-period
+  // Set on rent, utility, and parking pass bills. The one-bill-per-source-type-and-period
   // guard lives in prisma/rls/tenant-policies.sql (Prisma has no partial
   // index); bills without a period, such as manual charges, are not limited.
+  // Parking pass bills are limited per pass instead (see parkingPassId).
   billingPeriod    DateTime?  @map("billing_period") @db.Date
   chargeName       String?    @map("charge_name")
   sourceRentBillId String?    @unique @map("source_rent_bill_id")
@@ -131,11 +133,18 @@ model Bill {
   lease          Lease?         @relation(fields: [leaseId, residentId], references: [id, residentId], onDelete: Cascade)
   ownershipId    String?        @map("ownership_id")
   ownership      UnitOwnership? @relation(fields: [ownershipId, residentId], references: [id, residentId], onDelete: Cascade)
+  // Set on PARKING_PASS bills only. Paying the bill extends this pass; the
+  // billing period is the day after the pass's paid-through date, so the
+  // unique pair below keeps one bill per pass and month.
+  parkingPassId  String?        @map("parking_pass_id")
+  parkingPass    ParkingPass?   @relation(fields: [parkingPassId], references: [id], onDelete: Restrict)
 
   payments    Payment[]
   smsLogs     SmsLog[]
   submissions PaymentSubmission[]
+  passPayment ParkingPassPayment?
 
+  @@unique([parkingPassId, billingPeriod])
   @@index([organizationId])
   @@index([organizationId, type, status, dueDate])
   @@index([leaseId, status])

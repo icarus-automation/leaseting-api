@@ -1,6 +1,8 @@
 import { BillType } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsEnum, IsNumber, IsOptional, IsString, MaxLength, Min, MinLength } from 'class-validator';
+import { IsIn, IsNumber, IsOptional, IsString, MaxLength, Min, MinLength } from 'class-validator';
+
+import { MANUAL_BILL_TYPES, MANUAL_BILL_TYPE_MESSAGE } from '../../bills/bill-type-labels.const';
 
 export class CreateChargeItemDTO {
   @IsString()
@@ -9,7 +11,7 @@ export class CreateChargeItemDTO {
   name!: string;
 
   @IsOptional()
-  @IsEnum(BillType)
+  @IsIn(MANUAL_BILL_TYPES, { message: MANUAL_BILL_TYPE_MESSAGE })
   billType?: BillType;
 
   @IsOptional()

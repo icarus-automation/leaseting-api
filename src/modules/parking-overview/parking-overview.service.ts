@@ -7,6 +7,12 @@ import { PropertyScope } from '../../core/auth/property-scope';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import {
+  SHIFT_PASS_PAYMENT_SELECT,
+  shiftCashBreakdown,
+  shiftPassPaymentsWhere,
+  sumPassCashByShift,
+} from '../parking-operations/shift-cash.util';
+import {
   FilterParkingOverviewSessionsDTO,
   PARKING_OVERVIEW_DEFAULT_LIMIT,
   ParkingOverviewView,
@@ -246,23 +252,34 @@ export class ParkingOverviewService {
     };
   }
 
+  /** Live expected cash for open shifts: gate fees plus cash pass payments, less their refunds. */
   private async runningCashByShift(
     shifts: { id: string; status: ParkingShiftStatus }[],
   ): Promise<Map<string, Prisma.Decimal>> {
-    const openIds = shifts
-      .filter((shift) => shift.status === ParkingShiftStatus.OPEN)
-      .map((shift) => shift.id);
-    if (openIds.length === 0) return new Map();
+    const open = shifts.filter((shift) => shift.status === ParkingShiftStatus.OPEN);
+    if (open.length === 0) return new Map();
+    const openIds = open.map((shift) => shift.id);
 
-    const grouped = await this.tenantPrisma.client.parkingSession.groupBy({
-      by: ['exitShiftId'],
-      where: { exitShiftId: { in: openIds }, status: ParkingSessionStatus.PAID },
-      _sum: { feeAmount: true },
-    });
+    const [grouped, passPayments] = await Promise.all([
+      this.tenantPrisma.client.parkingSession.groupBy({
+        by: ['exitShiftId'],
+        where: { exitShiftId: { in: openIds }, status: ParkingSessionStatus.PAID },
+        _sum: { feeAmount: true },
+      }),
+      this.tenantPrisma.client.parkingPassPayment.findMany({
+        where: shiftPassPaymentsWhere(openIds),
+        select: SHIFT_PASS_PAYMENT_SELECT,
+      }),
+    ]);
+    const gateByShift = new Map(
+      grouped.flatMap((row) => (row.exitShiftId ? [[row.exitShiftId, row._sum.feeAmount] as const] : [])),
+    );
+    const passByShift = sumPassCashByShift(
+      passPayments,
+      open.map((shift) => ({ id: shift.id, declaredAt: null })),
+    );
     return new Map(
-      grouped.flatMap((row) =>
-        row.exitShiftId ? [[row.exitShiftId, row._sum.feeAmount ?? ZERO] as const] : [],
-      ),
+      openIds.map((id) => [id, shiftCashBreakdown(gateByShift.get(id) ?? null, passByShift.get(id)).expectedCash]),
     );
   }
 }

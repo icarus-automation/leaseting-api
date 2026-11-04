@@ -163,6 +163,16 @@ describe('PaymentRemindersService.runForAllOrganizations', () => {
     );
   });
 
+  it('never texts about parking pass bills, which send no notifications', async () => {
+    const { service, prisma } = setup({ today: '2026-07-15', bills: [bill()] });
+    await service.runForAllOrganizations();
+    expect((prisma as unknown as { bill: { findMany: jest.Mock } }).bill.findMany).toHaveBeenCalledWith(
+      containing({
+        where: containing({ type: { not: 'PARKING_PASS' } }),
+      }),
+    );
+  });
+
   it('skips tenants without a valid PH mobile number, silently', async () => {
     const { service, sendSms, smsLogCreate } = setup({
       today: '2026-07-15',

@@ -66,9 +66,17 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'GET /parking-passes/:id': ['owner', 'admin', 'member'],
   'PATCH /parking-passes/:id/plate': ['owner', 'admin'],
   'POST /parking-passes/:id/end': ['owner', 'admin'],
+  'PATCH /parking-passes/:id/auto-renew': ['owner', 'admin'],
+  'POST /parking-passes/:id/bills': ['owner', 'admin'],
   'POST /parking-pass-payments/:id/refunds': ['owner', 'admin'],
   'GET /properties/:propertyId/parking-pass-prices': ['owner', 'admin', 'member'],
   'PUT /properties/:propertyId/parking-pass-prices': ['owner', 'admin', 'member'],
+  'GET /reports/parking/passes': ['owner', 'admin', 'member'],
+  'GET /reports/parking/pass-payments': ['owner', 'admin', 'member'],
+  'GET /reports/parking/pass-bills': ['owner', 'admin', 'member'],
+  // Like every portal route: the guard lets staff through, and the portal session
+  // service answers only a resident account.
+  'GET /portal/parking-passes': ['owner', 'admin', 'member', 'resident'],
 };
 
 const reflector = new Reflector();

@@ -319,6 +319,10 @@ function createFloorFixture(): {
     property: {
       findFirst: jest.fn().mockResolvedValue({ id: 'property-1', name: 'Brickstone' }),
     },
+    // The pass fixture runs after the floor; these tests cover the floor alone.
+    parkingPass: {
+      findFirst: jest.fn().mockResolvedValue({ id: 'pass-already-seeded' }),
+    },
     member: {
       findMany: jest.fn(({ where }: { where: { role?: unknown } }) =>
         typeof where.role === 'string'

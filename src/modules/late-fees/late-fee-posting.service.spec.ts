@@ -68,6 +68,9 @@ describe('LateFeePostingService.runForOrganization', () => {
       }),
     );
     expect(result).toEqual({ posted: 1, skipped: 0 });
+    // Parking pass bills never take a late fee.
+    const where = (findMany.mock.calls as [[{ where: { type: { in: string[] } } }]])[0][0].where;
+    expect(where.type.in).not.toContain('PARKING_PASS');
     const rows = firstCallRows(createMany);
     expect(rows).toHaveLength(1);
     expect(rows[0].sourceRentBillId).toBe('rent-1');
