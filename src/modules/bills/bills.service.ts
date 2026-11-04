@@ -17,7 +17,7 @@ import {
   leaseBillSource,
   ownershipBillSource,
 } from './bill-source';
-import { billLabel } from './bill-type-labels.const';
+import { MANUAL_BILL_TYPE_MESSAGE, billLabel } from './bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from './confirmed-payment.const';
 import { PaymentResponse, toPaymentResponse } from './payments.service';
 import {
@@ -378,8 +378,12 @@ export class BillsService {
     if (existing.status === BillStatus.PAID) {
       throw new ConflictException('Cannot update a paid bill');
     }
-    if (existing.type === BillType.PARKING_PASS && body.type !== undefined && body.type !== existing.type) {
+    const changesType = body.type !== undefined && body.type !== existing.type;
+    if (changesType && existing.type === BillType.PARKING_PASS) {
       throw new BadRequestException('A parking pass bill keeps its type. To stop it, turn off auto-renew or end the pass.');
+    }
+    if (changesType && body.type === BillType.PARKING_PASS) {
+      throw new BadRequestException(MANUAL_BILL_TYPE_MESSAGE);
     }
 
     const finalType = body.type ?? existing.type;

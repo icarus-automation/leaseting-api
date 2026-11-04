@@ -311,7 +311,7 @@ Each report takes `propertyId`. A member limited to some properties sees only th
 - `GET /reports/parking/passes?withinDays=7` lists open passes as `active`, `expiring` (cover ends within `withinDays`, default 7, at most 90), or `lapsed`. Each row has the holder, plate, vehicle type, `paidUntil`, `coveredThrough` (`paidUntil` plus grace days), `daysLeft`, `autoRenew`, and the linked `resident` (`id`, `name`, `unitNo`).
 - `GET /reports/parking/pass-payments?from=&to=&terminalId=` lists pass payments and refunds made in the Manila date range, defaulting to this month. Totals, plus `breakdowns` by `day`, `month`, `property`, `method`, and `taker`. Rows carry `kind` (`payment` or `refund`, with a negative `amount`) and `source` (`terminal`, `office`, or `bill`). A terminal filter keeps the payments taken on that terminal's shifts.
 - `GET /reports/parking/pass-bills` lists unpaid `PARKING_PASS` bills, most overdue first. Each row has the holder, plate, resident, `dueDate`, `daysOverdue`, `balance`, `passValid`, `passEnded`, and `needsReview` with `reviewReason`.
-- `GET /reports/parking/revenue` keeps its gate-fee `totals` and `breakdowns`. It adds `lines`, which are gate fees, pass payments, and pass refunds (negative) in the same window, and `net`, their sum.
+- `GET /reports/parking/revenue` keeps its gate-fee `totals` and `breakdowns`. It adds `lines` and `net`. `lines` holds `gate-fees` (labelled Paid exits), `pass-payments`, and `pass-refunds` (negative) for the same window. `net` is their sum.
 
 ## Residence Care
 

@@ -296,7 +296,7 @@ export function parkingRevenueLines(
   passMoney: PassMoneyTotals,
 ): { lines: ParkingRevenueLine[]; net: string } {
   const lines: ParkingRevenueLine[] = [
-    { key: 'gate-fees', label: 'Gate fees', count: gate.exits, amount: gate.collected.toFixed(2) },
+    { key: 'gate-fees', label: 'Paid exits', count: gate.exits, amount: gate.collected.toFixed(2) },
     { key: 'pass-payments', label: 'Pass payments', count: passMoney.payments, amount: passMoney.collected },
     {
       key: 'pass-refunds',

@@ -181,7 +181,7 @@ describe('Parking Revenue lines', () => {
     );
 
     expect(lines).toEqual([
-      { key: 'gate-fees', label: 'Gate fees', count: 12, amount: '960.00' },
+      { key: 'gate-fees', label: 'Paid exits', count: 12, amount: '960.00' },
       { key: 'pass-payments', label: 'Pass payments', count: 2, amount: '3000.00' },
       { key: 'pass-refunds', label: 'Pass refunds', count: 1, amount: '-500.00' },
     ]);

@@ -434,7 +434,9 @@ export class ParkingPassLedger {
       }),
       update: later(({ where, data }: { where: { id: string }; data: Partial<LedgerBill> }) => {
         const bill = this.requireBill((row) => row.id === where.id);
-        Object.assign(bill, data);
+        // Prisma takes a number for a Decimal column and hands back a Decimal.
+        const amount = data.amount === undefined ? undefined : money(String(data.amount));
+        Object.assign(bill, data, amount === undefined ? {} : { amount });
         return this.billView(bill);
       }),
       updateMany: later(({ where, data }: { where: Where; data: Partial<LedgerBill> }) => {

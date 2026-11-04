@@ -10,6 +10,7 @@ import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { AuditEventsService } from '../audit-events/audit-events.service';
 import { BillsService } from '../bills/bills.service';
 import { CreateBillDTO } from '../bills/dto/create-bill.dto';
+import { UpdateBillDTO } from '../bills/dto/update-bill.dto';
 import { PaymentsService, recomputeBillSettlement } from '../bills/payments.service';
 import { CreateChargeItemDTO } from '../charge-items/dto/create-charge-item.dto';
 import { PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
@@ -425,6 +426,18 @@ describe('parking pass billing', () => {
 
       expect(bill.map((error) => error.property)).toEqual(['type']);
       expect(item.map((error) => error.property)).toEqual(['billType']);
+    });
+
+    it('lets an edit resend a pass bill’s own type, but never change it', async () => {
+      const bills = new BillsService(tenant(), storage as unknown as R2StorageService, propertyScopeServiceFor());
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+
+      expect(await validate(plainToInstance(UpdateBillDTO, { type: BillType.PARKING_PASS, amount: 1400 }))).toEqual([]);
+      await bills.updateBill(first.id, { type: BillType.PARKING_PASS, amount: 1400 });
+      expect(first.amount.toFixed(2)).toBe('1400.00');
+      await expect(bills.updateBill(first.id, { type: BillType.OTHER })).rejects.toBeInstanceOf(BadRequestException);
+      expect(first.type).toBe(BillType.PARKING_PASS);
     });
 
     it('will not delete the waiting bill of an auto-renew pass, but deletes a hand-raised one', async () => {
