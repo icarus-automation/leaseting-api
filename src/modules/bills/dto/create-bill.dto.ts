@@ -11,11 +11,11 @@ import {
   ValidateNested,
 } from 'class-validator';
 
-import { MANUAL_BILL_TYPES, MANUAL_BILL_TYPE_MESSAGE } from '../bill-type-labels.const';
+import { MANUAL_BILL_TYPES, manualBillTypeMessage } from '../bill-type-labels.const';
 import { UtilityDetailDTO } from './utility-detail.dto';
 
 export class CreateBillDTO {
-  @IsIn(MANUAL_BILL_TYPES, { message: MANUAL_BILL_TYPE_MESSAGE })
+  @IsIn(MANUAL_BILL_TYPES, { message: manualBillTypeMessage })
   type!: BillType;
 
   @Type(() => Number)

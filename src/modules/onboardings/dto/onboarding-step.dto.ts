@@ -23,7 +23,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 
-import { MANUAL_BILL_TYPES, MANUAL_BILL_TYPE_MESSAGE } from '../../bills/bill-type-labels.const';
+import { MANUAL_BILL_TYPES, manualBillTypeMessage } from '../../bills/bill-type-labels.const';
 
 export const ONBOARDING_STEP_KEYS = [
   'overview',
@@ -56,7 +56,7 @@ export class ChargeLineDTO {
   @MaxLength(60)
   name!: string;
 
-  @IsIn(MANUAL_BILL_TYPES, { message: MANUAL_BILL_TYPE_MESSAGE })
+  @IsIn(MANUAL_BILL_TYPES, { message: manualBillTypeMessage })
   billType!: BillType;
 
   @IsOptional()
