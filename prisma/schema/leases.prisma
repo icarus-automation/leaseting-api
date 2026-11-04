@@ -32,6 +32,7 @@ model Lease {
   onboardings         ResidentOnboarding[]
   submissions         PaymentSubmission[]
   maintenanceRequests MaintenanceRequest[]
+  parkingPasses       ParkingPass[]
 
   // Lets a bill reference (lease, resident) so a lease's bills always belong
   // to the lease's own resident (see Bill.lease).

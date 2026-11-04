@@ -58,7 +58,10 @@ model Property {
   floors       Floor[]
   units        Unit[]
   destinations PaymentDestination[]
-  terminals    ParkingTerminal[]
+  terminals           ParkingTerminal[]
+  parkingPassSettings ParkingPassSettings?
+  parkingPassPrices   ParkingPassPrice[]
+  parkingPasses       ParkingPass[]
 
   @@unique([organizationId, name])
   @@index([organizationId])
@@ -149,6 +152,7 @@ model UnitOwnership {
   soaStatements       SoaStatement[]
   submissions         PaymentSubmission[]
   maintenanceRequests MaintenanceRequest[]
+  parkingPasses       ParkingPass[]
 
   // Lets a bill reference (ownership, resident) the way a lease bill references
   // (lease, resident).

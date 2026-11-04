@@ -25,6 +25,11 @@ model Organization {
   parkingTerminals            ParkingTerminal[]
   parkingShifts               ParkingShift[]
   parkingSessions             ParkingSession[]
+  parkingPassSettings         ParkingPassSettings[]
+  parkingPassPrices           ParkingPassPrice[]
+  parkingPasses               ParkingPass[]
+  parkingPassPayments         ParkingPassPayment[]
+  parkingPassRefunds          ParkingPassRefund[]
   properties                  Property[]
   floors                      Floor[]
   units                       Unit[]
@@ -153,12 +158,17 @@ enum AuditAction {
   ROLE_DEACTIVATED
   ROLE_DELETED
   MEMBER_PROPERTY_ACCESS_CHANGED
+  PARKING_PASS_PLATE_CHANGED
+  PARKING_PASS_ENDED
+  PARKING_PASS_REFUNDED
 }
 
 enum AuditTargetType {
   MEMBER
   INVITATION
   ROLE
+  PARKING_PASS
+  PARKING_PASS_PAYMENT
 }
 
 // Append-only: a trigger (prisma/rls/tenant-policies.sql) rejects UPDATE and

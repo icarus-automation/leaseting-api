@@ -57,6 +57,18 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'POST /ownerships/:ownershipId/bills': ['owner', 'admin', 'member'],
   'POST /ownerships/:ownershipId/soa': ['owner', 'admin', 'member'],
   'POST /bills/dues-run': ['owner', 'admin', 'member'],
+  // The guard lets staff through. The service keeps sell, renew, and plate check
+  // to a parking attendant or someone holding the matching permission.
+  'POST /parking-passes': ['owner', 'admin', 'member', 'parking_attendant'],
+  'POST /parking-passes/:id/renewals': ['owner', 'admin', 'member', 'parking_attendant'],
+  'GET /parking-passes/plate-check': ['owner', 'admin', 'member', 'parking_attendant'],
+  'GET /parking-passes': ['owner', 'admin', 'member'],
+  'GET /parking-passes/:id': ['owner', 'admin', 'member'],
+  'PATCH /parking-passes/:id/plate': ['owner', 'admin'],
+  'POST /parking-passes/:id/end': ['owner', 'admin'],
+  'POST /parking-pass-payments/:id/refunds': ['owner', 'admin'],
+  'GET /properties/:propertyId/parking-pass-prices': ['owner', 'admin', 'member'],
+  'PUT /properties/:propertyId/parking-pass-prices': ['owner', 'admin', 'member'],
 };
 
 const reflector = new Reflector();

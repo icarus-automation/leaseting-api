@@ -39,6 +39,11 @@ describe('tenant RLS policies', () => {
     'parking_terminals',
     'parking_shifts',
     'parking_sessions',
+    'parking_pass_settings',
+    'parking_pass_prices',
+    'parking_passes',
+    'parking_pass_payments',
+    'parking_pass_refunds',
     'late_fee_rules',
     'maintenance_requests',
     'unit_ownerships',
@@ -60,6 +65,22 @@ describe('tenant RLS policies', () => {
   it('enforces one open shift per terminal at the database', () => {
     expect(sql).toContain('parking_shifts_one_open_per_terminal');
     expect(sql).toContain("WHERE \"status\" = 'OPEN'");
+  });
+
+  it('enforces one open parking pass per property and plate at the database', () => {
+    expect(sql).toContain('parking_passes_one_open_per_plate');
+    expect(sql).toContain('ON "parking_passes" ("property_id", "plate_key")');
+    expect(sql).toContain('WHERE "ended_at" IS NULL');
+    expect(sql).toContain('num_nonnulls("lease_id", "ownership_id") <= 1');
+    expect(sql).toContain('("destination_id" IS NULL AND "method" = \'CASH\')');
+  });
+
+  it('ships the open-pass index in the migration that creates the table', () => {
+    const applying = migrationsSql().filter((migration) => migration.includes('parking_passes_one_open_per_plate'));
+
+    expect(applying).toHaveLength(1);
+    expect(applying[0]).toContain('CREATE TABLE "parking_passes"');
+    expect(applying[0]).toContain('WHERE "ended_at" IS NULL');
   });
 
   it('enforces one pending submission per bill at the database', () => {
