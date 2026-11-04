@@ -14,6 +14,7 @@ import { RefundParkingPassPaymentDTO } from './dto/refund-parking-pass-payment.d
 import { RenewParkingPassDTO } from './dto/renew-parking-pass.dto';
 import { ReplaceParkingPassPricesDTO } from './dto/replace-parking-pass-prices.dto';
 import { SellParkingPassDTO } from './dto/sell-parking-pass.dto';
+import { SetParkingPassAutoRenewDTO } from './dto/set-parking-pass-auto-renew.dto';
 import {
   ParkingPassPricesResponse,
   ParkingPassRefundResponse,
@@ -89,6 +90,21 @@ export class ParkingPassesController {
     @Body() body: EndParkingPassDTO,
   ): Promise<ParkingPassResponse> {
     return this.passes.endParkingPass(await this.actor(session), id, body);
+  }
+
+  @Patch(':id/auto-renew')
+  @RequirePermission('parking_passes:administer')
+  async setParkingPassAutoRenew(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: SetParkingPassAutoRenewDTO,
+  ): Promise<ParkingPassResponse> {
+    return this.passes.setParkingPassAutoRenew(id, body);
+  }
+
+  @Post(':id/bills')
+  @RequirePermission('parking_passes:administer')
+  async createParkingPassBill(@Param('id', ParseUUIDPipe) id: string): Promise<ParkingPassResponse> {
+    return this.passes.createParkingPassBill(id);
   }
 
   private async actor(session: UserSession): Promise<PassActor> {

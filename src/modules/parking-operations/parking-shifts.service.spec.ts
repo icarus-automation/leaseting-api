@@ -15,6 +15,7 @@ describe('ParkingShiftsService', () => {
       updateMany: jest.fn(),
     },
     parkingSession: { count: jest.fn(), aggregate: jest.fn() },
+    parkingPassPayment: { findMany: jest.fn() },
   };
   const service = new ParkingShiftsService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
@@ -38,7 +39,19 @@ describe('ParkingShiftsService', () => {
     attendant: { id: ATTENDANT, name: 'Guard One' },
   };
 
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    client.parkingPassPayment.findMany.mockResolvedValue([]);
+  });
+
+  const passPayment = (amount: string, refunds: { amount: string; createdAt: string }[] = []) => ({
+    shiftId: 'shift-1',
+    amount: new Prisma.Decimal(amount),
+    refunds: refunds.map((refund) => ({
+      amount: new Prisma.Decimal(refund.amount),
+      createdAt: new Date(refund.createdAt),
+    })),
+  });
 
   it('opens a shift on an active terminal', async () => {
     client.parkingTerminal.findFirst.mockResolvedValue({ id: 'term-1', isActive: true });
@@ -96,6 +109,72 @@ describe('ParkingShiftsService', () => {
     expect(summary).toMatchObject({ entryCount: 9, paidExitCount: 4, expectedCash: '320.50' });
     expect(client.parkingSession.aggregate).toHaveBeenCalledWith(
       expect.objectContaining({ where: { exitShiftId: 'shift-1', status: 'PAID' } }),
+    );
+  });
+
+  it('adds cash pass payments on the shift, less their refunds, to the gate fees', async () => {
+    client.parkingShift.findFirst.mockResolvedValue(shift);
+    client.parkingSession.count.mockResolvedValue(9);
+    client.parkingSession.aggregate.mockResolvedValue({
+      _count: { _all: 4 },
+      _sum: { feeAmount: new Prisma.Decimal('320.50') },
+    });
+    client.parkingPassPayment.findMany.mockResolvedValue([
+      passPayment('1500.00', [{ amount: '500.00', createdAt: '2026-09-07T03:00:00Z' }]),
+      passPayment('800.00'),
+    ]);
+
+    const summary = await service.getShiftSummary('shift-1', ATTENDANT);
+
+    expect(summary).toMatchObject({
+      gateCash: '320.50',
+      passCash: '2300.00',
+      passRefunds: '500.00',
+      expectedCash: '2120.50',
+    });
+    // Only cash taken on this shift counts; GCash and bank payments never reach the drawer.
+    expect(client.parkingPassPayment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { shiftId: { in: ['shift-1'] }, method: 'CASH' } }),
+    );
+  });
+
+  it('snapshots pass cash at the declaration and ignores refunds made after it', async () => {
+    const declaredAt = new Date('2026-09-07T10:00:00Z');
+    client.parkingShift.findFirst.mockResolvedValue({
+      ...shift,
+      status: ParkingShiftStatus.DECLARED,
+      declaredAt,
+      expectedCash: new Prisma.Decimal('1820.50'),
+    });
+    client.parkingSession.count.mockResolvedValue(9);
+    client.parkingSession.aggregate.mockResolvedValue({
+      _count: { _all: 4 },
+      _sum: { feeAmount: new Prisma.Decimal('320.50') },
+    });
+    client.parkingPassPayment.findMany.mockResolvedValue([
+      passPayment('1500.00', [{ amount: '200.00', createdAt: '2026-09-07T11:00:00Z' }]),
+    ]);
+
+    const summary = await service.getShiftSummary('shift-1', ATTENDANT);
+
+    expect(summary).toMatchObject({ expectedCash: '1820.50', passCash: '1500.00', passRefunds: '0.00' });
+  });
+
+  it('declares gate fees plus cash pass payments, less refunds, as the expected cash', async () => {
+    client.parkingShift.findFirst.mockResolvedValue(shift);
+    client.parkingSession.aggregate.mockResolvedValue({ _sum: { feeAmount: new Prisma.Decimal('320.50') } });
+    client.parkingPassPayment.findMany.mockResolvedValue([
+      passPayment('1500.00', [{ amount: '500.00', createdAt: '2026-09-07T03:00:00Z' }]),
+    ]);
+    client.parkingShift.updateMany.mockResolvedValue({ count: 1 });
+    client.parkingShift.findFirstOrThrow.mockResolvedValue({ ...shift, status: ParkingShiftStatus.DECLARED });
+
+    await service.declareShift('shift-1', { declaredCash: 1320.5 }, ATTENDANT);
+
+    expect(client.parkingShift.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ expectedCash: new Prisma.Decimal('1320.50') }) as unknown,
+      }),
     );
   });
 

@@ -17,7 +17,7 @@ import {
   leaseBillSource,
   ownershipBillSource,
 } from './bill-source';
-import { billLabel } from './bill-type-labels.const';
+import { MANUAL_BILL_TYPE_MESSAGE, billLabel } from './bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from './confirmed-payment.const';
 import { PaymentResponse, toPaymentResponse } from './payments.service';
 import {
@@ -28,6 +28,7 @@ import {
 } from './utility-detail.util';
 import { toLeaseRentWire, type LeaseRentWire } from '../properties/rent-pricing';
 import { assertLeaseBillsType, assertOwnershipBillsType } from '../leases/lease-utility-billing.util';
+import { passBillTerms } from '../parking-passes/parking-pass.util';
 
 export interface BillResponse {
   id: string;
@@ -377,6 +378,13 @@ export class BillsService {
     if (existing.status === BillStatus.PAID) {
       throw new ConflictException('Cannot update a paid bill');
     }
+    const changesType = body.type !== undefined && body.type !== existing.type;
+    if (changesType && existing.type === BillType.PARKING_PASS) {
+      throw new BadRequestException('A parking pass bill keeps its type. To stop it, turn off auto-renew or end the pass.');
+    }
+    if (changesType && body.type === BillType.PARKING_PASS) {
+      throw new BadRequestException(MANUAL_BILL_TYPE_MESSAGE);
+    }
 
     const finalType = body.type ?? existing.type;
     // Turning a bill into electricity or water counts as billing it; an existing utility bill stays editable.
@@ -433,9 +441,32 @@ export class BillsService {
     if (existing.lateFeeBill) {
       throw new ConflictException('This rent bill has a late fee and cannot be deleted');
     }
+    await this.assertNotWaitingPassBill(existing);
 
     const { lateFeeBill: _, ...forResponse } = existing;
     await this.tenantPrisma.client.bill.delete({ where: { id } });
     return withPaymentTotals(forResponse);
+  }
+
+  /**
+   * An open auto-renew pass always has its next month waiting, so that bill is cancelled
+   * from the pass. A bill an admin raised with auto-renew off can be deleted here.
+   */
+  private async assertNotWaitingPassBill(bill: { parkingPassId: string | null; billingPeriod: Date | null }): Promise<void> {
+    if (!bill.parkingPassId) return;
+    const pass = await this.tenantPrisma.client.parkingPass.findFirst({
+      where: { id: bill.parkingPassId },
+      select: { plateDisplay: true, paidUntil: true, autoRenew: true, endedAt: true },
+    });
+    const waiting =
+      pass !== null &&
+      pass.endedAt === null &&
+      pass.autoRenew &&
+      bill.billingPeriod?.getTime() === passBillTerms(pass.paidUntil).billingPeriod.getTime();
+    if (waiting) {
+      throw new ConflictException(
+        `This bill keeps parking pass ${pass.plateDisplay} renewing. Turn off auto-renew on the pass to cancel it.`,
+      );
+    }
   }
 }

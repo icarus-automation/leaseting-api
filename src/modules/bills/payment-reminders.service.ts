@@ -6,7 +6,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { BillStatus, Prisma, SmsLogOrigin, SmsLogStatus } from '@prisma/client';
+import { BillStatus, BillType, Prisma, SmsLogOrigin, SmsLogStatus } from '@prisma/client';
 
 import { billSourceUnit, billSourceUnitSelect } from './bill-source';
 import { billLabel } from './bill-type-labels.const';
@@ -160,6 +160,8 @@ export class PaymentRemindersService {
         status: BillStatus.UNPAID,
         dueDate: { lte: addDaysUtc(today, PRE_DUE_LEAD_DAYS) },
         sourceRentBillId: null,
+        // Parking pass bills send no notifications; staff can still remind by hand.
+        type: { not: BillType.PARKING_PASS },
       },
       select: REMINDER_BILL_SELECT,
     });

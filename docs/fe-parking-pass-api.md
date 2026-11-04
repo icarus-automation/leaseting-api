@@ -41,11 +41,17 @@ A renewal while the pass is `valid` starts the day after `paidUntil` and ends on
 | `GET /parking-passes/:id` | `parking:view` |
 | `PATCH /parking-passes/:id/plate` | `parking_passes:administer` |
 | `POST /parking-passes/:id/end` | `parking_passes:administer` |
+| `PATCH /parking-passes/:id/auto-renew` | `parking_passes:administer` |
+| `POST /parking-passes/:id/bills` | `parking_passes:administer` |
 | `POST /parking-pass-payments/:id/refunds` | `parking_passes:administer` |
 | `GET /properties/:propertyId/parking-pass-prices` | `parking:view` |
 | `PUT /properties/:propertyId/parking-pass-prices` | `parking_setup:manage` |
+| `GET /reports/parking/passes` | `reports:view` |
+| `GET /reports/parking/pass-payments` | `reports:view` |
+| `GET /reports/parking/pass-bills` | `reports:view` |
+| `GET /portal/parking-passes` | Residence Care resident |
 
-Plate change, end, and refund each write one audit event in the same transaction. Sell and renew do not.
+Plate change, end, and refund each write one audit event in the same transaction. Sell, renew, auto-renew, and billing by hand do not.
 
 ## Prices
 
@@ -112,6 +118,7 @@ A vehicle type with no price is rejected. A second open pass for the same proper
   "paidUntil": "2026-03-10",
   "graceDays": 0,
   "valid": true,
+  "autoRenew": false,
   "endedAt": null,
   "endReason": null,
   "payments": [
@@ -125,15 +132,34 @@ A vehicle type with no price is rejected. A second open pass for the same proper
       "destinationName": null,
       "takenById": "aa0e1f22-3b4c-4d5e-8f60-718293a4b5c6",
       "shiftId": null,
+      "billId": null,
       "refundedAmount": "0.00",
       "createdAt": "2026-02-10T02:00:00.000Z",
       "refunds": []
     }
-  ]
+  ],
+  "openBills": []
 }
 ```
 
 `method` is `CASH`, `BANK_TRANSFER`, `GCASH`, `CHECK`, or `OTHER`. `valid` is false when the pass has ended or the reason would be `lapsed`.
+
+`autoRenew` is always false on a pass with no lease or ownership, since such a pass never gets a bill. A payment's `billId` is set when the month was paid through the pass's bill (see Pass bills). `openBills` lists the pass's unpaid PARKING_PASS bills, oldest due first:
+
+```json
+{
+  "id": "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8",
+  "amount": "1500.00",
+  "paidAmount": "0.00",
+  "balance": "1500.00",
+  "dueDate": "2026-03-10",
+  "billingPeriod": "2026-03-11",
+  "needsReview": false,
+  "reviewReason": null
+}
+```
+
+`reviewReason` is `pass-ended`, `month-covered`, or `auto-renew-off` on a bill that stayed open only because it has payments or a submission (see Cancelling a pass bill). `needsReview` is true whenever `reviewReason` is set.
 
 ## Renew
 
@@ -180,7 +206,7 @@ The response is the pass body.
 
 `POST /parking-passes/:id/end`
 
-Admin only. The pass must still be open. Ending it does not refund a payment. The audit action is `PARKING_PASS_ENDED` on target `PARKING_PASS`. `reason` is 3 to 500 characters.
+Admin only. The pass must still be open. Ending it does not refund a payment. It cancels the pass's unpaid bills (see Cancelling a pass bill). The audit action is `PARKING_PASS_ENDED` on target `PARKING_PASS`. Its `after` lists `cancelledBillIds` and `keptBillIds` when ending touched a bill. `reason` is 3 to 500 characters.
 
 ```json
 { "reason": "Holder sold the car" }
@@ -188,11 +214,71 @@ Admin only. The pass must still be open. Ending it does not refund a payment. Th
 
 The response is the pass body with `endedAt` and `endReason` set. The link to a lease or ownership is kept.
 
+## Pass bills
+
+A pass linked to a lease or an ownership is billed month by month as a `PARKING_PASS` bill. Nothing runs on a schedule. These events raise, settle, or cancel bills, each in its own transaction:
+
+- **Sell or renew.** With `autoRenew` on, the next month's bill is raised in the same transaction as the payment.
+- **Paying the bill.** Any bill payment path settles it: a staff payment (`POST /bills/:billId/payments`) or an approved Residence Care submission (`POST /payment-submissions/:id/approve`). The bill counts as paid when confirmed payments cover its amount. That records a pass payment with `billId` set, moves `paidUntil`, and raises the next bill when `autoRenew` is on. A partial payment does not extend the pass.
+- **Auto-renew, end, and billing by hand.** See their sections below.
+
+A bill's terms come from the pass's `paidUntil`:
+
+| Field | Value |
+| --- | --- |
+| `billingPeriod` | The day after `paidUntil`. One bill per pass and billing period, so a repeat never adds a second bill for the month. |
+| `dueDate` | `paidUntil`. |
+| `amount` | The property's price for the vehicle type when the bill is raised. |
+| `chargeName` | `Parking pass ABC-123`. It follows a plate change while the bill is unpaid. |
+| Billing source | The linked lease or ownership, with its resident, as on any other bill. |
+
+The month a paid bill buys is worked out on the payment date, which is the latest `paidOn` among its confirmed payments. A pass still covering that day continues from `paidUntil`. A pass that lapsed starts over on the payment day, as a renewal does.
+
+No bill is raised when the pass is unlinked or ended, when its lease is terminated or past its end date, when its ownership has been transferred, or when the vehicle type has no price. Pass bills never take a late fee and send no SMS reminder. Staff can still send a reminder by hand. A `PARKING_PASS` bill cannot be raised by hand on a lease or ownership, a charge item, or a move-in charge line. Its type cannot be changed.
+
+A renewal covers the month a waiting bill was for. That bill is cancelled, and the following month is billed when `autoRenew` is on.
+
+### Cancelling a pass bill
+
+Cancelling deletes the unpaid bill, as deleting an unpaid bill by hand does. A bill with any payment (voided ones included) or any submission cannot be deleted. It stays open, and `needsReview` reads true, with the reason:
+
+| `reviewReason` | When |
+| --- | --- |
+| `pass-ended` | The pass has ended. |
+| `month-covered` | `paidUntil` moved past the bill's month, for example through a renewal. |
+| `auto-renew-off` | `autoRenew` is off and the bill has payments or a submission. |
+
+`DELETE /bills/:id` refuses the waiting bill of an open pass with `autoRenew` on. Turn auto-renew off instead.
+
+### Voiding a bill payment
+
+Voiding the payment that settled a pass bill (`POST /payments/:id/void`) reopens the bill and takes back the month it bought. The pass payment for that bill is removed, and `paidUntil` returns to the latest month still paid. The reopened bill becomes the waiting bill again, and the following month's bill is cancelled under the rules above. The void is refused with 409 once the pass has been renewed past that month.
+
+## Auto-renew
+
+`PATCH /parking-passes/:id/auto-renew`
+
+Admin only. The pass must still be open.
+
+```json
+{ "autoRenew": false }
+```
+
+Turning it on bills the next month now. That is refused with 400 for an unlinked pass, an ended lease or ownership, or a vehicle type with no price. Turning it off cancels the unpaid bill (see Cancelling a pass bill). Sending `false` again when it is already off changes nothing. The response is the pass body. A linked pass is sold with `autoRenew` on.
+
+## Bill by hand
+
+`POST /parking-passes/:id/bills`
+
+Admin only, with no body. It raises the next month's bill on a linked, open pass, typically one with `autoRenew` off. Repeating the call returns the same bill. The 400 cases are the same as turning auto-renew on. The response is the pass body. A bill raised by hand with `autoRenew` off can be deleted with `DELETE /bills/:id`.
+
 ## Refund
 
 `POST /parking-pass-payments/:id/refunds`
 
 Admin only. `amount` is greater than 0, with at most two decimal places. The sum of refunds on a payment cannot exceed that payment. `reason` is 3 to 500 characters. The audit action is `PARKING_PASS_REFUNDED` on target `PARKING_PASS_PAYMENT`.
+
+A payment with `billId` set is refused with 409. Its money sits on the bill's payments, and refunding it would need a credit on that bill. Bills have no credit or adjustment yet.
 
 ```json
 { "amount": 500, "reason": "Charged the wrong vehicle type" }
@@ -207,3 +293,50 @@ Admin only. `amount` is greater than 0, with at most two decimal places. The sum
   "createdAt": "2026-02-12T01:00:00.000Z"
 }
 ```
+
+## Shift cash
+
+A parking shift's expected cash is the gate fees on its paid exits, plus the `CASH` pass payments taken on that shift (`shiftId`), less the refunds recorded against those payments. Declaring the shift snapshots that figure. A refund recorded after the declaration does not change it. `GET /parking/shifts/:id/summary` returns the parts beside the total:
+
+```json
+{ "expectedCash": "2120.50", "gateCash": "320.50", "passCash": "2300.00", "passRefunds": "500.00" }
+```
+
+Pass payments by GCash, bank, or through a bill never reach the drawer, so they are left out.
+
+## Reports
+
+Each report takes `propertyId`. A member limited to some properties sees only those.
+
+- `GET /reports/parking/passes?withinDays=7` lists open passes as `active`, `expiring` (cover ends within `withinDays`, default 7, at most 90), or `lapsed`. Each row has the holder, plate, vehicle type, `paidUntil`, `coveredThrough` (`paidUntil` plus grace days), `daysLeft`, `autoRenew`, and the linked `resident` (`id`, `name`, `unitNo`).
+- `GET /reports/parking/pass-payments?from=&to=&terminalId=` lists pass payments and refunds made in the Manila date range, defaulting to this month. Totals, plus `breakdowns` by `day`, `month`, `property`, `method`, and `taker`. Rows carry `kind` (`payment` or `refund`, with a negative `amount`) and `source` (`terminal`, `office`, or `bill`). A terminal filter keeps the payments taken on that terminal's shifts.
+- `GET /reports/parking/pass-bills` lists unpaid `PARKING_PASS` bills, most overdue first. Each row has the holder, plate, resident, `dueDate`, `daysOverdue`, `balance`, `passValid`, `passEnded`, and `needsReview` with `reviewReason`.
+- `GET /reports/parking/revenue` keeps its gate-fee `totals` and `breakdowns`. It adds `lines` and `net`. `lines` holds `gate-fees` (labelled Paid exits), `pass-payments`, and `pass-refunds` (negative) for the same window. `net` is their sum.
+
+## Residence Care
+
+A resident sees the passes linked to their own lease or ownership, and pays a pass bill like any other bill. These portal changes only add to what the portal already returns.
+
+`GET /portal/parking-passes` lists those passes, open ones first, then ended ones, latest `paidUntil` first. Each pass carries its unpaid bills.
+
+```json
+[
+  {
+    "id": "8a1c0e44-1d2b-4c55-9e10-11a0b2c3d4e5",
+    "plateDisplay": "ABC-123",
+    "holderName": "Ada Santos",
+    "vehicleTypeName": "Car",
+    "propertyName": "Brickstone",
+    "paidUntil": "2026-03-10",
+    "graceDays": 2,
+    "valid": true,
+    "autoRenew": true,
+    "endedAt": null,
+    "openBills": [
+      { "id": "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8", "amount": "1500.00", "balance": "1500.00", "dueDate": "2026-03-10" }
+    ]
+  }
+]
+```
+
+An open bill's `id` is a portal bill. `GET /portal/bills` and `GET /portal/bills/:id` return it with `type` `PARKING_PASS`, and their fields are unchanged. The resident pays it through `GET /portal/bills/:billId/destinations` and `POST /portal/submissions`, as for rent. Once staff approve the submission, the pass extends, and the next month's bill appears in `openBills` while `autoRenew` is on. `autoRenew` is false once a pass has ended. Residents cannot change auto-renew.

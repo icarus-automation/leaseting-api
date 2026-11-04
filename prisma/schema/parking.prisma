@@ -325,6 +325,9 @@ model ParkingPass {
   paidUntil     DateTime  @map("paid_until") @db.Date
   endedAt       DateTime? @map("ended_at")
   endReason     String?   @map("end_reason")
+  // A linked pass keeps its next month waiting as a PARKING_PASS bill while
+  // this is on. An unlinked pass never gets a bill, whatever this says.
+  autoRenew     Boolean   @default(true) @map("auto_renew")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -343,6 +346,7 @@ model ParkingPass {
   endedBy        User?         @relation("ParkingPassEndedBy", fields: [endedById], references: [id], onDelete: SetNull)
 
   payments ParkingPassPayment[]
+  bills    Bill[]
 
   @@index([organizationId])
   @@index([propertyId, plateKey])
@@ -354,6 +358,8 @@ model ParkingPass {
 }
 
 // The amount is the price copied at payment time. A later price edit does not rewrite it.
+// billId is set when paying the pass's PARKING_PASS bill recorded this payment: the
+// money sits on that bill's payments, and this row records the month it bought.
 model ParkingPassPayment {
   id              String        @id @default(uuid())
   amount          Decimal       @db.Decimal(12, 2)
@@ -374,6 +380,8 @@ model ParkingPassPayment {
   takenBy        User                @relation("ParkingPassPaymentTakenBy", fields: [takenById], references: [id], onDelete: Restrict)
   shiftId        String?             @map("shift_id")
   shift          ParkingShift?       @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  billId         String?             @unique @map("bill_id")
+  bill           Bill?               @relation(fields: [billId], references: [id], onDelete: Restrict)
 
   refunds ParkingPassRefund[]
 

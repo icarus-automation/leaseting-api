@@ -24,6 +24,7 @@ describe('ParkingOverviewService', () => {
       updateMany: jest.fn(),
       count: jest.fn(),
     },
+    parkingPassPayment: { findMany: jest.fn().mockResolvedValue([]) },
   };
   const service = new ParkingOverviewService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
@@ -244,6 +245,26 @@ describe('ParkingOverviewService', () => {
 
       expect(shift.expectedCash).toBe('120.00');
       expect(shift.variance).toBeNull();
+    });
+
+    it('adds the open shift cash pass payments, less their refunds, to its live expected cash', async () => {
+      client.parkingShift.findMany.mockResolvedValue([
+        { ...declaredShift, status: ParkingShiftStatus.OPEN, declaredAt: null, expectedCash: null, declaredCash: null },
+      ]);
+      client.parkingSession.groupBy.mockResolvedValue([
+        { exitShiftId: 'shift-1', _sum: { feeAmount: new Prisma.Decimal('120.00') } },
+      ]);
+      client.parkingPassPayment.findMany.mockResolvedValueOnce([
+        {
+          shiftId: 'shift-1',
+          amount: new Prisma.Decimal('1500.00'),
+          refunds: [{ amount: new Prisma.Decimal('250.00'), createdAt: new Date('2026-09-07T02:00:00Z') }],
+        },
+      ]);
+
+      const [shift] = await service.getShifts({ status: ParkingShiftStatus.OPEN });
+
+      expect(shift.expectedCash).toBe('1370.00');
     });
   });
 

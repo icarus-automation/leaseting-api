@@ -6,8 +6,15 @@ import { DelinquencyReport } from './delinquency.util';
 import { ArAgingQueryDTO } from './dto/ar-aging-query.dto';
 import { CollectionsQueryDTO } from './dto/collections-query.dto';
 import { DelinquencyQueryDTO } from './dto/delinquency-query.dto';
+import { ActivePassesQueryDTO, UnpaidPassBillsQueryDTO } from './dto/parking-pass-report-query.dto';
 import { ParkingReportQueryDTO } from './dto/parking-report-query.dto';
 import { RevenueByResidentQueryDTO } from './dto/revenue-by-resident-query.dto';
+import { ParkingPassReportsService } from './parking-pass-reports.service';
+import {
+  ActivePassesReport,
+  ParkingPassPaymentsReport,
+  UnpaidPassBillsReport,
+} from './parking-pass-reports.util';
 import { ParkingReportsService } from './parking-reports.service';
 import {
   ParkingRevenueReport,
@@ -26,6 +33,7 @@ export class ReportsController {
     private readonly receivables: ReceivablesService,
     private readonly delinquency: DelinquencyService,
     private readonly parking: ParkingReportsService,
+    private readonly parkingPasses: ParkingPassReportsService,
   ) {}
 
   @Get('collections')
@@ -88,5 +96,23 @@ export class ReportsController {
   @RequirePermission('reports:view')
   async getParkingVoids(@Query() query: ParkingReportQueryDTO): Promise<ParkingVoidReport> {
     return this.parking.getVoids(query);
+  }
+
+  @Get('parking/passes')
+  @RequirePermission('reports:view')
+  async getActiveParkingPasses(@Query() query: ActivePassesQueryDTO): Promise<ActivePassesReport> {
+    return this.parkingPasses.getActivePasses(query);
+  }
+
+  @Get('parking/pass-payments')
+  @RequirePermission('reports:view')
+  async getParkingPassPayments(@Query() query: ParkingReportQueryDTO): Promise<ParkingPassPaymentsReport> {
+    return this.parkingPasses.getPassPayments(query);
+  }
+
+  @Get('parking/pass-bills')
+  @RequirePermission('reports:view')
+  async getUnpaidParkingPassBills(@Query() query: UnpaidPassBillsQueryDTO): Promise<UnpaidPassBillsReport> {
+    return this.parkingPasses.getUnpaidPassBills(query);
   }
 }

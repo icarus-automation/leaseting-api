@@ -44,6 +44,7 @@ import { FilterPortalBillsDTO } from './dto/filter-portal-bills.dto';
 import {
   PortalDashboardResponse,
   PortalMeResponse,
+  PortalParkingPassResponse,
   PortalService,
 } from './portal.service';
 import { PortalSessionService } from './portal-session.service';
@@ -79,6 +80,12 @@ export class PortalController {
   async getDashboard(): Promise<PortalDashboardResponse> {
     const ctx = await this.portalSession.requireAccount();
     return this.portal.getDashboard(ctx);
+  }
+
+  @Get('parking-passes')
+  async getParkingPasses(): Promise<PortalParkingPassResponse[]> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.portal.getParkingPasses(ctx);
   }
 
   @Get('bills')

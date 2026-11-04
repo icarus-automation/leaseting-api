@@ -2,7 +2,7 @@ import { BillType } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
   IsDateString,
-  IsEnum,
+  IsIn,
   IsNumber,
   IsOptional,
   IsString,
@@ -11,10 +11,11 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+import { MANUAL_BILL_TYPES, manualBillTypeMessage } from '../bill-type-labels.const';
 import { UtilityDetailDTO } from './utility-detail.dto';
 
 export class CreateBillDTO {
-  @IsEnum(BillType)
+  @IsIn(MANUAL_BILL_TYPES, { message: manualBillTypeMessage })
   type!: BillType;
 
   @Type(() => Number)

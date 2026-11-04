@@ -1,10 +1,13 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { ParkingSessionStatus, ParkingShiftStatus, Prisma } from '@prisma/client';
 
-import { dateOnlyToday, manilaDayRange } from '../../common/utils/date.util';
+import { manilaDayRange } from '../../common/utils/date.util';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { ParkingReportQueryDTO } from './dto/parking-report-query.dto';
+import { ParkingPassReportsService } from './parking-pass-reports.service';
+import { passMoneyTotals } from './parking-pass-reports.util';
+import { resolveParkingReportWindow as resolveWindow } from './parking-report-window';
 import {
   DeclaredShift,
   PaidExit,
@@ -16,7 +19,6 @@ import {
   buildParkingVoidReport,
   buildShiftCashVarianceReport,
 } from './parking-reports.util';
-import { toDateOnly } from './report-format.util';
 
 const ZERO = new Prisma.Decimal(0);
 
@@ -25,6 +27,7 @@ export class ParkingReportsService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly propertyScope: PropertyScopeService,
+    private readonly passReports: ParkingPassReportsService,
   ) {}
 
   async getRevenue(query: ParkingReportQueryDTO): Promise<ParkingRevenueReport> {
@@ -32,7 +35,7 @@ export class ParkingReportsService {
     const { start, end } = manilaDayRange(window.from, window.to);
     const scope = await this.propertyScope.assertParkingFilter(query);
 
-    const sessions = await this.tenantPrisma.client.parkingSession.findMany({
+    const [sessions, passMoney] = await Promise.all([this.tenantPrisma.client.parkingSession.findMany({
       where: scope.parkingSessionWhere({
         status: ParkingSessionStatus.PAID,
         exitAt: { gte: start, lt: end },
@@ -53,9 +56,9 @@ export class ParkingReportsService {
         },
       },
       orderBy: { exitAt: 'asc' },
-    });
+    }), this.passReports.getPassMoney(scope, query, start, end)]);
 
-    return buildParkingRevenueReport(sessions.map(toPaidExit), window);
+    return buildParkingRevenueReport(sessions.map(toPaidExit), window, passMoneyTotals(passMoney));
   }
 
   async getShiftCashVariance(query: ParkingReportQueryDTO): Promise<ShiftCashVarianceReport> {
@@ -131,18 +134,6 @@ function terminalScope(query: ParkingReportQueryDTO): {
     ...(query.terminalId && { terminalId: query.terminalId }),
     ...(query.propertyId && { terminal: { propertyId: query.propertyId } }),
   };
-}
-
-function resolveWindow(query: ParkingReportQueryDTO): { from: string; to: string } {
-  const today = dateOnlyToday();
-  const from =
-    query.from ?? toDateOnly(new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1)));
-  const to = query.to ?? toDateOnly(today);
-
-  if (from > to) {
-    throw new BadRequestException('The start of the range must fall on or before its end');
-  }
-  return { from, to };
 }
 
 interface SessionRelations {

@@ -178,6 +178,10 @@ export class PropertyScope {
     return this.ids === null ? where : { AND: [where, { terminal: { propertyId: this.inScope() } }] };
   }
 
+  parkingPassWhere(where: Prisma.ParkingPassWhereInput = {}): Prisma.ParkingPassWhereInput {
+    return this.ids === null ? where : { AND: [where, { propertyId: this.inScope() }] };
+  }
+
   /**
    * A Kit event concerns one or more properties (`KitEvent.propertyIds`). A
    * limited caller sees it only when they reach every one of them, so an

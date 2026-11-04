@@ -5,6 +5,18 @@ export interface PassPeriod {
   periodEnd: Date;
 }
 
+/** The month a PARKING_PASS bill pays for, keyed by the day after the paid-through date. */
+export interface PassBillTerms {
+  billingPeriod: Date;
+  dueDate: Date;
+}
+
+/**
+ * Why an open pass bill needs a person to look at it. The bill stays open because it
+ * has payments or a submission, so it could not be cancelled when the pass changed.
+ */
+export type PassBillReviewReason = 'pass-ended' | 'month-covered' | 'auto-renew-off';
+
 /** UTC calendar day. Callers pass dates already stored as UTC midnights. */
 export function utcDay(date: Date): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
@@ -67,4 +79,37 @@ export function renewedPassPeriod(paidUntil: Date, paymentDay: Date, graceDays: 
     return { periodStart: addDays(paidThrough, 1), periodEnd: addCalendarMonth(paidThrough) };
   }
   return firstPassPeriod(paymentDay);
+}
+
+/**
+ * The next month's bill: the calendar month after `paidUntil`, due on `paidUntil`. The
+ * period that payment actually buys is worked out when the bill is paid, so a pass that
+ * lapsed first starts again on the payment day.
+ */
+export function passBillTerms(paidUntil: Date): PassBillTerms {
+  const paidThrough = utcDay(paidUntil);
+  return { billingPeriod: addDays(paidThrough, 1), dueDate: paidThrough };
+}
+
+/** The charge name on a pass bill, so two passes on one lease read apart everywhere a bill is listed. */
+export function passBillLabel(plate: string): string {
+  return `Parking pass ${plate}`;
+}
+
+/**
+ * Null when the open bill is the pass's next month as expected. A bill whose month is
+ * already covered, or whose pass has ended, always needs review: those are cancelled
+ * unless payments or a submission keep them. With auto-renew off, an untouched bill is
+ * one an admin raised by hand, so only a bill with payments or a submission is flagged.
+ */
+export function passBillReviewReason(
+  bill: { billingPeriod: Date | null; hasActivity: boolean },
+  pass: { paidUntil: Date; endedAt: Date | null; autoRenew: boolean },
+): PassBillReviewReason | null {
+  if (pass.endedAt) return 'pass-ended';
+  if (bill.billingPeriod?.getTime() !== passBillTerms(pass.paidUntil).billingPeriod.getTime()) {
+    return 'month-covered';
+  }
+  if (!pass.autoRenew && bill.hasActivity) return 'auto-renew-off';
+  return null;
 }

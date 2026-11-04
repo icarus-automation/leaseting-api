@@ -23,6 +23,7 @@ import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { rentOverdueKey } from '../kit/rules/kit-event.util';
+import { reopenParkingPassBill, settleParkingPassBill } from '../parking-passes/parking-pass-billing';
 import { CreatePaymentDTO } from './dto/create-payment.dto';
 import { VoidPaymentDTO } from './dto/void-payment.dto';
 
@@ -65,6 +66,11 @@ export async function lockBill(tx: Prisma.TransactionClient, billId: string): Pr
   await tx.$executeRaw`SELECT 1 FROM bills WHERE id = ${billId} FOR UPDATE`;
 }
 
+/**
+ * Every bill payment path (staff payment, approved submission, void) ends here, so a
+ * PARKING_PASS bill extends its pass when it becomes paid and takes that month back when
+ * a void reopens it.
+ */
 export async function recomputeBillSettlement(
   tx: Prisma.TransactionClient,
   billId: string,
@@ -77,6 +83,7 @@ export async function recomputeBillSettlement(
         where: { id: billId },
         data: { status: BillStatus.PAID, paidAt: new Date() },
       });
+      await settleParkingPassBill(tx, bill);
     }
     await retireOverdueNotice(tx, bill.residentId, billId);
     return;
@@ -87,6 +94,7 @@ export async function recomputeBillSettlement(
       where: { id: billId },
       data: { status: BillStatus.UNPAID, paidAt: null },
     });
+    await reopenParkingPassBill(tx, bill);
   }
 }
 

@@ -8,6 +8,7 @@ import { hashPassword, verifyPassword } from 'better-auth/crypto';
 
 import { billSourceUnit, billSourceUnitSelect } from '../bills/bill-source';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
+import { passCovers } from '../parking-passes/parking-pass.util';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -60,6 +61,21 @@ export interface PortalDashboardResponse {
     dueDate: Date;
     balance: string;
   } | null;
+}
+
+/** A pass linked to the resident's lease or ownership. Open bills are paid through the portal bill routes. */
+export interface PortalParkingPassResponse {
+  id: string;
+  plateDisplay: string;
+  holderName: string;
+  vehicleTypeName: string;
+  propertyName: string;
+  paidUntil: string;
+  graceDays: number;
+  valid: boolean;
+  autoRenew: boolean;
+  endedAt: Date | null;
+  openBills: { id: string; amount: string; balance: string; dueDate: string }[];
 }
 
 @Injectable()
@@ -205,6 +221,55 @@ export class PortalService {
       pendingSubmissionCount,
       nextDue,
     };
+  }
+
+  /** Open passes first, then ended ones, latest paid-through date first. */
+  async getParkingPasses(ctx: PortalAccountContext, today = dateOnlyToday()): Promise<PortalParkingPassResponse[]> {
+    const passes = await this.tenantPrisma.client.parkingPass.findMany({
+      where: { OR: [{ lease: { residentId: ctx.residentId } }, { ownership: { residentId: ctx.residentId } }] },
+      orderBy: [{ endedAt: { sort: 'desc', nulls: 'first' } }, { paidUntil: 'desc' }],
+      select: {
+        id: true,
+        plateDisplay: true,
+        holderName: true,
+        paidUntil: true,
+        endedAt: true,
+        autoRenew: true,
+        property: { select: { name: true, parkingPassSettings: { select: { graceDays: true } } } },
+        vehicleType: { select: { name: true } },
+        bills: {
+          where: { status: BillStatus.UNPAID, residentId: ctx.residentId },
+          orderBy: { dueDate: 'asc' },
+          select: { id: true, amount: true, dueDate: true, payments: CONFIRMED_PAYMENT_AMOUNT_SELECT },
+        },
+      },
+    });
+
+    return passes.map((pass) => {
+      const graceDays = pass.property.parkingPassSettings?.graceDays ?? 0;
+      return {
+        id: pass.id,
+        plateDisplay: pass.plateDisplay,
+        holderName: pass.holderName,
+        vehicleTypeName: pass.vehicleType.name,
+        propertyName: pass.property.name,
+        paidUntil: pass.paidUntil.toISOString().slice(0, 10),
+        graceDays,
+        valid: pass.endedAt === null && passCovers(pass.paidUntil, graceDays, today),
+        autoRenew: pass.endedAt === null && pass.autoRenew,
+        endedAt: pass.endedAt,
+        openBills: pass.bills.map((bill) => {
+          const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
+          const balance = bill.amount.minus(paid);
+          return {
+            id: bill.id,
+            amount: bill.amount.toFixed(2),
+            balance: (balance.lessThan(0) ? new Prisma.Decimal(0) : balance).toFixed(2),
+            dueDate: bill.dueDate.toISOString().slice(0, 10),
+          };
+        }),
+      };
+    });
   }
 
   async getBills(ctx: PortalAccountContext, query: FilterPortalBillsDTO): Promise<PaginatedResponse<unknown>> {

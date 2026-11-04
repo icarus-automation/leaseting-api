@@ -92,10 +92,12 @@ ALTER TABLE "bills" ADD CONSTRAINT "bills_one_billing_source" CHECK (
 -- bill through "source_rent_bill_id". NULLS NOT DISTINCT makes two ownership
 -- bills for the same ownership, type, and period collide even though lease_id
 -- is null on both. A lease bill and an ownership bill in the same period do not.
+-- Parking pass bills are left out: two passes on one lease each bill their own
+-- month, and "bills_parking_pass_id_billing_period_key" keeps one per pass.
 DROP INDEX IF EXISTS "bills_one_per_source_type_period";
 CREATE UNIQUE INDEX "bills_one_per_source_type_period"
   ON "bills" ("lease_id", "ownership_id", "type", "billing_period") NULLS NOT DISTINCT
-  WHERE "billing_period" IS NOT NULL;
+  WHERE "billing_period" IS NOT NULL AND "parking_pass_id" IS NULL;
 
 ALTER TABLE "soa_statements" DROP CONSTRAINT IF EXISTS "soa_statements_one_billing_source";
 ALTER TABLE "soa_statements" ADD CONSTRAINT "soa_statements_one_billing_source" CHECK (
@@ -454,11 +456,14 @@ CREATE POLICY "tenant_isolation" ON "parking_pass_payments"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
--- Cash has no destination. Any other collection names the destination it used.
+-- Cash has no destination. Any other collection names the destination it used,
+-- unless the month was paid through its PARKING_PASS bill: that bill's payment
+-- holds the method and reference, and a payment staff record names no destination.
 ALTER TABLE "parking_pass_payments" DROP CONSTRAINT IF EXISTS "parking_pass_payments_cash_or_destination";
 ALTER TABLE "parking_pass_payments" ADD CONSTRAINT "parking_pass_payments_cash_or_destination" CHECK (
   ("destination_id" IS NULL AND "method" = 'CASH')
   OR "destination_id" IS NOT NULL
+  OR "bill_id" IS NOT NULL
 );
 
 ALTER TABLE "parking_pass_payments" DROP CONSTRAINT IF EXISTS "parking_pass_payments_amount_positive";

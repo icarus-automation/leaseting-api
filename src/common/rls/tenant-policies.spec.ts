@@ -102,10 +102,11 @@ describe('tenant RLS policies', () => {
   });
 
   describe('bill billing source', () => {
+    const GUARD_START = 'CREATE UNIQUE INDEX "bills_one_per_source_type_period"';
+    const GUARD_END = '  WHERE "billing_period" IS NOT NULL';
     const sourceCheck = () =>
       block(sql, 'ALTER TABLE "bills" ADD CONSTRAINT "bills_one_billing_source"', ');');
-    const sourceGuard = () =>
-      block(sql, 'CREATE UNIQUE INDEX "bills_one_per_source_type_period"', '  WHERE "billing_period" IS NOT NULL;');
+    const sourceGuard = () => block(sql, GUARD_START, GUARD_END);
 
     it('rejects both a bill with lease and ownership and a bill with neither', () => {
       expect(sourceCheck()).toContain('num_nonnulls("lease_id", "ownership_id") = 1');
@@ -120,16 +121,38 @@ describe('tenant RLS policies', () => {
       expect(sql).toContain('DROP INDEX IF EXISTS "bills_one_per_source_type_period";');
     });
 
+    it('lets a month paid through its bill carry a non-cash method without a destination', () => {
+      const START = 'ALTER TABLE "parking_pass_payments" ADD CONSTRAINT "parking_pass_payments_cash_or_destination"';
+      const rule = block(sql, START, ');');
+      const applying = migrationsSql().filter((migration) => migration.includes(START));
+
+      expect(rule).toContain('OR "bill_id" IS NOT NULL');
+      // The latest migration that sets the check is the one in force.
+      expect(block(applying[applying.length - 1], START, ');')).toBe(rule);
+    });
+
+    it('leaves parking pass bills to the one-per-pass-and-period unique', () => {
+      expect(sourceGuard()).toContain('WHERE "billing_period" IS NOT NULL AND "parking_pass_id" IS NULL;');
+      expect(
+        migrationsSql().some((migration) =>
+          migration.includes(
+            'CREATE UNIQUE INDEX "bills_parking_pass_id_billing_period_key" ON "bills"("parking_pass_id", "billing_period");',
+          ),
+        ),
+      ).toBe(true);
+    });
+
     it('is applied by a migration exactly as written here', () => {
-      const applying = migrationsSql().filter((migration) => migration.includes('bills_one_billing_source'));
+      const migrations = migrationsSql();
+      const applying = migrations.filter((migration) => migration.includes('bills_one_billing_source'));
+      const guards = migrations.filter((migration) => migration.includes(GUARD_START));
 
       expect(applying).toHaveLength(1);
       expect(block(applying[0], 'ALTER TABLE "bills" ADD CONSTRAINT "bills_one_billing_source"', ');')).toBe(
         sourceCheck(),
       );
-      expect(
-        block(applying[0], 'CREATE UNIQUE INDEX "bills_one_per_source_type_period"', '  WHERE "billing_period" IS NOT NULL;'),
-      ).toBe(sourceGuard());
+      // The latest migration that builds the guard is the one in force.
+      expect(block(guards[guards.length - 1], GUARD_START, GUARD_END)).toBe(sourceGuard());
     });
 
     it('drops the lease-only unique it replaces', () => {
