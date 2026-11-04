@@ -26,6 +26,8 @@ const OWNER_AND_ADMIN_ONLY: Permission[] = [
   'payment_destinations:manage',
   'parking:void',
   'parking:confirm_shift',
+  'parking_passes:sell',
+  'parking_passes:administer',
   'parking_attendants:manage',
   'organization:update',
   'members:invite',

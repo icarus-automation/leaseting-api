@@ -400,3 +400,81 @@ DROP TRIGGER IF EXISTS "audit_events_no_truncate" ON "audit_events";
 CREATE TRIGGER "audit_events_no_truncate"
   BEFORE TRUNCATE ON "audit_events"
   FOR EACH STATEMENT EXECUTE FUNCTION "audit_events_reject_change"();
+
+ALTER TABLE "parking_pass_settings" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "parking_pass_settings" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "parking_pass_settings";
+CREATE POLICY "tenant_isolation" ON "parking_pass_settings"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "parking_pass_settings" DROP CONSTRAINT IF EXISTS "parking_pass_settings_grace_days_nonnegative";
+ALTER TABLE "parking_pass_settings" ADD CONSTRAINT "parking_pass_settings_grace_days_nonnegative" CHECK (
+  "grace_days" >= 0
+);
+
+ALTER TABLE "parking_pass_prices" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "parking_pass_prices" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "parking_pass_prices";
+CREATE POLICY "tenant_isolation" ON "parking_pass_prices"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "parking_pass_prices" DROP CONSTRAINT IF EXISTS "parking_pass_prices_amount_positive";
+ALTER TABLE "parking_pass_prices" ADD CONSTRAINT "parking_pass_prices_amount_positive" CHECK (
+  "amount" > 0
+);
+
+ALTER TABLE "parking_passes" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "parking_passes" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "parking_passes";
+CREATE POLICY "tenant_isolation" ON "parking_passes"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+-- A pass may name a lease, an ownership, or neither. Never both.
+ALTER TABLE "parking_passes" DROP CONSTRAINT IF EXISTS "parking_passes_one_holder_link";
+ALTER TABLE "parking_passes" ADD CONSTRAINT "parking_passes_one_holder_link" CHECK (
+  num_nonnulls("lease_id", "ownership_id") <= 1
+);
+
+-- Prisma has no partial-index concept. Ended passes keep the plate for history.
+CREATE UNIQUE INDEX IF NOT EXISTS "parking_passes_one_open_per_plate"
+  ON "parking_passes" ("property_id", "plate_key")
+  WHERE "ended_at" IS NULL;
+
+ALTER TABLE "parking_pass_payments" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "parking_pass_payments" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "parking_pass_payments";
+CREATE POLICY "tenant_isolation" ON "parking_pass_payments"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+-- Cash has no destination. Any other collection names the destination it used.
+ALTER TABLE "parking_pass_payments" DROP CONSTRAINT IF EXISTS "parking_pass_payments_cash_or_destination";
+ALTER TABLE "parking_pass_payments" ADD CONSTRAINT "parking_pass_payments_cash_or_destination" CHECK (
+  ("destination_id" IS NULL AND "method" = 'CASH')
+  OR "destination_id" IS NOT NULL
+);
+
+ALTER TABLE "parking_pass_payments" DROP CONSTRAINT IF EXISTS "parking_pass_payments_amount_positive";
+ALTER TABLE "parking_pass_payments" ADD CONSTRAINT "parking_pass_payments_amount_positive" CHECK (
+  "amount" > 0
+);
+
+ALTER TABLE "parking_pass_refunds" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "parking_pass_refunds" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "parking_pass_refunds";
+CREATE POLICY "tenant_isolation" ON "parking_pass_refunds"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "parking_pass_refunds" DROP CONSTRAINT IF EXISTS "parking_pass_refunds_amount_positive";
+ALTER TABLE "parking_pass_refunds" ADD CONSTRAINT "parking_pass_refunds_amount_positive" CHECK (
+  "amount" > 0
+);

@@ -36,6 +36,9 @@ model User {
   voidedParkingSessions       ParkingSession[]     @relation("ParkingSessionVoidedBy")
   startedMaintenanceRequests  MaintenanceRequest[] @relation("MaintenanceRequestStartedBy")
   resolvedMaintenanceRequests MaintenanceRequest[] @relation("MaintenanceRequestResolvedBy")
+  endedParkingPasses          ParkingPass[]        @relation("ParkingPassEndedBy")
+  takenParkingPassPayments    ParkingPassPayment[] @relation("ParkingPassPaymentTakenBy")
+  refundedParkingPasses       ParkingPassRefund[]  @relation("ParkingPassRefundedBy")
 
   @@map("users")
 }

@@ -1,0 +1,364 @@
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import { AuditAction, AuditTargetType, PaymentMethod, Prisma } from '@prisma/client';
+import { Reflector } from '@nestjs/core';
+
+import { readRouteAccess } from '../../core/auth/permission.guard';
+import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
+import { collectRoutes } from '../../core/auth/route-inventory';
+import { PrismaService } from '../../core/database/prisma.service';
+import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { AuditEventsService } from '../audit-events/audit-events.service';
+import { PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
+import { ParkingPassPaymentsController, ParkingPassesController } from './parking-passes.controller';
+import { ParkingPassesService, PassActor } from './parking-passes.service';
+
+const db = {
+  parkingPass: { findFirst: jest.fn(), findMany: jest.fn(), create: jest.fn(), update: jest.fn() },
+  parkingPassPrice: { findUnique: jest.fn(), findMany: jest.fn(), deleteMany: jest.fn(), createMany: jest.fn() },
+  parkingPassSettings: { findUnique: jest.fn(), upsert: jest.fn() },
+  parkingPassPayment: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
+  parkingPassRefund: { create: jest.fn() },
+  parkingShift: { findFirst: jest.fn() },
+  property: { findFirst: jest.fn() },
+  vehicleType: { findMany: jest.fn() },
+  lease: { findFirst: jest.fn() },
+  unitOwnership: { findFirst: jest.fn() },
+};
+
+jest.mock('../../core/database/tenant-context', () => ({
+  runInTenantTransaction: (_prisma: unknown, _org: unknown, fn: (tx: typeof db) => unknown) => fn(db),
+}));
+
+const today = new Date('2026-02-10T00:00:00.000Z');
+const paidUntil = new Date('2026-02-28T00:00:00.000Z');
+const propertyId = 'prop-a';
+const otherPropertyId = 'prop-b';
+const carId = '11111111-1111-4111-8111-111111111111';
+
+const admin: PassActor = {
+  id: 'user-1',
+  name: 'Ada Admin',
+  email: 'ada@example.com',
+  audience: 'staff',
+  permissions: ['parking_passes:sell', 'parking_passes:administer', 'parking:view'],
+};
+
+const member: PassActor = {
+  id: 'user-2',
+  name: 'Member',
+  email: 'member@example.com',
+  audience: 'staff',
+  permissions: ['parking:view'],
+};
+
+const attendant: PassActor = {
+  id: 'user-3',
+  name: 'Gate',
+  email: 'gate@example.com',
+  audience: 'parking',
+  permissions: [],
+};
+
+function asUnknownArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array');
+  return value as unknown[];
+}
+
+function callArg(mock: { mock: { calls: unknown } }, callIndex: number, argIndex = 0): unknown {
+  const calls = asUnknownArray(mock.mock.calls);
+  const call = asUnknownArray(calls.at(callIndex));
+  return call[argIndex];
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('expected an object');
+  return value as Record<string, unknown>;
+}
+
+function passRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'pass-1',
+    plateDisplay: 'ABC-123',
+    plateKey: 'ABC123',
+    holderName: 'Ada',
+    holderContact: null,
+    propertyId,
+    vehicleTypeId: carId,
+    leaseId: null,
+    ownershipId: null,
+    paidUntil,
+    endedAt: null,
+    endReason: null,
+    property: { id: propertyId, name: 'Brickstone', parkingPassSettings: { graceDays: 0 } },
+    vehicleType: { id: carId, name: 'Car' },
+    payments: [],
+    ...overrides,
+  };
+}
+
+describe('ParkingPassesService', () => {
+  const destinations = { getEffectiveDestinations: jest.fn() };
+  const audit = { record: jest.fn() };
+  const service = new ParkingPassesService(
+    {} as PrismaService,
+    { client: db, organizationId: 'org-1' } as unknown as TenantPrismaService,
+    propertyScopeServiceFor(),
+    destinations as unknown as PaymentDestinationsService,
+    audit as unknown as AuditEventsService,
+  );
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    db.property.findFirst.mockResolvedValue({ id: propertyId });
+    destinations.getEffectiveDestinations.mockResolvedValue([]);
+  });
+
+  describe('checkParkingPass', () => {
+    it('uses the plate match key for typed variants and stays on the named property', async () => {
+      db.parkingPass.findFirst.mockResolvedValue({
+        id: 'pass-1',
+        holderName: 'Ada',
+        paidUntil,
+        property: { parkingPassSettings: { graceDays: 0 } },
+      });
+
+      const dashed = await service.checkParkingPass(admin, propertyId, 'ABc-123', today);
+      const spaced = await service.checkParkingPass(admin, propertyId, 'ABC 123', today);
+
+      expect(dashed).toMatchObject({ plateKey: 'ABC123', reason: 'valid', valid: true, passId: 'pass-1', paidUntil: '2026-02-28' });
+      expect(spaced.reason).toBe('valid');
+      expect(db.parkingPass.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { propertyId, plateKey: 'ABC123', endedAt: null },
+        }),
+      );
+
+      db.parkingPass.findFirst.mockResolvedValue(null);
+      const elsewhere = await service.checkParkingPass(admin, otherPropertyId, 'ABC 123', today);
+      expect(elsewhere).toMatchObject({ reason: 'none', valid: false, passId: null, holderName: null, paidUntil: null });
+      expect(db.parkingPass.findFirst).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: { propertyId: otherPropertyId, plateKey: 'ABC123', endedAt: null },
+        }),
+      );
+    });
+
+    it('reports lapsed after paidUntil and still valid through grace', async () => {
+      db.parkingPass.findFirst.mockResolvedValue({
+        id: 'pass-1',
+        holderName: 'Ada',
+        paidUntil,
+        property: { parkingPassSettings: { graceDays: 0 } },
+      });
+      const lapsed = await service.checkParkingPass(admin, propertyId, 'ABC123', new Date('2026-03-01T00:00:00.000Z'));
+      expect(lapsed.reason).toBe('lapsed');
+
+      db.parkingPass.findFirst.mockResolvedValue({
+        id: 'pass-1',
+        holderName: 'Ada',
+        paidUntil,
+        property: { parkingPassSettings: { graceDays: 1 } },
+      });
+      const graced = await service.checkParkingPass(admin, propertyId, 'ABC123', new Date('2026-03-01T00:00:00.000Z'));
+      expect(graced.reason).toBe('valid');
+    });
+  });
+
+  describe('sell and renew', () => {
+    const price = { amount: new Prisma.Decimal('1500.00') };
+
+    beforeEach(() => {
+      db.parkingPassPrice.findUnique.mockResolvedValue(price);
+      db.parkingPass.findFirst.mockResolvedValue(null);
+    });
+
+    it('rejects a vehicle type with no price and a second open pass', async () => {
+      db.parkingPassPrice.findUnique.mockResolvedValue(null);
+      await expect(
+        service.sellParkingPass(admin, { propertyId, vehicleTypeId: carId, plate: 'ABC-123', holderName: 'Ada' }, today),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      db.parkingPassPrice.findUnique.mockResolvedValue(price);
+      db.parkingPass.findFirst.mockResolvedValue({ id: 'pass-1' });
+      await expect(
+        service.sellParkingPass(admin, { propertyId, vehicleTypeId: carId, plate: 'ABC 123', holderName: 'Ada' }, today),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(db.parkingPass.create).not.toHaveBeenCalled();
+    });
+
+    it('copies the current price onto the payment and keeps that amount when the price changes', async () => {
+      db.parkingPass.create.mockImplementation(({ data }: { data: { paidUntil: Date; payments: { create: { amount: Prisma.Decimal } } } }) =>
+        passRow({
+          paidUntil: data.paidUntil,
+          payments: [
+            {
+              id: 'pay-1',
+              amount: data.payments.create.amount,
+              periodStart: new Date('2026-02-10T00:00:00.000Z'),
+              periodEnd: new Date('2026-03-10T00:00:00.000Z'),
+              method: PaymentMethod.CASH,
+              destinationId: null,
+              destinationName: null,
+              takenById: admin.id,
+              shiftId: null,
+              createdAt: today,
+              refunds: [],
+            },
+          ],
+        }),
+      );
+
+      const sold = await service.sellParkingPass(
+        admin,
+        { propertyId, vehicleTypeId: carId, plate: 'ABC-123', holderName: 'Ada' },
+        today,
+      );
+      expect(sold.payments[0].amount).toBe('1500.00');
+      expect(sold.paidUntil).toBe('2026-03-10');
+
+      db.parkingPassPrice.deleteMany.mockResolvedValue({ count: 1 });
+      db.parkingPassPrice.createMany.mockResolvedValue({ count: 1 });
+      db.parkingPassSettings.upsert.mockResolvedValue({});
+      db.vehicleType.findMany.mockResolvedValue([{ id: carId }]);
+      db.parkingPassPrice.findMany.mockResolvedValue([
+        { vehicleTypeId: carId, amount: new Prisma.Decimal('2000.00'), vehicleType: { name: 'Car' } },
+      ]);
+      db.parkingPassSettings.findUnique.mockResolvedValue({ graceDays: 0 });
+
+      await service.replaceParkingPassPrices(propertyId, { graceDays: 0, prices: [{ vehicleTypeId: carId, amount: 2000 }] });
+
+      expect(db.parkingPassPayment.update).not.toHaveBeenCalled();
+      expect(db.parkingPass.update).not.toHaveBeenCalled();
+      expect(sold.payments[0].amount).toBe('1500.00');
+    });
+
+    it('extends a pass that still covers today and starts over after it lapses', async () => {
+      db.parkingPass.findFirst.mockResolvedValue(passRow());
+      db.parkingPassPayment.create.mockResolvedValue({ id: 'pay-2' });
+      db.parkingPass.update.mockImplementation(({ data }: { data: { paidUntil: Date } }) =>
+        passRow({ paidUntil: data.paidUntil, payments: [] }),
+      );
+
+      const extended = await service.renewParkingPass(admin, 'pass-1', {}, today);
+      expect(extended.paidUntil).toBe('2026-03-28');
+      expect(asRecord(callArg(db.parkingPassPayment.create, 0))).toMatchObject({
+        data: {
+          amount: price.amount,
+          periodStart: new Date('2026-03-01T00:00:00.000Z'),
+          periodEnd: new Date('2026-03-28T00:00:00.000Z'),
+        },
+      });
+
+      const lapsedOn = new Date('2026-03-10T00:00:00.000Z');
+      await service.renewParkingPass(admin, 'pass-1', {}, lapsedOn);
+      expect(asRecord(callArg(db.parkingPassPayment.create, 1))).toMatchObject({
+        data: {
+          periodStart: lapsedOn,
+          periodEnd: new Date('2026-04-10T00:00:00.000Z'),
+        },
+      });
+    });
+
+    it('lets an attendant sell on an open shift and refuses a staff member', async () => {
+      db.parkingShift.findFirst.mockResolvedValue({
+        id: 'shift-1',
+        status: 'OPEN',
+        attendantId: attendant.id,
+        terminal: { propertyId },
+      });
+      db.parkingPass.create.mockResolvedValue(passRow());
+
+      await service.sellParkingPass(
+        attendant,
+        { propertyId, vehicleTypeId: carId, plate: 'ABC-123', holderName: 'Ada', shiftId: 'shift-1' },
+        today,
+      );
+      expect(db.parkingPass.create).toHaveBeenCalled();
+
+      await expect(
+        service.sellParkingPass(member, { propertyId, vehicleTypeId: carId, plate: 'XYZ-1', holderName: 'Bea' }, today),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+  });
+
+  describe('admin changes', () => {
+    it('audits a plate change and a refund, and refuses a refund past the payment', async () => {
+      db.parkingPass.findFirst.mockResolvedValueOnce(passRow()).mockResolvedValueOnce(null);
+      db.parkingPass.update.mockResolvedValue(passRow({ plateDisplay: 'ZZZ-9', plateKey: 'ZZZ9' }));
+
+      await service.changeParkingPassPlate(admin, 'pass-1', { plate: 'ZZZ-9' }, today);
+      expect(asRecord(callArg(audit.record, 0, 1))).toMatchObject({
+        action: AuditAction.PARKING_PASS_PLATE_CHANGED,
+        target: { type: AuditTargetType.PARKING_PASS, id: 'pass-1' },
+        before: { plateDisplay: 'ABC-123', plateKey: 'ABC123' },
+        after: { plateDisplay: 'ZZZ-9', plateKey: 'ZZZ9' },
+      });
+
+      db.parkingPassPayment.findFirst.mockResolvedValue({
+        id: 'pay-1',
+        amount: new Prisma.Decimal('1500.00'),
+        periodStart: today,
+        periodEnd: paidUntil,
+        method: PaymentMethod.CASH,
+        destinationId: null,
+        destinationName: null,
+        takenById: admin.id,
+        shiftId: null,
+        createdAt: today,
+        refunds: [{ amount: new Prisma.Decimal('1000.00') }],
+        pass: { id: 'pass-1', propertyId, plateDisplay: 'ABC-123' },
+      });
+      await expect(
+        service.refundParkingPassPayment(admin, 'pay-1', { amount: 600, reason: 'Too much' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      db.parkingPassRefund.create.mockResolvedValue({
+        id: 'refund-1',
+        amount: new Prisma.Decimal('500.00'),
+        reason: 'Overcharge',
+        refundedById: admin.id,
+        createdAt: today,
+      });
+      await service.refundParkingPassPayment(admin, 'pay-1', { amount: 500, reason: 'Overcharge' });
+      expect(asRecord(callArg(audit.record, -1, 1))).toMatchObject({
+        action: AuditAction.PARKING_PASS_REFUNDED,
+        target: { type: AuditTargetType.PARKING_PASS_PAYMENT, id: 'pay-1' },
+      });
+
+      db.parkingPass.findFirst.mockResolvedValue(passRow());
+      db.parkingPass.update.mockResolvedValue(passRow({ endedAt: today, endReason: 'Sold the car' }));
+      await service.endParkingPass(admin, 'pass-1', { reason: 'Sold the car' }, today);
+      expect(asRecord(callArg(audit.record, -1, 1))).toMatchObject({
+        action: AuditAction.PARKING_PASS_ENDED,
+        target: { type: AuditTargetType.PARKING_PASS, id: 'pass-1' },
+        after: { endReason: 'Sold the car' },
+      });
+    });
+  });
+});
+
+describe('parking pass routes', () => {
+  const reflector = new Reflector();
+
+  it('keeps plate change, end, and refund on the administer permission', () => {
+    const routes = collectRoutes([ParkingPassesController, ParkingPassPaymentsController]);
+    const access = (key: string) => {
+      const route = routes.find((item) => item.key === key);
+      if (!route) throw new Error(key);
+      return readRouteAccess(reflector, route.handler, route.controller);
+    };
+
+    expect(access('PATCH /parking-passes/:id/plate')).toEqual({
+      kind: 'permission',
+      permissions: ['parking_passes:administer'],
+    });
+    expect(access('POST /parking-passes/:id/end')).toEqual({
+      kind: 'permission',
+      permissions: ['parking_passes:administer'],
+    });
+    expect(access('POST /parking-pass-payments/:id/refunds')).toEqual({
+      kind: 'permission',
+      permissions: ['parking_passes:administer'],
+    });
+  });
+});

@@ -36,6 +36,8 @@ model VehicleType {
   ratePlanDurationTierAmounts RatePlanDurationTierAmount[]
   ratePlanOvertimeAmounts     RatePlanOvertimeAmount[]
   parkingSessions             ParkingSession[]
+  parkingPassPrices           ParkingPassPrice[]
+  parkingPasses               ParkingPass[]
 
   @@unique([organizationId, name])
   @@index([organizationId])
@@ -211,8 +213,9 @@ model ParkingShift {
   confirmedById  String?         @map("confirmed_by_id")
   confirmedBy    User?           @relation("ParkingShiftConfirmedBy", fields: [confirmedById], references: [id], onDelete: SetNull)
 
-  entries ParkingSession[] @relation("ParkingSessionEntryShift")
-  exits   ParkingSession[] @relation("ParkingSessionExitShift")
+  entries      ParkingSession[]     @relation("ParkingSessionEntryShift")
+  exits        ParkingSession[]     @relation("ParkingSessionExitShift")
+  passPayments ParkingPassPayment[]
 
   @@index([organizationId])
   @@index([terminalId, status])
@@ -269,4 +272,135 @@ model ParkingSession {
   @@index([ratePlanId])
   @@index([voidedById])
   @@map("parking_sessions")
+}
+
+// Grace for monthly passes at one property. Absent row means 0 days.
+// Transient ParkingRules.graceMinutes is a different clock and stays org-wide.
+model ParkingPassSettings {
+  id        String @id @default(uuid())
+  graceDays Int    @default(0) @map("grace_days")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  propertyId     String       @unique @map("property_id")
+  property       Property     @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@map("parking_pass_settings")
+}
+
+// One monthly price per vehicle type at one property. A type with no row is not offered.
+model ParkingPassPrice {
+  id     String  @id @default(uuid())
+  amount Decimal @db.Decimal(12, 2)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  propertyId     String       @map("property_id")
+  property       Property     @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  vehicleTypeId  String       @map("vehicle_type_id")
+  vehicleType    VehicleType  @relation(fields: [vehicleTypeId], references: [id], onDelete: Restrict)
+
+  @@unique([propertyId, vehicleTypeId])
+  @@index([organizationId])
+  @@index([vehicleTypeId])
+  @@map("parking_pass_prices")
+}
+
+// One plate at one property. Validity is paidUntil plus the property grace, computed
+// on read. Ended passes stay for history. One open pass per property and plate match
+// key is the partial unique index in prisma/rls/tenant-policies.sql.
+model ParkingPass {
+  id            String    @id @default(uuid())
+  plateDisplay  String    @map("plate_display")
+  plateKey      String    @map("plate_key")
+  holderName    String    @map("holder_name")
+  holderContact String?   @map("holder_contact")
+  paidUntil     DateTime  @map("paid_until") @db.Date
+  endedAt       DateTime? @map("ended_at")
+  endReason     String?   @map("end_reason")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String        @map("organization_id")
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  propertyId     String        @map("property_id")
+  property       Property      @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  vehicleTypeId  String        @map("vehicle_type_id")
+  vehicleType    VehicleType   @relation(fields: [vehicleTypeId], references: [id], onDelete: Restrict)
+  leaseId        String?       @map("lease_id")
+  lease          Lease?        @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  ownershipId    String?       @map("ownership_id")
+  ownership      UnitOwnership? @relation(fields: [ownershipId], references: [id], onDelete: Restrict)
+  endedById      String?       @map("ended_by_id")
+  endedBy        User?         @relation("ParkingPassEndedBy", fields: [endedById], references: [id], onDelete: SetNull)
+
+  payments ParkingPassPayment[]
+
+  @@index([organizationId])
+  @@index([propertyId, plateKey])
+  @@index([vehicleTypeId])
+  @@index([leaseId])
+  @@index([ownershipId])
+  @@index([endedById])
+  @@map("parking_passes")
+}
+
+// The amount is the price copied at payment time. A later price edit does not rewrite it.
+model ParkingPassPayment {
+  id              String        @id @default(uuid())
+  amount          Decimal       @db.Decimal(12, 2)
+  periodStart     DateTime      @map("period_start") @db.Date
+  periodEnd       DateTime      @map("period_end") @db.Date
+  method          PaymentMethod
+  destinationName String?       @map("destination_name")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String              @map("organization_id")
+  organization   Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  passId         String              @map("pass_id")
+  pass           ParkingPass         @relation(fields: [passId], references: [id], onDelete: Restrict)
+  destinationId  String?             @map("destination_id")
+  destination    PaymentDestination? @relation(fields: [destinationId], references: [id], onDelete: Restrict)
+  takenById      String              @map("taken_by_id")
+  takenBy        User                @relation("ParkingPassPaymentTakenBy", fields: [takenById], references: [id], onDelete: Restrict)
+  shiftId        String?             @map("shift_id")
+  shift          ParkingShift?       @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+
+  refunds ParkingPassRefund[]
+
+  @@index([organizationId])
+  @@index([passId])
+  @@index([destinationId])
+  @@index([takenById])
+  @@index([shiftId])
+  @@map("parking_pass_payments")
+}
+
+model ParkingPassRefund {
+  id     String  @id @default(uuid())
+  amount Decimal @db.Decimal(12, 2)
+  reason String
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String             @map("organization_id")
+  organization   Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  paymentId      String             @map("payment_id")
+  payment        ParkingPassPayment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  refundedById   String             @map("refunded_by_id")
+  refundedBy     User               @relation("ParkingPassRefundedBy", fields: [refundedById], references: [id], onDelete: Restrict)
+
+  @@index([organizationId])
+  @@index([paymentId])
+  @@index([refundedById])
+  @@map("parking_pass_refunds")
 }

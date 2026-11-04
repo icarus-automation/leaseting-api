@@ -120,6 +120,12 @@ const SCOPABLE_ROUTES: Record<string, Handling> = {
   'POST /parking-overview/shifts/:id/confirm': 'checked',
   'GET /parking-rules': 'not-bound',
   'GET /parking-terminals': 'filtered',
+  'GET /parking-passes': 'filtered',
+  'GET /parking-passes/:id': 'checked',
+  'PATCH /parking-passes/:id/plate': 'checked',
+  'POST /parking-passes/:id/end': 'checked',
+  'POST /parking-pass-payments/:id/refunds': 'checked',
+  'GET /properties/:propertyId/parking-pass-prices': 'checked',
   'GET /rate-plans': 'not-bound',
   'GET /vehicle-types': 'not-bound',
   'GET /reports/collections': 'filtered',
@@ -163,6 +169,10 @@ const OTHER_PROPERTY_BOUND_ROUTES: Record<string, Handling> = {
   'GET /parking/sessions/by-code/:code': 'checked',
   'GET /parking/sessions/:id/fee-preview': 'checked',
   'POST /parking/sessions/:id/exit': 'checked',
+  'POST /parking-passes': 'checked',
+  'POST /parking-passes/:id/renewals': 'checked',
+  'GET /parking-passes/plate-check': 'checked',
+  'PUT /properties/:propertyId/parking-pass-prices': 'checked',
 };
 
 const reflector = new Reflector();
