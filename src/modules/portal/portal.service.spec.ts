@@ -6,6 +6,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { PaymentSubmissionsService } from '../payment-submissions/payment-submissions.service';
 import { PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
+import { CONFIRMED_PAYMENT_SETTLEMENT_SELECT } from '../bills/confirmed-payment.const';
 import { FilterPortalBillsDTO } from './dto/filter-portal-bills.dto';
 import { PortalService } from './portal.service';
 import type { PortalAccountContext } from './portal-session.service';
@@ -152,7 +153,7 @@ describe('PortalService', () => {
       residentId: 'resident-1',
       leaseId: 'lease-1',
       billingPeriod: new Date('2026-11-01'),
-      payments: [{ amount: new Prisma.Decimal(1000), voidedAt: null }],
+      payments: [{ amount: new Prisma.Decimal(1000), paidOn: new Date('2026-10-20T00:00:00.000Z'), voidedAt: null }],
       submissions: [],
       lease: {
         id: 'lease-1',
@@ -161,18 +162,50 @@ describe('PortalService', () => {
       },
     };
 
-    it('keeps GET /portal/bills to the fields it has always returned', async () => {
+    it('keeps GET /portal/bills to its fields, plus the latest confirmed payment date', async () => {
       client.bill.findMany.mockResolvedValue([billRow]);
       client.bill.count.mockResolvedValue(1);
 
       const page = await service.getBills(ctx, Object.assign(new FilterPortalBillsDTO(), { page: 1, limit: 10 }));
 
       expect(client.bill.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { residentId: 'resident-1' } }),
+        expect.objectContaining({
+          where: { residentId: 'resident-1' },
+          include: {
+            payments: CONFIRMED_PAYMENT_SETTLEMENT_SELECT,
+            submissions: {
+              orderBy: { createdAt: 'desc' },
+              select: { id: true, status: true, amount: true },
+              take: 1,
+            },
+          },
+        }),
       );
       expect(Object.keys(page.data[0] as object).sort()).toEqual(
-        ['amount', 'balance', 'dueDate', 'id', 'latestSubmission', 'paidAmount', 'paidAt', 'pendingSubmission', 'status', 'type'],
+        ['amount', 'balance', 'dueDate', 'id', 'latestSubmission', 'paidAmount', 'paidAt', 'pendingSubmission', 'settledOn', 'status', 'type'],
       );
+      expect((page.data[0] as { settledOn: Date }).settledOn).toEqual(new Date('2026-10-20T00:00:00.000Z'));
+    });
+
+    it('uses the latest confirmed payment date and null when none are confirmed', async () => {
+      client.bill.findMany.mockResolvedValue([
+        {
+          ...billRow,
+          payments: [
+            { amount: new Prisma.Decimal(1000), paidOn: new Date('2026-10-01T00:00:00.000Z') },
+            { amount: new Prisma.Decimal(3500), paidOn: new Date('2026-11-05T00:00:00.000Z') },
+          ],
+        },
+      ]);
+      client.bill.count.mockResolvedValue(1);
+
+      const page = await service.getBills(ctx, Object.assign(new FilterPortalBillsDTO(), { page: 1, limit: 10 }));
+
+      expect((page.data[0] as { settledOn: Date }).settledOn).toEqual(new Date('2026-11-05T00:00:00.000Z'));
+
+      client.bill.findMany.mockResolvedValue([{ ...billRow, payments: [] }]);
+      const empty = await service.getBills(ctx, Object.assign(new FilterPortalBillsDTO(), { page: 1, limit: 10 }));
+      expect((empty.data[0] as { settledOn: Date | null }).settledOn).toBeNull();
     });
 
     it('keeps GET /portal/bills/:id to the fields it has always returned', async () => {

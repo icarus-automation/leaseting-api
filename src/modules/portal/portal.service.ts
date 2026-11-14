@@ -7,7 +7,10 @@ import { BillStatus, PaymentSubmissionStatus, Prisma } from '@prisma/client';
 import { hashPassword, verifyPassword } from 'better-auth/crypto';
 
 import { billSourceUnit, billSourceUnitSelect } from '../bills/bill-source';
-import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
+import {
+  CONFIRMED_PAYMENT_AMOUNT_SELECT,
+  CONFIRMED_PAYMENT_SETTLEMENT_SELECT,
+} from '../bills/confirmed-payment.const';
 import { passCovers } from '../parking-passes/parking-pass.util';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -76,6 +79,14 @@ export interface PortalParkingPassResponse {
   autoRenew: boolean;
   endedAt: Date | null;
   openBills: { id: string; amount: string; balance: string; dueDate: string }[];
+}
+
+/** Latest confirmed payment date. Null when the bill has no confirmed payment. */
+export function latestConfirmedPaidOn(payments: { paidOn: Date }[]): Date | null {
+  return payments.reduce<Date | null>((latest, payment) => {
+    if (!latest || payment.paidOn > latest) return payment.paidOn;
+    return latest;
+  }, null);
 }
 
 @Injectable()
@@ -286,7 +297,7 @@ export class PortalService {
         skip: (query.page - 1) * query.limit,
         take: query.limit,
         include: {
-          payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
+          payments: CONFIRMED_PAYMENT_SETTLEMENT_SELECT,
           submissions: {
             orderBy: { createdAt: 'desc' },
             select: { id: true, status: true, amount: true },
@@ -311,6 +322,7 @@ export class PortalService {
           dueDate: bill.dueDate,
           status: bill.status,
           paidAt: bill.paidAt,
+          settledOn: latestConfirmedPaidOn(bill.payments),
           latestSubmission,
           pendingSubmission:
             latestSubmission?.status === PaymentSubmissionStatus.PENDING_REVIEW ? latestSubmission : null,
