@@ -4,10 +4,13 @@ import { join } from 'node:path';
 
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import {
+  AuditAction,
+  AuditTargetType,
   BillStatus,
   BillType,
   ChargeItemSystemKey,
   LateFeeBasis,
+  OnboardingStatus,
   PaymentDestinationType,
   PaymentMethod,
   PricingBasis,
@@ -18,6 +21,7 @@ import {
 import sharp from 'sharp';
 
 import { billSourceOf, billSourceUnitWhere } from '../../src/modules/bills/bill-source';
+import { billLabel } from '../../src/modules/bills/bill-type-labels.const';
 import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.util';
 import { createCredentialUser } from '../../src/core/auth/provisioning';
 import { env } from '../../src/core/config/env.config';
@@ -340,6 +344,8 @@ export async function seedProdData(): Promise<void> {
     bdo: await uploadSeedQr('bdo', await sampleQrPng('BDO · replace in Edit')),
     usdt: await uploadSeedQr('usdt', await sampleQrPng('USDT · replace in Edit')),
   };
+
+  const actor = await requireSeedOwner();
 
   await prisma.$transaction(async (tx) => {
     const ctx: SeedContext = { tx, organizationId: organization.id };
@@ -706,9 +712,20 @@ export async function seedProdData(): Promise<void> {
       water(...usagePeriod(acePeriod), 168, 175),
     );
     await provisionResidenceCare(tx, organization.id, ace, 'acegabriel0809@gmail.com', 'pogingace');
+
+    await seedOpeningAuditEvents(ctx, actor, {
+      property,
+      maria,
+      mariaLease,
+      laurenLease,
+      unit101: units['101'],
+      unit102: units['102'],
+      today,
+    });
   });
 
   await seedParkingFloor(organization.id);
+  await seedParkingPassAudit(organization.id, actor, today);
   await seedLateFeeDemoForOrg(organization.id);
 
   console.log(`Opening data seeded for "${ORG_SLUG}".`);
@@ -724,11 +741,329 @@ export async function seedProdData(): Promise<void> {
   console.log('  Residence Care: acegabriel0809@gmail.com / pogingace');
   console.log('  Other portal passwords: maria102rent · lauren103rent · ana104rent · mark105rent');
   console.log('  Charge catalogue seeded, and every lease carries an itemised rent breakdown.');
+  console.log('  Audit log: one opening event per area, dated across the days before today.');
   console.log('  Late fees on: ₱500 after 5 days, posted as Late fee. 102 Maria has one sample bill.');
   console.log(
     '  No floor plan image. Upload the Ground Floor plan in the app: outlines are already mapped',
   );
   console.log('  against it, so the overlay lights up as soon as that plan lands.');
+}
+
+interface SeedActor {
+  id: string;
+  name: string;
+  email: string;
+}
+
+async function requireSeedOwner(): Promise<SeedActor> {
+  const owner = await prisma.user.findUnique({
+    where: { email: 'admin@leaseting.com' },
+    select: { id: true, name: true, email: true },
+  });
+  if (!owner) {
+    throw new Error('Owner admin@leaseting.com was not seeded. Run the accounts seed first.');
+  }
+  return owner;
+}
+
+/** A Manila morning on a day before the seed's today, stored as UTC. */
+function daysBefore(today: Date, days: number, hourUtc = 1): Date {
+  return new Date(addDaysUtc(today, -days).getTime() + hourUtc * 60 * 60 * 1000);
+}
+
+function isoDay(value: Date): string {
+  return value.toISOString().slice(0, 10);
+}
+
+function paymentMethodWord(method: PaymentMethod): string {
+  if (method === PaymentMethod.CASH) return 'Cash';
+  if (method === PaymentMethod.CHECK) return 'Check';
+  return 'Online';
+}
+
+/**
+ * One audit row per area, written only inside the first-create transaction so a
+ * second prod seed does not append another set. Parking is the exception: the
+ * pass rows are created afterwards by the parking floor, and the log points at
+ * one of those instead of inventing a pass.
+ */
+async function seedOpeningAuditEvents(
+  ctx: SeedContext,
+  actor: SeedActor,
+  house: {
+    property: { id: string; name: string; addressLine: string | null; city: string | null };
+    maria: { id: string; firstName: string; lastName: string; email: string | null; contactNo: string; notes: string | null };
+    mariaLease: { id: string; startDate: Date; endDate: Date };
+    laurenLease: { id: string };
+    unit101: { id: string };
+    unit102: { id: string };
+    today: Date;
+  },
+): Promise<void> {
+  const { tx, organizationId } = ctx;
+  const { property, maria, mariaLease, laurenLease, today } = house;
+  const mariaName = `${maria.firstName} ${maria.lastName}`;
+
+  const attendant = await tx.user.findUnique({
+    where: { email: 'marites.parking@leaseting.com' },
+    select: {
+      name: true,
+      email: true,
+      members: { where: { organizationId }, select: { id: true }, take: 1 },
+    },
+  });
+  const attendantMember = attendant?.members[0];
+  if (!attendant || !attendantMember) {
+    throw new Error('Parking attendant Marites Yap has no membership. Cannot seed the team audit event.');
+  }
+
+  const rentBill = await tx.bill.findFirst({
+    where: { leaseId: mariaLease.id, type: BillType.RENT },
+    orderBy: { dueDate: 'asc' },
+    select: { id: true, amount: true, dueDate: true, status: true, type: true, chargeName: true },
+  });
+  if (!rentBill) {
+    throw new Error('Maria Santos has no rent bill. Cannot seed the bill audit event.');
+  }
+
+  const rentPayment = await tx.payment.findFirst({
+    where: { bill: { leaseId: laurenLease.id }, voidedAt: null },
+    orderBy: { paidOn: 'desc' },
+    select: { id: true, amount: true, method: true, paidOn: true },
+  });
+  if (!rentPayment) {
+    throw new Error('Lauren Tan has no rent payment. Cannot seed the payment audit event.');
+  }
+
+  const validId = await tx.residentDocument.create({
+    data: {
+      organizationId,
+      residentId: maria.id,
+      fileKey: 'resident-documents/seed-valid-id.pdf',
+      fileName: 'maria-santos-valid-id.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 18432,
+      label: 'Valid ID',
+      createdAt: daysBefore(today, 11),
+    },
+  });
+
+  // The house fixture moves tenants in through leases, not the wizard. This
+  // completed row is that move-in, so the log can point at a real onboarding.
+  const moveIn = await tx.residentOnboarding.create({
+    data: {
+      organizationId,
+      status: OnboardingStatus.COMPLETED,
+      currentStepKey: 'requirements',
+      residentId: maria.id,
+      unitId: house.unit102.id,
+      leaseId: mariaLease.id,
+      createdAt: daysBefore(today, 9),
+    },
+  });
+
+  const who = { actorUserId: actor.id, actorName: actor.name, actorEmail: actor.email };
+
+  await tx.auditEvent.create({
+    data: {
+      organizationId,
+      action: AuditAction.MEMBER_ROLE_CHANGED,
+      ...who,
+      targetType: AuditTargetType.MEMBER,
+      targetId: attendantMember.id,
+      targetLabel: `${attendant.name} <${attendant.email}>`,
+      propertyId: null,
+      before: { roleName: 'Member' },
+      after: { roleName: 'Parking attendant' },
+      createdAt: daysBefore(today, 12),
+    },
+  });
+
+  await tx.auditEvent.create({
+    data: {
+      organizationId,
+      action: AuditAction.RESIDENT_CREATED,
+      ...who,
+      targetType: AuditTargetType.RESIDENT,
+      targetId: maria.id,
+      targetLabel: mariaName,
+      propertyId: property.id,
+      after: {
+        name: mariaName,
+        email: maria.email,
+        phone: maria.contactNo,
+        notes: maria.notes,
+      },
+      createdAt: daysBefore(today, 11, 2),
+    },
+  });
+
+  await tx.auditEvent.create({
+    data: {
+      organizationId,
+      action: AuditAction.RESIDENT_DOCUMENT_UPLOADED,
+      ...who,
+      targetType: AuditTargetType.RESIDENT_DOCUMENT,
+      targetId: validId.id,
+      targetLabel: validId.label,
+      propertyId: property.id,
+      after: { label: validId.label, fileName: validId.fileName },
+      createdAt: daysBefore(today, 10),
+    },
+  });
+
+  await tx.auditEvent.create({
+    data: {
+      organizationId,
+      action: AuditAction.LEASE_CREATED,
+      ...who,
+      targetType: AuditTargetType.LEASE,
+      targetId: mariaLease.id,
+      targetLabel: `${mariaName} · 102`,
+      propertyId: property.id,
+      after: {
+        unit: '102',
+        tenant: mariaName,
+        startDate: isoDay(mariaLease.startDate),
+        endDate: isoDay(mariaLease.endDate),
+        rent: UNIT_RENTS['102'].toFixed(2),
+        status: 'Active',
+      },
+      createdAt: daysBefore(today, 9),
+    },
+  });
+
+  await tx.auditEvent.create({
+    data: {
+      organizationId,
+      action: AuditAction.ONBOARDING_COMPLETED,
+      ...who,
+      targetType: AuditTargetType.ONBOARDING,
+      targetId: moveIn.id,
+      targetLabel: `${mariaName} · 102`,
+      propertyId: property.id,
+      before: { status: 'In progress' },
+      after: { status: 'Completed' },
+      createdAt: daysBefore(today, 8),
+    },
+  });
+
+  await tx.auditEvent.create({
+    data: {
+      organizationId,
+      action: AuditAction.BILL_CREATED,
+      ...who,
+      targetType: AuditTargetType.BILL,
+      targetId: rentBill.id,
+      targetLabel: `${billLabel(rentBill)} · ${mariaName}`,
+      propertyId: property.id,
+      after: {
+        label: billLabel(rentBill),
+        amount: rentBill.amount.toFixed(2),
+        dueDate: isoDay(rentBill.dueDate),
+        status: rentBill.status === BillStatus.PAID ? 'Paid' : 'Unpaid',
+      },
+      createdAt: daysBefore(today, 7),
+    },
+  });
+
+  await tx.auditEvent.create({
+    data: {
+      organizationId,
+      action: AuditAction.PAYMENT_RECORDED,
+      ...who,
+      targetType: AuditTargetType.PAYMENT,
+      targetId: rentPayment.id,
+      targetLabel: `${paymentMethodWord(rentPayment.method)} ${rentPayment.amount.toFixed(2)}`,
+      propertyId: property.id,
+      after: {
+        amount: rentPayment.amount.toFixed(2),
+        method: paymentMethodWord(rentPayment.method),
+        paidOn: isoDay(rentPayment.paidOn),
+        status: 'Recorded',
+      },
+      createdAt: daysBefore(today, 6),
+    },
+  });
+
+  await tx.auditEvent.create({
+    data: {
+      organizationId,
+      action: AuditAction.PROPERTY_CREATED,
+      ...who,
+      targetType: AuditTargetType.PROPERTY,
+      targetId: property.id,
+      targetLabel: property.name,
+      propertyId: property.id,
+      after: { name: property.name, address: property.addressLine, city: property.city },
+      createdAt: daysBefore(today, 5),
+    },
+  });
+
+  await tx.auditEvent.create({
+    data: {
+      organizationId,
+      action: AuditAction.UNIT_CREATED,
+      ...who,
+      targetType: AuditTargetType.UNIT,
+      targetId: house.unit101.id,
+      targetLabel: '101',
+      propertyId: property.id,
+      after: { unitNo: '101', rent: UNIT_RENTS['101'].toFixed(2) },
+      createdAt: daysBefore(today, 4),
+    },
+  });
+
+  await tx.auditEvent.create({
+    data: {
+      organizationId,
+      action: AuditAction.LATE_FEE_RULE_UPDATED,
+      ...who,
+      targetType: AuditTargetType.LATE_FEE_RULE,
+      targetId: organizationId,
+      targetLabel: 'Late fee',
+      propertyId: null,
+      before: { mode: 'Off', graceDays: LATE_FEE_GRACE_DAYS, fee: 'None' },
+      after: { mode: 'On', graceDays: LATE_FEE_GRACE_DAYS, fee: LATE_FEE_AMOUNT.toFixed(2) },
+      createdAt: daysBefore(today, 3),
+    },
+  });
+}
+
+/**
+ * The parking floor seed creates the passes after the house transaction.
+ * Point the log at one of those plates. A second prod seed never reaches here.
+ */
+async function seedParkingPassAudit(organizationId: string, actor: SeedActor, today: Date): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await useOrganizationContext({ tx, organizationId });
+    const pass = await tx.parkingPass.findFirst({
+      where: { organizationId, endedAt: null },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, plateDisplay: true, propertyId: true },
+    });
+    if (!pass) {
+      console.log('No parking pass was seeded. Skipping the parking audit event.');
+      return;
+    }
+    const compact = pass.plateDisplay.replace(/\s+/g, '');
+    await tx.auditEvent.create({
+      data: {
+        organizationId,
+        action: AuditAction.PARKING_PASS_PLATE_CHANGED,
+        actorUserId: actor.id,
+        actorName: actor.name,
+        actorEmail: actor.email,
+        targetType: AuditTargetType.PARKING_PASS,
+        targetId: pass.id,
+        targetLabel: pass.plateDisplay,
+        propertyId: pass.propertyId,
+        before: { plateDisplay: compact === pass.plateDisplay ? `${pass.plateDisplay} ` : compact },
+        after: { plateDisplay: pass.plateDisplay },
+        createdAt: daysBefore(today, 2),
+      },
+    });
+  });
 }
 
 const LATE_FEE_AMOUNT = new Prisma.Decimal('500.00');
