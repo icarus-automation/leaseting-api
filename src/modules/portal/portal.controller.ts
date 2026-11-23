@@ -39,6 +39,8 @@ import {
 import { ResidentDestinationResponse } from '../payment-destinations/payment-destinations.service';
 import { CreatePaymentSubmissionDTO } from '../payment-submissions/dto/create-payment-submission.dto';
 import { PaymentSubmissionResponse } from '../payment-submissions/payment-submissions.service';
+import { RecordPortalConsentDTO } from '../privacy/dto/record-portal-consent.dto';
+import { PortalPrivacyNotice, PrivacyConsentsService } from '../privacy/privacy-consents.service';
 import { ChangePortalPasswordDTO } from './dto/change-portal-password.dto';
 import { FilterPortalBillsDTO } from './dto/filter-portal-bills.dto';
 import {
@@ -57,6 +59,7 @@ export class PortalController {
     private readonly portalSession: PortalSessionService,
     private readonly storage: R2StorageService,
     private readonly maintenanceRequests: MaintenanceRequestsService,
+    private readonly privacyConsents: PrivacyConsentsService,
   ) {}
 
   @Get('me')
@@ -74,6 +77,20 @@ export class PortalController {
     const sessionId = session.session?.id;
     if (!sessionId) throw new UnauthorizedException();
     return this.portal.changePassword(ctx, body.currentPassword, body.newPassword, sessionId);
+  }
+
+  /** The current privacy notice in full, and when this resident agreed to it. */
+  @Get('privacy-notice')
+  async getPrivacyNotice(): Promise<PortalPrivacyNotice> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.privacyConsents.getPortalNotice(ctx);
+  }
+
+  /** The resident agrees to the version they read. A newer version answers 409. */
+  @Post('privacy-notice/consent')
+  async agreeToPrivacyNotice(@Body() body: RecordPortalConsentDTO): Promise<PortalPrivacyNotice> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.privacyConsents.agreeInPortal(ctx, body.noticeVersionId);
   }
 
   @Get('dashboard')

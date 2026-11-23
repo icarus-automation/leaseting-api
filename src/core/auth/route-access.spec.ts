@@ -79,6 +79,16 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   // Like every portal route: the guard lets staff through, and the portal session
   // service answers only a resident account.
   'GET /portal/parking-passes': ['owner', 'admin', 'member', 'resident'],
+  'GET /portal/privacy-notice': ['owner', 'admin', 'member', 'resident'],
+  'POST /portal/privacy-notice/consent': ['owner', 'admin', 'member', 'resident'],
+  'POST /residents/:id/restore': ['owner', 'admin', 'member'],
+  'GET /residents/:residentId/privacy-consents': ['owner', 'admin', 'member'],
+  // Reading the notice follows the organization profile; publishing a version follows editing it.
+  'GET /privacy-notice': ['owner', 'admin', 'member'],
+  'GET /privacy-notice/versions/:version': ['owner', 'admin', 'member'],
+  'POST /privacy-notice/versions': ['owner', 'admin'],
+  // Public: the notice's stable link must open without signing in.
+  'GET /public/privacy-notices/:slug': EVERY_SIGNED_IN_ROLE,
 };
 
 const reflector = new Reflector();

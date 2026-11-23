@@ -38,6 +38,7 @@ import { ParkingTerminalsModule } from './modules/parking-terminals/parking-term
 import { PaymentDestinationsModule } from './modules/payment-destinations/payment-destinations.module';
 import { PaymentSubmissionsModule } from './modules/payment-submissions/payment-submissions.module';
 import { PortalModule } from './modules/portal/portal.module';
+import { PrivacyModule } from './modules/privacy/privacy.module';
 import { PropertiesModule } from './modules/properties/properties.module';
 import { PropertyTypesModule } from './modules/property-types/property-types.module';
 import { RatePlansModule } from './modules/rate-plans/rate-plans.module';
@@ -90,6 +91,7 @@ import { VehicleTypesModule } from './modules/vehicle-types/vehicle-types.module
     PaymentDestinationsModule,
     PaymentSubmissionsModule,
     MaintenanceRequestsModule,
+    PrivacyModule,
     PortalModule,
     ReportsModule,
     KitModule,

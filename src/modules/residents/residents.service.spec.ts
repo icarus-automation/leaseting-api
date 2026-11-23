@@ -1,5 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { PricingBasis, Prisma } from '@prisma/client';
+import { AuditAction, AuditTargetType, PricingBasis, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -98,6 +98,42 @@ describe('ResidentsService', () => {
 
     await expect(service.archiveResident('resident-1')).rejects.toBeInstanceOf(ConflictException);
     expect(client.resident.update).not.toHaveBeenCalled();
+  });
+
+  describe('restoreResident', () => {
+    const staff = { id: 'user-staff', name: 'Leaseting Admin', email: 'admin@leaseting.com' };
+
+    it('brings an archived tenant back and records RESIDENT_RESTORED in the same transaction', async () => {
+      client.resident.findFirst.mockResolvedValue({ ...baseResident, isArchived: true });
+      client.resident.update.mockResolvedValue(baseResident);
+
+      const restored = await service.restoreResident('resident-1', staff);
+
+      expect(restored.id).toBe('resident-1');
+      expect(client.resident.update).toHaveBeenCalledWith({ where: { id: 'resident-1' }, data: { isArchived: false } });
+      expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ resident: client.resident }), {
+        organizationId: 'org-1',
+        action: AuditAction.RESIDENT_RESTORED,
+        actor: staff,
+        target: { type: AuditTargetType.RESIDENT, id: 'resident-1', label: 'Mark Anthony Bello' },
+        before: { status: 'Archived' },
+        after: { status: 'Active' },
+      });
+    });
+
+    it('refuses a tenant who is not archived', async () => {
+      client.resident.findFirst.mockResolvedValue(baseResident);
+
+      await expect(service.restoreResident('resident-1', staff)).rejects.toBeInstanceOf(ConflictException);
+      expect(client.resident.update).not.toHaveBeenCalled();
+      expect(audit.record).not.toHaveBeenCalled();
+    });
+
+    it('404s on an unknown tenant', async () => {
+      client.resident.findFirst.mockResolvedValue(null);
+
+      await expect(service.restoreResident('missing', staff)).rejects.toBeInstanceOf(NotFoundException);
+    });
   });
 
   it('throws NotFound for unknown tenants', async () => {

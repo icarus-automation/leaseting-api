@@ -28,6 +28,7 @@ import {
   PaymentSubmissionsService,
   toSubmissionResponse,
 } from '../payment-submissions/payment-submissions.service';
+import { PortalPrivacyStatus, PrivacyConsentsService } from '../privacy/privacy-consents.service';
 import { FilterPortalBillsDTO } from './dto/filter-portal-bills.dto';
 import { PortalAccountContext } from './portal-session.service';
 
@@ -39,6 +40,8 @@ export interface PortalMeResponse {
   role: 'resident';
   mustChangePassword: boolean;
   organization: { id: string; name: string; logo: string | null };
+  /** The current privacy notice. Residence Care asks for agreement while consentRequired is true. */
+  privacyNotice: PortalPrivacyStatus;
   residence: ({
     leaseId: string;
     propertyId: string;
@@ -97,6 +100,7 @@ export class PortalService {
     private readonly tenantPrisma: TenantPrismaService,
     private readonly submissions: PaymentSubmissionsService,
     private readonly destinations: PaymentDestinationsService,
+    private readonly privacyConsents: PrivacyConsentsService,
   ) {}
 
   async getMe(ctx: PortalAccountContext): Promise<PortalMeResponse> {
@@ -140,6 +144,7 @@ export class PortalService {
       role: 'resident',
       mustChangePassword: ctx.mustChangePassword,
       organization,
+      privacyNotice: await this.privacyConsents.getPortalStatus(ctx),
       residence: lease
         ? {
             leaseId: lease.id,

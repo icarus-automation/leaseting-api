@@ -3,8 +3,8 @@ import { BillStatus, OnboardingStatus, PricingBasis, Prisma, PropertyMode } from
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
-import { ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL } from './dto/onboarding-step.dto';
-import { OnboardingsService } from './onboardings.service';
+import { ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL, ONBOARDING_STEP_KEYS } from './dto/onboarding-step.dto';
+import { CONSENT_REQUIRED_MESSAGE, OnboardingsService } from './onboardings.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 import { destinationResponse, paymentDestinationsServiceFor } from '../payment-destinations/payment-destinations.fixture';
 import { PAYMENT_METHOD_ERRORS } from '../payment-destinations/payment-method.rules';
@@ -20,11 +20,22 @@ describe('OnboardingsService', () => {
     residentOnboarding: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn() },
     chargeItem: { findMany: jest.fn(), findFirst: jest.fn(), upsert: jest.fn() },
   };
+  const tx = { ...client, $executeRaw: jest.fn() };
   const prisma = {
-    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
-      fn({ ...client, $executeRaw: jest.fn() }),
-    ),
+    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(tx)),
   };
+
+  const NOTICE_V2_ID = 'e1e5e111-1111-4111-8111-111111111111';
+  const onboardingPrivacy = {
+    notice: { id: NOTICE_V2_ID, version: 2, publishedAt: new Date('2026-07-01T00:00:00Z'), publicUrl: 'http://x/privacy/org' },
+    consent: null,
+  };
+  const privacyConsents = {
+    attestInOnboarding: jest.fn(),
+    hasAttestation: jest.fn(),
+    getOnboardingPrivacy: jest.fn(),
+  };
+  const staff = { id: 'user-staff', name: 'Leaseting Admin', email: 'admin@leaseting.com' };
 
   const effectiveDestinations = jest.fn();
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
@@ -34,6 +45,7 @@ describe('OnboardingsService', () => {
     propertyScopeServiceFor(),
     paymentDestinationsServiceFor(effectiveDestinations),
     audit as never,
+    privacyConsents as never,
   );
 
   const UNIT_ID = 'b3b5b111-1111-4111-8111-111111111111';
@@ -64,6 +76,7 @@ describe('OnboardingsService', () => {
   const completedState = {
     overview: { completedAt: at, data: overviewData },
     resident: { completedAt: at, data: { residentId: RESIDENT_ID } },
+    consent: { completedAt: at, data: { attested: true, noticeVersionId: NOTICE_V2_ID } },
     requirements: { completedAt: at, data: { validId: true } },
     'lease-terms': { completedAt: at, data: termsData },
     deposit: { completedAt: at, data: depositData },
@@ -125,6 +138,121 @@ describe('OnboardingsService', () => {
     effectiveDestinations.mockResolvedValue([destinationResponse({ id: DESTINATION_ID })]);
     client.chargeItem.findMany.mockResolvedValue(NON_MONTHLY_ITEMS);
     client.chargeItem.findFirst.mockResolvedValue({ id: 'deposit-item', name: 'Security Deposit', billType: 'OTHER' });
+    privacyConsents.hasAttestation.mockResolvedValue(true);
+    privacyConsents.getOnboardingPrivacy.mockResolvedValue(onboardingPrivacy);
+  });
+
+  it('asks for consent right after the tenant and before requirements', () => {
+    expect(ONBOARDING_STEP_KEYS.slice(1, 4)).toEqual(['resident', 'consent', 'requirements']);
+  });
+
+  describe('the consent step', () => {
+    const consentData = { attested: true, noticeVersionId: NOTICE_V2_ID };
+    const beforeConsent = {
+      ...inProgressRow,
+      currentStepKey: 'consent',
+      stepsState: { overview: completedState.overview, resident: completedState.resident },
+      unit: { propertyId: 'property-1' },
+    };
+
+    it('refuses to save without the attestation ticked', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue(beforeConsent);
+
+      await expect(
+        service.updateOnboardingStep('ob-1', 'consent', { attested: false, noticeVersionId: NOTICE_V2_ID }, staff),
+      ).rejects.toMatchObject({
+        response: {
+          message: ['Confirm that the tenant read the privacy notice and signed the printed consent form'],
+        },
+      });
+      expect(privacyConsents.attestInOnboarding).not.toHaveBeenCalled();
+      expect(client.residentOnboarding.update).not.toHaveBeenCalled();
+    });
+
+    it('records the staff member, the tenant, and the notice version in the same transaction as the step', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue(beforeConsent);
+      client.resident.findFirst.mockResolvedValue({ id: RESIDENT_ID, firstName: 'Ada', lastName: 'Lovelace' });
+      client.residentOnboarding.update.mockResolvedValue({ ...beforeConsent, resident: null, unit: null });
+
+      await service.updateOnboardingStep('ob-1', 'consent', consentData, staff);
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(privacyConsents.attestInOnboarding).toHaveBeenCalledWith(tx, {
+        organizationId: 'org-1',
+        onboardingId: 'ob-1',
+        resident: { id: RESIDENT_ID, firstName: 'Ada', lastName: 'Lovelace' },
+        noticeVersionId: NOTICE_V2_ID,
+        actor: staff,
+        propertyId: 'property-1',
+      });
+      expect(client.residentOnboarding.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ currentStepKey: 'requirements' }) as object }),
+      );
+    });
+
+    it('saves nothing when the consent cannot be recorded', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue(beforeConsent);
+      client.resident.findFirst.mockResolvedValue({ id: RESIDENT_ID, firstName: 'Ada', lastName: 'Lovelace' });
+      privacyConsents.attestInOnboarding.mockRejectedValueOnce(new ConflictException('A newer privacy notice was published.'));
+
+      await expect(service.updateOnboardingStep('ob-1', 'consent', consentData, staff)).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      expect(client.residentOnboarding.update).not.toHaveBeenCalled();
+    });
+
+    it('blocks requirements until the consent step is saved', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue(beforeConsent);
+      client.residentDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
+
+      await expect(service.updateOnboardingStep('ob-1', 'requirements', { validId: true })).rejects.toThrow(
+        CONSENT_REQUIRED_MESSAGE,
+      );
+      expect(client.residentOnboarding.update).not.toHaveBeenCalled();
+    });
+
+    it("blocks requirements when this tenant's consent is not on record", async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue({
+        ...beforeConsent,
+        stepsState: { ...beforeConsent.stepsState, consent: completedState.consent },
+      });
+      client.residentDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
+      privacyConsents.hasAttestation.mockResolvedValue(false);
+
+      await expect(service.updateOnboardingStep('ob-1', 'requirements', { validId: true })).rejects.toThrow(
+        CONSENT_REQUIRED_MESSAGE,
+      );
+      expect(privacyConsents.hasAttestation).toHaveBeenCalledWith('ob-1', RESIDENT_ID);
+      expect(client.residentOnboarding.update).not.toHaveBeenCalled();
+    });
+
+    it('asks for consent again when the tenant changes', async () => {
+      const OTHER_RESIDENT_ID = 'a2a5a111-1111-4111-8111-111111111111';
+      client.residentOnboarding.findFirst.mockResolvedValue({
+        ...beforeConsent,
+        stepsState: { ...beforeConsent.stepsState, consent: completedState.consent },
+      });
+      client.resident.findFirst.mockResolvedValue({ id: OTHER_RESIDENT_ID });
+      client.residentOnboarding.update.mockResolvedValue({ ...beforeConsent, resident: null, unit: null });
+
+      await service.updateOnboardingStep('ob-1', 'resident', { residentId: OTHER_RESIDENT_ID });
+
+      const [[{ data }]] = client.residentOnboarding.update.mock.calls as [
+        [{ data: { stepsState: Record<string, unknown>; currentStepKey: string } }],
+      ];
+      expect(data.stepsState).not.toHaveProperty('consent');
+      expect(data.currentStepKey).toBe('consent');
+      expect(privacyConsents.attestInOnboarding).not.toHaveBeenCalled();
+    });
+
+    it('returns the notice the step links and the recorded attestation with the detail', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...beforeConsent, resident: null, unit: null });
+
+      const detail = await service.getOnboarding('ob-1');
+
+      expect(privacyConsents.getOnboardingPrivacy).toHaveBeenCalledWith('ob-1', RESIDENT_ID);
+      expect(detail.privacy).toEqual(onboardingPrivacy);
+    });
   });
 
   describe('updateOnboardingStep', () => {
@@ -151,7 +279,7 @@ describe('OnboardingsService', () => {
     it('rejects the requirements step when no government ID file is on the tenant', async () => {
       client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
-        stepsState: { overview: completedState.overview, resident: completedState.resident },
+        stepsState: { overview: completedState.overview, resident: completedState.resident, consent: completedState.consent },
       });
       client.residentDocument.findFirst.mockResolvedValue(null);
 
@@ -164,7 +292,7 @@ describe('OnboardingsService', () => {
     it('accepts the requirements step when only the required ID file is present', async () => {
       client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
-        stepsState: { overview: completedState.overview, resident: completedState.resident },
+        stepsState: { overview: completedState.overview, resident: completedState.resident, consent: completedState.consent },
       });
       client.residentDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
       client.residentOnboarding.update.mockResolvedValue({ ...inProgressRow, resident: null, unit: null });
@@ -476,7 +604,7 @@ describe('OnboardingsService', () => {
     it('advances currentStepKey to the first unfinished step', async () => {
       client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
-        stepsState: { overview: completedState.overview, resident: completedState.resident },
+        stepsState: { overview: completedState.overview, resident: completedState.resident, consent: completedState.consent },
       });
       client.resident.findFirst.mockResolvedValue({ id: RESIDENT_ID });
       client.residentDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
@@ -498,6 +626,15 @@ describe('OnboardingsService', () => {
       });
 
       await expect(service.completeOnboarding('ob-1')).rejects.toBeInstanceOf(ConflictException);
+      expect(client.lease.create).not.toHaveBeenCalled();
+    });
+
+    it("refuses when the tenant's privacy consent is not on record", async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      mockCompletionLookups();
+      privacyConsents.hasAttestation.mockResolvedValue(false);
+
+      await expect(service.completeOnboarding('ob-1')).rejects.toThrow("This tenant's privacy consent is not on record.");
       expect(client.lease.create).not.toHaveBeenCalled();
     });
 
@@ -882,7 +1019,11 @@ describe('OnboardingsService', () => {
     });
 
     it('completes into the same lease and bills the new flow would produce', async () => {
-      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: legacyState });
+      // Saved before the consent step existed, then given consent.
+      client.residentOnboarding.findFirst.mockResolvedValue({
+        ...inProgressRow,
+        stepsState: { ...legacyState, consent: completedState.consent },
+      });
       mockCompletionLookups();
 
       await service.completeOnboarding('ob-1');

@@ -27,6 +27,7 @@ import { createCredentialUser } from '../../src/core/auth/provisioning';
 import { env } from '../../src/core/config/env.config';
 import { resolveLeaseUtilityBilling, type LeaseUtilityBilling } from '../../src/modules/leases/lease-utility-billing.util';
 import { ensureParkingFloor } from './parking-floor';
+import { seedPrivacyNotice } from './privacy';
 import { prisma } from '../../src/core/database/prisma.client';
 import { ensureDefaultChargeItems } from '../../src/modules/charge-items/charge-item.defaults';
 import { snapshotLeaseRent, viewUnitRent, type UnitPricingInput } from '../../src/modules/properties/rent-pricing';
@@ -95,6 +96,11 @@ export const ORG_SLUG = 'icarus-automation';
 export const BOARDING_HOUSE = 'Brickstone Boarding House';
 
 const MONTHS_SINCE_OPENING = 5;
+
+/** The first of the month the house opened. The starter privacy notice dates from it. */
+export function seedOpeningDay(today: Date = dateOnly(new Date())): Date {
+  return periodOf(monthsBefore(today, MONTHS_SINCE_OPENING));
+}
 
 const UNIT_RENTS: Record<string, number> = {
   '101': 4800,
@@ -274,13 +280,15 @@ async function uploadSeedQr(name: string, body: Buffer): Promise<string> {
   return key;
 }
 
+/** `mustChangePassword` makes `password` a temporary one, as staff hand out on activation. */
 async function provisionResidenceCare(
   tx: Prisma.TransactionClient,
   organizationId: string,
   resident: { id: string; firstName: string; lastName: string },
   email: string,
   password: string,
-): Promise<void> {
+  options: { mustChangePassword?: boolean } = {},
+): Promise<{ id: string; name: string; email: string }> {
   const normalized = email.trim().toLowerCase();
   const user = await createCredentialUser(tx, {
     name: `${resident.firstName} ${resident.lastName}`.trim(),
@@ -296,13 +304,14 @@ async function provisionResidenceCare(
       residentId: resident.id,
       userId: user.id,
       status: ResidentAccountStatus.ACTIVE,
-      mustChangePassword: false,
+      mustChangePassword: options.mustChangePassword ?? false,
     },
   });
   await tx.resident.update({
     where: { id: resident.id },
     data: { email: normalized },
   });
+  return { id: user.id, name: user.name, email: user.email };
 }
 
 export async function seedProdData(): Promise<void> {
@@ -330,7 +339,7 @@ export async function seedProdData(): Promise<void> {
   }
 
   const today = dateOnly(new Date());
-  const opened = periodOf(monthsBefore(today, MONTHS_SINCE_OPENING));
+  const opened = seedOpeningDay(today);
   const demoRentDueDates = {
     maria: addDaysUtc(today, DEMO_RENT_DUE_OFFSET_DAYS.mariaOverdue),
     lauren: addDaysUtc(today, DEMO_RENT_DUE_OFFSET_DAYS.laurenPaid),
@@ -566,7 +575,7 @@ export async function seedProdData(): Promise<void> {
         'OVERDUE_1',
       );
     }
-    await provisionResidenceCare(tx, organization.id, maria, 'maria.santos@gmail.com', 'maria102rent');
+    const mariaLogin = await provisionResidenceCare(tx, organization.id, maria, 'maria.santos@gmail.com', 'maria102rent');
 
     const laurenStart = addDaysUtc(today, -42);
     const lauren = await createResident({
@@ -595,7 +604,7 @@ export async function seedProdData(): Promise<void> {
       rentStatesEndingWith(laurenPeriods, DEMO_RENT_PATTERNS.stable, { lateBy: -1 }),
       { method: PaymentMethod.ONLINE, destinationId: bdo.id, referenceNo: 'BDO-449021' },
     );
-    await provisionResidenceCare(
+    const laurenLogin = await provisionResidenceCare(
       tx,
       organization.id,
       lauren,
@@ -632,7 +641,7 @@ export async function seedProdData(): Promise<void> {
       rentStatesEndingWith(anaPeriods, [], 'unpaid'),
       { method: PaymentMethod.CHECK, check: { bank: 'BPI', numberPrefix: 'CHK-' } },
     );
-    await provisionResidenceCare(tx, organization.id, ana, 'ana.reyes@gmail.com', 'ana104rent');
+    const anaLogin = await provisionResidenceCare(tx, organization.id, ana, 'ana.reyes@gmail.com', 'ana104rent');
 
     const mark = await createResident({
       firstName: 'Mark Anthony',
@@ -667,7 +676,10 @@ export async function seedProdData(): Promise<void> {
       2064,
       true,
     );
-    await provisionResidenceCare(tx, organization.id, mark, 'ma.bello@gmail.com', 'mark105rent');
+    // Mark has not signed in yet: his password is the temporary one staff gave him.
+    const markLogin = await provisionResidenceCare(tx, organization.id, mark, 'ma.bello@gmail.com', 'mark105rent', {
+      mustChangePassword: true,
+    });
 
     const aceStart = periodOf(monthsBefore(today, 3));
     const ace = await createResident({
@@ -711,7 +723,46 @@ export async function seedProdData(): Promise<void> {
       acePeriod,
       water(...usagePeriod(acePeriod), 168, 175),
     );
-    await provisionResidenceCare(tx, organization.id, ace, 'acegabriel0809@gmail.com', 'pogingace');
+    const aceLogin = await provisionResidenceCare(tx, organization.id, ace, 'acegabriel0809@gmail.com', 'pogingace');
+
+    // Version 2 came out 20 days ago. Maria, Ana, and Ace agreed to it in
+    // Residence Care; Lauren agreed only to version 1, so her next open asks
+    // again; Mark has only the form staff attested at move-in, and meets the
+    // notice after his first password change.
+    const at = (day: Date, hourUtc: number) => new Date(day.getTime() + hourUtc * 60 * 60 * 1000);
+    await seedPrivacyNotice(ctx, {
+      organization,
+      owner: actor,
+      propertyId: property.id,
+      revisedAt: daysBefore(today, 20, 3),
+      tenants: [
+        {
+          resident: maria,
+          login: mariaLogin,
+          movedInAt: at(opened, 2),
+          agreedInApp: { 1: at(addDaysUtc(opened, 2), 3), 2: daysBefore(today, 18, 4) },
+        },
+        {
+          resident: lauren,
+          login: laurenLogin,
+          movedInAt: at(laurenStart, 2),
+          agreedInApp: { 1: at(addDaysUtc(laurenStart, 1), 5) },
+        },
+        {
+          resident: ana,
+          login: anaLogin,
+          movedInAt: at(anaStart, 2),
+          agreedInApp: { 1: at(addDaysUtc(anaStart, 3), 1), 2: daysBefore(today, 19, 6) },
+        },
+        { resident: mark, login: markLogin, movedInAt: at(opened, 4), agreedInApp: {} },
+        {
+          resident: ace,
+          login: aceLogin,
+          movedInAt: at(aceStart, 2),
+          agreedInApp: { 1: at(addDaysUtc(aceStart, 1), 2), 2: daysBefore(today, 15, 2) },
+        },
+      ],
+    });
 
     await seedOpeningAuditEvents(ctx, actor, {
       property,
@@ -739,7 +790,11 @@ export async function seedProdData(): Promise<void> {
   console.log('  Rent is paid online to Maya (102, 106), BDO (103), and USDT (105), by check (104), and utilities in cash.');
   console.log('  Staff login: admin@leaseting.com / admin123');
   console.log('  Residence Care: acegabriel0809@gmail.com / pogingace');
-  console.log('  Other portal passwords: maria102rent · lauren103rent · ana104rent · mark105rent');
+  console.log('  Other portal passwords: maria102rent · lauren103rent · ana104rent');
+  console.log('  First sign-in: ma.bello@gmail.com / mark105rent (temporary: set a password, then agree to the notice)');
+  console.log('  Privacy notice: v1 starter at opening, v2 published 20 days ago by the owner.');
+  console.log('  Consent: every tenant attested at move-in. Maria, Ana, and Ace agreed to v2 in the app;');
+  console.log('  Lauren agreed to v1 only (asked again on her next open); Mark has not signed in yet.');
   console.log('  Charge catalogue seeded, and every lease carries an itemised rent breakdown.');
   console.log('  Audit log: one opening event per area, dated across the days before today.');
   console.log('  Late fees on: ₱500 after 5 days, posted as Late fee. 102 Maria has one sample bill.');

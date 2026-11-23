@@ -37,8 +37,9 @@ export class OnboardingsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Param('stepKey') stepKey: string,
     @Body() body: UpdateOnboardingStepDTO,
+    @Session() session: UserSession,
   ): Promise<OnboardingDetail> {
-    return this.onboardingsService.updateOnboardingStep(id, stepKey, body.data);
+    return this.onboardingsService.updateOnboardingStep(id, stepKey, body.data, toAuditActor(session));
   }
 
   @Post(':id/complete')

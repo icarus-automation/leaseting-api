@@ -48,6 +48,8 @@ describe('tenant RLS policies', () => {
     'maintenance_requests',
     'unit_ownerships',
     'audit_events',
+    'privacy_notice_versions',
+    'privacy_consents',
   ])(
     'covers %s with FORCE ROW LEVEL SECURITY',
     (table) => {
@@ -134,6 +136,28 @@ describe('tenant RLS policies', () => {
     expect(sql).toContain('BEFORE UPDATE OR DELETE ON "audit_events"');
     expect(sql).toContain('BEFORE TRUNCATE ON "audit_events"');
     expect(sql).toContain("RAISE EXCEPTION 'audit_events is append-only: % is not allowed', TG_OP");
+  });
+
+  it.each(['privacy_notice_versions', 'privacy_consents'])('keeps %s append-only at the database', (table) => {
+    expect(sql).toContain(`CREATE TRIGGER "${table}_append_only"`);
+    expect(sql).toContain(`BEFORE UPDATE OR DELETE ON "${table}"`);
+    expect(sql).toContain(`BEFORE TRUNCATE ON "${table}"`);
+    expect(sql).toContain('EXECUTE FUNCTION "privacy_records_reject_change"()');
+  });
+
+  it('keeps one Residence Care agreement per resident and notice version at the database', () => {
+    expect(sql).toContain('privacy_consents_one_app_consent_per_version');
+    expect(sql).toContain('ON "privacy_consents" ("resident_id", "notice_version_id")');
+    expect(sql).toContain(`WHERE "source" = 'TENANT_APP'`);
+  });
+
+  it('ships the privacy tables with their policies and triggers in the migration that creates them', () => {
+    const applying = migrationsSql().filter((migration) => migration.includes('CREATE TABLE "privacy_consents"'));
+    const marker = '-- RLS, checks, and append-only triggers for the new tenant-owned tables';
+
+    expect(applying).toHaveLength(1);
+    const fromMigration = applying[0].slice(applying[0].indexOf(marker)).split(/\r?\n/).slice(1).join('\n').trim();
+    expect(sql.replace(/\r\n/g, '\n')).toContain(fromMigration);
   });
 
   describe('bill billing source', () => {

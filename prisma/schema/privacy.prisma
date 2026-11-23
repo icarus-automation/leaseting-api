@@ -1,0 +1,61 @@
+enum PrivacyConsentSource {
+  // A staff member confirmed, during onboarding, that the resident read the
+  // notice and signed the printed consent form.
+  STAFF_ATTESTED
+  // The resident tapped agree in Residence Care.
+  TENANT_APP
+}
+
+// An organization's privacy notice is its versions: the current notice is the
+// highest version. Saving publishes a new version and earlier ones stay
+// readable. Append-only: a trigger (prisma/rls/tenant-policies.sql) rejects
+// UPDATE and DELETE. Who published is a snapshot, like the audit log.
+model PrivacyNoticeVersion {
+  id               String   @id @default(uuid())
+  version          Int
+  body             String
+  // Leaseting's starter text, published when the organization was set up.
+  // The owner is asked to review it until someone publishes a version.
+  isStarter        Boolean  @default(false) @map("is_starter")
+  publishedAt      DateTime @default(now()) @map("published_at")
+  // Null for the starter, which nobody signed in published.
+  publishedById    String?  @map("published_by_id")
+  publishedByName  String?  @map("published_by_name")
+  publishedByEmail String?  @map("published_by_email")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  consents PrivacyConsent[]
+
+  @@unique([organizationId, version])
+  @@map("privacy_notice_versions")
+}
+
+// One resident's consent to one notice version, from one source. Append-only
+// (trigger in prisma/rls/tenant-policies.sql): withdrawing is a later phase
+// and adds rows, it never edits these. Who recorded it is a snapshot: the
+// staff member for STAFF_ATTESTED, the resident's own login for TENANT_APP.
+model PrivacyConsent {
+  id              String               @id @default(uuid())
+  source          PrivacyConsentSource
+  recordedAt      DateTime             @default(now()) @map("recorded_at")
+  recordedById    String?              @map("recorded_by_id")
+  recordedByName  String?              @map("recorded_by_name")
+  recordedByEmail String?              @map("recorded_by_email")
+  // The onboarding a staff attestation was made in. No foreign key: the
+  // record outlives whatever happens to the onboarding.
+  onboardingId    String?              @map("onboarding_id")
+
+  organizationId  String               @map("organization_id")
+  organization    Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  residentId      String               @map("resident_id")
+  resident        Resident             @relation(fields: [residentId], references: [id], onDelete: Restrict)
+  noticeVersionId String               @map("notice_version_id")
+  noticeVersion   PrivacyNoticeVersion @relation(fields: [noticeVersionId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, residentId])
+  @@index([noticeVersionId])
+  @@index([onboardingId])
+  @@map("privacy_consents")
+}

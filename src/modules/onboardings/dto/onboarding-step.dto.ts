@@ -28,6 +28,7 @@ import { PaymentMethodFieldsDTO } from '../../payment-destinations/dto/payment-m
 export const ONBOARDING_STEP_KEYS = [
   'overview',
   'resident',
+  'consent',
   'requirements',
   'lease-terms',
   'deposit',
@@ -109,6 +110,20 @@ export class OverviewStepDTO {
 export class ResidentStepDTO {
   @IsUUID()
   residentId!: string;
+}
+
+/**
+ * The staff member confirms the tenant read the privacy notice and signed the
+ * printed consent form. Saving records a STAFF_ATTESTED consent to
+ * `noticeVersionId`, which must be the current version.
+ */
+export class ConsentStepDTO {
+  @IsBoolean()
+  @Equals(true, { message: 'Confirm that the tenant read the privacy notice and signed the printed consent form' })
+  attested!: boolean;
+
+  @IsUUID()
+  noticeVersionId!: string;
 }
 
 /** Label the staff client writes on `POST /residents/:residentId/documents` for the required ID. */
@@ -242,6 +257,7 @@ export class TurnoverStepDTO {
 export const ONBOARDING_STEP_DTOS: Record<OnboardingStepKey, new () => object> = {
   overview: OverviewStepDTO,
   resident: ResidentStepDTO,
+  consent: ConsentStepDTO,
   requirements: RequirementsStepDTO,
   'lease-terms': LeaseTermsStepDTO,
   deposit: DepositStepDTO,

@@ -23,6 +23,7 @@ import { CreateOnboardingDTO } from './dto/create-onboarding.dto';
 import { FilterOnboardingsDTO } from './dto/filter-onboardings.dto';
 import {
   ChargeLineDTO,
+  ConsentStepDTO,
   ContractStepDTO,
   DepositStepDTO,
   LeaseTermsStepDTO,
@@ -49,6 +50,7 @@ import {
   PaymentDestinationsService,
   type ResolvedPaymentMethod,
 } from '../payment-destinations/payment-destinations.service';
+import { OnboardingPrivacy, PrivacyConsentsService } from '../privacy/privacy-consents.service';
 
 interface StepEntry {
   completedAt: string;
@@ -84,6 +86,8 @@ export interface OnboardingListItem {
 
 export interface OnboardingDetail extends OnboardingListItem {
   stepsState: StepsState;
+  /** The notice the consent step links, and the attestation recorded here for the current tenant. */
+  privacy: OnboardingPrivacy;
 }
 
 type OnboardingWithRelations = ResidentOnboarding & {
@@ -100,6 +104,8 @@ const onboardingUnitPropertySelect = { unit: { select: { propertyId: true } } } 
 
 const REDO_MOVE_IN_PAYMENT = 'Redo the move-in payment step.';
 
+export const CONSENT_REQUIRED_MESSAGE = "Record the tenant's privacy consent before requirements.";
+
 @Injectable()
 export class OnboardingsService {
   constructor(
@@ -108,6 +114,7 @@ export class OnboardingsService {
     private readonly propertyScope: PropertyScopeService,
     private readonly destinations: PaymentDestinationsService,
     private readonly audit: AuditEventsService,
+    private readonly privacyConsents: PrivacyConsentsService,
   ) {}
 
   async createOnboarding(body: CreateOnboardingDTO): Promise<OnboardingDetail> {
@@ -142,7 +149,7 @@ export class OnboardingsService {
       },
       include: onboardingRelationsSelect,
     });
-    return this.toDetail(onboarding);
+    return this.detail(onboarding);
   }
 
   async getAllOnboardings(query: FilterOnboardingsDTO): Promise<OnboardingListItem[]> {
@@ -163,10 +170,15 @@ export class OnboardingsService {
     });
     if (!onboarding) throw new NotFoundException('Onboarding not found');
     await this.assertOnboardingInScope(onboarding.unit?.property.id);
-    return this.toDetail(onboarding);
+    return this.detail(onboarding);
   }
 
-  async updateOnboardingStep(id: string, stepKey: string, data: Record<string, unknown>): Promise<OnboardingDetail> {
+  async updateOnboardingStep(
+    id: string,
+    stepKey: string,
+    data: Record<string, unknown>,
+    actor: AuditActor | null = null,
+  ): Promise<OnboardingDetail> {
     if (!this.isStepKey(stepKey)) throw new NotFoundException(`Unknown onboarding step: ${stepKey}`);
 
     const onboarding = await this.tenantPrisma.client.residentOnboarding.findFirst({
@@ -183,12 +195,17 @@ export class OnboardingsService {
     const stepsState = this.readStepsState(onboarding);
     const rowPatch = await this.applyStepSideEffects(onboarding, stepsState, stepKey, stepData);
 
+    // Consent recorded for one tenant does not carry over to another.
+    if (stepKey === 'resident' && (stepData as ResidentStepDTO).residentId !== onboarding.residentId) {
+      delete stepsState.consent;
+    }
+
     stepsState[stepKey] = {
       completedAt: new Date().toISOString(),
       data: stepData as unknown as Record<string, unknown>,
     };
 
-    const updated = await this.tenantPrisma.client.residentOnboarding.update({
+    const write = {
       where: { id },
       data: {
         ...rowPatch,
@@ -196,8 +213,17 @@ export class OnboardingsService {
         currentStepKey: this.nextStepKey(stepsState),
       },
       include: onboardingRelationsSelect,
-    });
-    return this.toDetail(updated);
+    } satisfies Prisma.ResidentOnboardingUpdateArgs;
+
+    // The consent record, its audit row, and the step land together or not at all.
+    const updated =
+      stepKey === 'consent'
+        ? await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+            await this.attestConsent(tx, onboarding, stepData as ConsentStepDTO, actor);
+            return tx.residentOnboarding.update(write);
+          })
+        : await this.tenantPrisma.client.residentOnboarding.update(write);
+    return this.detail(updated);
   }
 
   async completeOnboarding(id: string, actor: AuditActor | null = null): Promise<OnboardingDetail> {
@@ -221,6 +247,9 @@ export class OnboardingsService {
       const moveIn = plainToInstance(MoveInPaymentStepDTO, stepsState['move-in-payment']!.data);
       const residentId = onboarding.residentId;
       if (!residentId) throw new ConflictException('This tenant is no longer attached. Redo the tenant step.');
+      if (!(await this.privacyConsents.hasAttestation(id, residentId))) {
+        throw new ConflictException("This tenant's privacy consent is not on record. Redo the consent step.");
+      }
 
       await this.assertGovernmentIdOnFile(tx, residentId);
 
@@ -338,7 +367,7 @@ export class OnboardingsService {
       });
       return updated;
     });
-    return this.toDetail(completed);
+    return this.detail(completed);
   }
 
   async cancelOnboarding(id: string, actor: AuditActor | null = null): Promise<OnboardingDetail> {
@@ -369,7 +398,7 @@ export class OnboardingsService {
       });
       return updated;
     });
-    return this.toDetail(cancelled);
+    return this.detail(cancelled);
   }
 
   private async validateStepData(stepKey: OnboardingStepKey, data: Record<string, unknown>): Promise<object> {
@@ -423,11 +452,16 @@ export class OnboardingsService {
       return { resident: { connect: { id: residentId } } };
     }
 
-    if (stepKey === 'requirements' || stepKey === 'contract') {
+    if (stepKey === 'consent' || stepKey === 'requirements' || stepKey === 'contract') {
       if (!onboarding.residentId) throw new ConflictException('Complete the tenant step first');
     }
 
     if (stepKey === 'requirements') {
+      // The wizard's gate: no requirements until this tenant's consent is on record.
+      const consented =
+        Boolean(stepsState.consent?.completedAt) &&
+        (await this.privacyConsents.hasAttestation(onboarding.id, onboarding.residentId!));
+      if (!consented) throw new ConflictException(CONSENT_REQUIRED_MESSAGE);
       await this.assertGovernmentIdOnFile(this.tenantPrisma.client, onboarding.residentId!);
     }
 
@@ -493,6 +527,28 @@ export class OnboardingsService {
     }
 
     return {};
+  }
+
+  /** Records the consent step's attestation for the onboarding's tenant. */
+  private async attestConsent(
+    tx: Prisma.TransactionClient,
+    onboarding: ResidentOnboarding & { unit: { propertyId: string } | null },
+    consent: ConsentStepDTO,
+    actor: AuditActor | null,
+  ): Promise<void> {
+    const resident = await tx.resident.findFirst({
+      where: { id: onboarding.residentId!, isArchived: false },
+      select: { id: true, firstName: true, lastName: true },
+    });
+    if (!resident) throw new ConflictException('The tenant no longer exists. Redo the tenant step.');
+    await this.privacyConsents.attestInOnboarding(tx, {
+      organizationId: this.tenantPrisma.organizationId,
+      onboardingId: onboarding.id,
+      resident,
+      noticeVersionId: consent.noticeVersionId,
+      actor,
+      propertyId: onboarding.unit?.propertyId ?? null,
+    });
   }
 
   private async postOpeningBill(
@@ -738,10 +794,11 @@ export class OnboardingsService {
     };
   }
 
-  private toDetail(onboarding: OnboardingWithRelations): OnboardingDetail {
+  private async detail(onboarding: OnboardingWithRelations): Promise<OnboardingDetail> {
     return {
       ...this.toListItem(onboarding),
       stepsState: this.readStepsState(onboarding),
+      privacy: await this.privacyConsents.getOnboardingPrivacy(onboarding.id, onboarding.residentId),
     };
   }
 }

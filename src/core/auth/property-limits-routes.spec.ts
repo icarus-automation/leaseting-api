@@ -48,6 +48,8 @@ const SCOPABLE_ROUTES: Record<string, Handling> = {
   'GET /residents/:id': 'checked',
   'PATCH /residents/:id': 'checked',
   'DELETE /residents/:id': 'checked',
+  'POST /residents/:id/restore': 'checked',
+  'GET /residents/:residentId/privacy-consents': 'checked',
   'POST /residents/:residentId/documents': 'checked',
   'DELETE /resident-documents/:id': 'checked',
   'GET /resident-documents/:id/file': 'checked',

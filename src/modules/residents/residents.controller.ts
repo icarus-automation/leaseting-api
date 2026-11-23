@@ -73,6 +73,15 @@ export class ResidentsController {
     return this.residentsService.updateResident(id, body, photo, toAuditActor(session));
   }
 
+  @Post(':id/restore')
+  @RequirePermission('residents:manage')
+  async restoreResident(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Session() session: UserSession,
+  ): Promise<ResidentResponse> {
+    return this.residentsService.restoreResident(id, toAuditActor(session));
+  }
+
   @Delete(':id')
   @RequirePermission('residents:manage')
   async archiveResident(

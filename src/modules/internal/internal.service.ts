@@ -5,6 +5,7 @@ import { OrganizationMemberRole } from '../../core/auth/organization-roles';
 import { createCredentialUser } from '../../core/auth/provisioning';
 import { PrismaService } from '../../core/database/prisma.service';
 import { ensureDefaultChargeItems } from '../charge-items/charge-item.defaults';
+import { ensurePrivacyNotice } from '../privacy/privacy-notice.starter';
 import { DEFAULT_PROPERTY_TYPE_NAMES } from '../property-types/property-type.defaults';
 import { seedOrgParkingCatalog } from '../rate-plans/parking-catalog.seed';
 import { CreateOrganizationDTO } from './dto/create-organization.dto';
@@ -39,6 +40,8 @@ export class InternalService {
         });
         await ensureDefaultChargeItems(tx, organization.id);
         await seedOrgParkingCatalog(tx, organization.id);
+        // Published as version 1. The owner is asked to review it in Settings.
+        await ensurePrivacyNotice(tx, organization);
 
         return { organization, admin };
       });

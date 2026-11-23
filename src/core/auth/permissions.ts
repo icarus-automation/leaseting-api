@@ -124,7 +124,7 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
   'residents:manage': {
     group: 'residents',
     label: 'Manage tenants',
-    description: 'Add, edit, and archive tenants, and upload or delete their documents.',
+    description: 'Add, edit, archive, and restore tenants, and upload or delete their documents.',
     scopable: true,
     grantable: true,
   },
@@ -308,14 +308,14 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
   'organization:view': {
     group: 'organization',
     label: 'View organization profile',
-    description: 'See the company name, address, and logo.',
+    description: 'See the company name, address, logo, and privacy notice.',
     scopable: false,
     grantable: true,
   },
   'organization:update': {
     group: 'organization',
     label: 'Edit organization profile',
-    description: 'Change the company name, address, and logo.',
+    description: 'Change the company name, address, and logo, and publish a new privacy notice.',
     scopable: false,
     grantable: true,
   },

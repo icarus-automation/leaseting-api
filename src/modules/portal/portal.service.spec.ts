@@ -6,6 +6,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { PaymentSubmissionsService } from '../payment-submissions/payment-submissions.service';
 import { PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
+import { PrivacyConsentsService } from '../privacy/privacy-consents.service';
 import { CONFIRMED_PAYMENT_SETTLEMENT_SELECT } from '../bills/confirmed-payment.const';
 import { FilterPortalBillsDTO } from './dto/filter-portal-bills.dto';
 import { PortalService } from './portal.service';
@@ -27,11 +28,20 @@ describe('PortalService', () => {
   };
   const prisma = { organization: { findUnique: jest.fn() } };
   const destinations = { getEffectiveDestinations: jest.fn() };
+  const privacyStatus = {
+    id: 'notice-v2',
+    version: 2,
+    publishedAt: new Date('2026-11-20T01:00:00Z'),
+    publicUrl: 'http://localhost:4200/privacy/brickstone',
+    consentRequired: true,
+  };
+  const privacyConsents = { getPortalStatus: jest.fn() };
   const service = new PortalService(
     prisma as unknown as PrismaService,
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     {} as PaymentSubmissionsService,
     destinations as unknown as PaymentDestinationsService,
+    privacyConsents as unknown as PrivacyConsentsService,
   );
   const ctx: PortalAccountContext = {
     userId: 'user-1',
@@ -46,6 +56,17 @@ describe('PortalService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     prisma.organization.findUnique.mockResolvedValue({ id: 'org-1', name: 'Brickstone', logo: null });
+    privacyConsents.getPortalStatus.mockResolvedValue(privacyStatus);
+  });
+
+  it('tells Residence Care whether the resident still has to agree to the current notice', async () => {
+    client.lease.findFirst.mockResolvedValue(null);
+    client.unitOwnership.findFirst.mockResolvedValue(null);
+
+    const me = await service.getMe(ctx);
+
+    expect(privacyConsents.getPortalStatus).toHaveBeenCalledWith(ctx);
+    expect(me.privacyNotice).toEqual(privacyStatus);
   });
 
   it('keeps the lease residence response unchanged', async () => {
@@ -250,6 +271,7 @@ describe('PortalService', () => {
       { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
       {} as PaymentSubmissionsService,
       destinations as unknown as PaymentDestinationsService,
+      privacyConsents as unknown as PrivacyConsentsService,
     );
     prisma.account.findFirst.mockResolvedValue({ id: 'acc-1', password: 'hash' });
     jest.mocked(verifyPassword).mockResolvedValue(false);

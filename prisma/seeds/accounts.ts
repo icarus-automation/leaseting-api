@@ -2,6 +2,7 @@ import { PARKING_ATTENDANT_ROLE } from '../../src/core/auth/organization-roles';
 import { createCredentialUser } from '../../src/core/auth/provisioning';
 import { prisma } from '../../src/core/database/prisma.client';
 import { ensureDefaultChargeItems } from '../../src/modules/charge-items/charge-item.defaults';
+import { ensurePrivacyNotice } from '../../src/modules/privacy/privacy-notice.starter';
 
 const SUPER_ADMIN_NAME = 'Super Admin';
 const SUPER_ADMIN_EMAIL = 'admin@icarusautomation.com';
@@ -99,7 +100,8 @@ async function seedParkingAttendant(
   console.log(`Parking terminal login: ${email} / ${PARKING_ATTENDANT_PASSWORD}`);
 }
 
-export async function seedBaseAccounts(): Promise<void> {
+/** `privacyNoticeSince` dates the starter notice when it is first published. */
+export async function seedBaseAccounts(options: { privacyNoticeSince?: Date } = {}): Promise<void> {
   await seedSuperAdmin();
   await seedOrganization();
 
@@ -115,5 +117,7 @@ export async function seedBaseAccounts(): Promise<void> {
   await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT set_config('app.current_org_id', ${organization.id}, true)`;
     await ensureDefaultChargeItems(tx, organization.id);
+    // Version 1 is the starter notice, as for any new organization.
+    await ensurePrivacyNotice(tx, organization, { publishedAt: options.privacyNoticeSince });
   });
 }

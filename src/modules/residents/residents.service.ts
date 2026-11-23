@@ -417,6 +417,31 @@ export class ResidentsService {
     return this.toResidentResponse(resident);
   }
 
+  /** Brings an archived resident back to the tenant list. Their leases and history never left. */
+  async restoreResident(id: string, actor: AuditActor | null = null): Promise<ResidentResponse> {
+    const existing = await this.tenantPrisma.client.resident.findFirst({ where: { id } });
+    if (!existing) throw new NotFoundException('Tenant not found');
+    await this.propertyScope.assertResident(id);
+    if (!existing.isArchived) throw new ConflictException('This tenant is not archived');
+
+    const resident = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const updated = await tx.resident.update({
+        where: { id },
+        data: { isArchived: false },
+      });
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.RESIDENT_RESTORED,
+        actor,
+        target: { type: AuditTargetType.RESIDENT, id: updated.id, label: residentName(updated) },
+        before: { status: 'Archived' },
+        after: { status: 'Active' },
+      });
+      return updated;
+    });
+    return this.toResidentResponse(resident);
+  }
+
   private async activeLeasePropertyId(tx: Prisma.TransactionClient, residentId: string): Promise<string | null> {
     const lease = await tx.lease.findFirst({
       where: { residentId, ...activeLeaseFilter(dateOnlyToday()) },

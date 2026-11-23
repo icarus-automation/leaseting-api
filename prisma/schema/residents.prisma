@@ -33,6 +33,7 @@ model Resident {
   account             ResidentAccount?
   submissions         PaymentSubmission[]
   maintenanceRequests MaintenanceRequest[]
+  privacyConsents     PrivacyConsent[]
 
   @@index([organizationId])
   @@map("residents")

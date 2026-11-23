@@ -504,3 +504,67 @@ ALTER TABLE "parking_pass_refunds" DROP CONSTRAINT IF EXISTS "parking_pass_refun
 ALTER TABLE "parking_pass_refunds" ADD CONSTRAINT "parking_pass_refunds_amount_positive" CHECK (
   "amount" > 0
 );
+
+ALTER TABLE "privacy_notice_versions" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "privacy_notice_versions" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "privacy_notice_versions";
+CREATE POLICY "tenant_isolation" ON "privacy_notice_versions"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "privacy_notice_versions" DROP CONSTRAINT IF EXISTS "privacy_notice_versions_version_positive";
+ALTER TABLE "privacy_notice_versions" ADD CONSTRAINT "privacy_notice_versions_version_positive" CHECK (
+  "version" >= 1
+);
+
+ALTER TABLE "privacy_consents" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "privacy_consents" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "privacy_consents";
+CREATE POLICY "tenant_isolation" ON "privacy_consents"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+-- One Residence Care agreement per resident and notice version (a double tap
+-- keeps the first), and one staff attestation per onboarding and version.
+DROP INDEX IF EXISTS "privacy_consents_one_app_consent_per_version";
+CREATE UNIQUE INDEX "privacy_consents_one_app_consent_per_version"
+  ON "privacy_consents" ("resident_id", "notice_version_id")
+  WHERE "source" = 'TENANT_APP';
+
+DROP INDEX IF EXISTS "privacy_consents_one_attestation_per_onboarding";
+CREATE UNIQUE INDEX "privacy_consents_one_attestation_per_onboarding"
+  ON "privacy_consents" ("onboarding_id", "resident_id", "notice_version_id")
+  WHERE "onboarding_id" IS NOT NULL;
+
+-- A published notice version and a recorded consent are evidence: nobody edits
+-- or deletes them. A new notice is a new version, and withdrawing consent will
+-- add a row. Same rule as the audit log, for every role the app connects as.
+CREATE OR REPLACE FUNCTION "privacy_records_reject_change"() RETURNS trigger
+  LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION '% is append-only: % is not allowed', TG_TABLE_NAME, TG_OP
+    USING ERRCODE = 'insufficient_privilege';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS "privacy_notice_versions_append_only" ON "privacy_notice_versions";
+CREATE TRIGGER "privacy_notice_versions_append_only"
+  BEFORE UPDATE OR DELETE ON "privacy_notice_versions"
+  FOR EACH ROW EXECUTE FUNCTION "privacy_records_reject_change"();
+
+DROP TRIGGER IF EXISTS "privacy_notice_versions_no_truncate" ON "privacy_notice_versions";
+CREATE TRIGGER "privacy_notice_versions_no_truncate"
+  BEFORE TRUNCATE ON "privacy_notice_versions"
+  FOR EACH STATEMENT EXECUTE FUNCTION "privacy_records_reject_change"();
+
+DROP TRIGGER IF EXISTS "privacy_consents_append_only" ON "privacy_consents";
+CREATE TRIGGER "privacy_consents_append_only"
+  BEFORE UPDATE OR DELETE ON "privacy_consents"
+  FOR EACH ROW EXECUTE FUNCTION "privacy_records_reject_change"();
+
+DROP TRIGGER IF EXISTS "privacy_consents_no_truncate" ON "privacy_consents";
+CREATE TRIGGER "privacy_consents_no_truncate"
+  BEFORE TRUNCATE ON "privacy_consents"
+  FOR EACH STATEMENT EXECUTE FUNCTION "privacy_records_reject_change"();

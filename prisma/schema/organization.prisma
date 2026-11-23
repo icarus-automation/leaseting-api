@@ -52,6 +52,8 @@ model Organization {
   paymentDestinations         PaymentDestination[]
   paymentSubmissions          PaymentSubmission[]
   maintenanceRequests         MaintenanceRequest[]
+  privacyNoticeVersions       PrivacyNoticeVersion[]
+  privacyConsents             PrivacyConsent[]
 
   @@map("organizations")
 }
@@ -200,6 +202,9 @@ enum AuditAction {
   PROPERTY_TYPE_CREATED
   PROPERTY_TYPE_EDITED
   PROPERTY_TYPE_ARCHIVED
+  RESIDENT_RESTORED
+  PRIVACY_NOTICE_PUBLISHED
+  PRIVACY_CONSENT_RECORDED
 }
 
 enum AuditTargetType {
@@ -223,6 +228,8 @@ enum AuditTargetType {
   RATE_PLAN
   LATE_FEE_RULE
   PROPERTY_TYPE
+  PRIVACY_NOTICE
+  PRIVACY_CONSENT
 }
 
 // Append-only: a trigger (prisma/rls/tenant-policies.sql) rejects UPDATE and

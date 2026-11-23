@@ -44,6 +44,8 @@ export const AUDIT_ACTION_AREA = {
   [AuditAction.RESIDENT_EDITED]: 'tenants',
   [AuditAction.RESIDENT_ARCHIVED]: 'tenants',
   [AuditAction.RESIDENT_ACCESS_CHANGED]: 'tenants',
+  [AuditAction.RESIDENT_RESTORED]: 'tenants',
+  [AuditAction.PRIVACY_CONSENT_RECORDED]: 'tenants',
   [AuditAction.RESIDENT_DOCUMENT_UPLOADED]: 'documents',
   [AuditAction.RESIDENT_DOCUMENT_VIEWED]: 'documents',
   [AuditAction.RESIDENT_DOCUMENT_DOWNLOADED]: 'documents',
@@ -79,6 +81,7 @@ export const AUDIT_ACTION_AREA = {
   [AuditAction.PROPERTY_TYPE_CREATED]: 'settings',
   [AuditAction.PROPERTY_TYPE_EDITED]: 'settings',
   [AuditAction.PROPERTY_TYPE_ARCHIVED]: 'settings',
+  [AuditAction.PRIVACY_NOTICE_PUBLISHED]: 'settings',
 } as const satisfies Record<AuditAction, AuditArea>;
 
 export function areaOf(action: AuditAction): AuditArea {

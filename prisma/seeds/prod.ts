@@ -3,10 +3,11 @@ import 'dotenv/config';
 import { prisma } from '../../src/core/database/prisma.client';
 import { seedBaseAccounts } from './accounts';
 import { seedMaintenanceRequestDemo } from './maintenance-requests';
-import { BOARDING_HOUSE, ORG_SLUG, seedProdData } from './prod-data';
+import { BOARDING_HOUSE, ORG_SLUG, seedOpeningDay, seedProdData } from './prod-data';
 
 async function main(): Promise<void> {
-  await seedBaseAccounts();
+  // The starter notice dates from the day the house opened, before any tenant moved in.
+  await seedBaseAccounts({ privacyNoticeSince: seedOpeningDay() });
   await seedProdData();
   await seedMaintenanceRequestDemo(ORG_SLUG, BOARDING_HOUSE);
 }
