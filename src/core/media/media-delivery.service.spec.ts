@@ -94,6 +94,7 @@ describe('MediaDeliveryService', () => {
     await expect(delivery.loadMedia('maintenance-request-photos/home.jpg', 'map')).rejects.toBeInstanceOf(
       NotFoundException,
     );
+    await expect(delivery.loadMedia('resident-documents/secret.pdf')).rejects.toBeInstanceOf(NotFoundException);
     expect(storage.getObjectKeys).toEqual([]);
   });
 

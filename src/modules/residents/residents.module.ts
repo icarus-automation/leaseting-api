@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { StorageModule } from '../../core/storage/storage.module';
+import { AuditEventsModule } from '../audit-events/audit-events.module';
 import { LeaseRiskService } from '../leases/risk/lease-risk.service';
 import { ResidentAccountsController } from './resident-accounts.controller';
 import { ResidentAccountsService } from './resident-accounts.service';
@@ -10,7 +11,7 @@ import { ResidentsController } from './residents.controller';
 import { ResidentsService } from './residents.service';
 
 @Module({
-  imports: [StorageModule],
+  imports: [StorageModule, AuditEventsModule],
   controllers: [ResidentsController, ResidentDocumentsController, ResidentAccountsController],
   providers: [ResidentsService, ResidentDocumentsService, ResidentAccountsService, LeaseRiskService],
 })

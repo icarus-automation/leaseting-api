@@ -25,6 +25,7 @@ describe('media-registry', () => {
     it('404s private prefixes before any variant lookup', () => {
       expect(resolveMediaTarget('payment-proofs/abc.png', 'thumb')).toEqual({ kind: 'not-found' });
       expect(resolveMediaTarget('maintenance-request-photos/abc.jpg', 'map')).toEqual({ kind: 'not-found' });
+      expect(resolveMediaTarget('resident-documents/abc.pdf')).toEqual({ kind: 'not-found' });
     });
 
     it('rejects unknown variants and map on property photos', () => {

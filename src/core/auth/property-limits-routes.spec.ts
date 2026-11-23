@@ -50,6 +50,7 @@ const SCOPABLE_ROUTES: Record<string, Handling> = {
   'DELETE /residents/:id': 'checked',
   'POST /residents/:residentId/documents': 'checked',
   'DELETE /resident-documents/:id': 'checked',
+  'GET /resident-documents/:id/file': 'checked',
   'GET /residents/:residentId/portal-access': 'checked',
   'POST /residents/:residentId/portal-access/activate': 'checked',
   'POST /residents/:residentId/portal-access/reset': 'checked',

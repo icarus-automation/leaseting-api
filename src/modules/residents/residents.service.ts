@@ -279,7 +279,7 @@ export class ResidentsService {
         ...toLeaseRentWire(lease),
       })),
       ownerships: ownerships ?? [],
-      documents: documents.map((document) => toResidentDocumentResponse(document, this.storage)),
+      documents: documents.map((document) => toResidentDocumentResponse(document)),
       outstandingBalance: unpaidBills.reduce(
         (sum, bill) => sum.plus(bill.amount),
         new Prisma.Decimal(0),

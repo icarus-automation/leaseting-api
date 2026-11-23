@@ -43,6 +43,7 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'POST /invitations/preview': EVERY_SIGNED_IN_ROLE,
   'POST /invitations/accept': EVERY_SIGNED_IN_ROLE,
   'GET /audit-events': ['owner', 'admin'],
+  'GET /resident-documents/:id/file': ['owner', 'admin'],
   'GET /roles': ['owner', 'admin', 'member'],
   'GET /roles/:roleId': ['owner', 'admin', 'member'],
   'POST /roles': ['owner', 'admin'],
@@ -319,6 +320,28 @@ describe('role parity with the @OrgRoles baseline', () => {
 
       expect(expected.some((route) => route.key === 'POST /payments/:id/void')).toBe(true);
       await expect(routesCallableBy(holding(codes))).resolves.toEqual(expected.map((route) => route.key));
+    });
+
+    it('opens a tenant file only with residents:view_documents, and still uploads and deletes with residents:manage', async () => {
+      const route = (key: string): Route => {
+        const found = routes.find((candidate) => candidate.key === key);
+        if (!found) throw new Error(`missing route ${key}`);
+        return found;
+      };
+      const file = route('GET /resident-documents/:id/file');
+      const upload = route('POST /residents/:residentId/documents');
+      const remove = route('DELETE /resident-documents/:id');
+      const reader = holding(['residents:view_documents']);
+      const manager = holding(['residents:manage']);
+
+      expect(await canCall(file, reader)).toBe(true);
+      expect(await canCall(upload, reader)).toBe(false);
+      expect(await canCall(remove, reader)).toBe(false);
+      expect(await canCall(file, manager)).toBe(false);
+      expect(await canCall(upload, manager)).toBe(true);
+      expect(await canCall(remove, manager)).toBe(true);
+      expect(await canCall(file, { role: 'member' })).toBe(false);
+      expect(await canCall(file, { role: 'admin' })).toBe(true);
     });
 
     it('reaches no staff route when its role row is missing', async () => {
