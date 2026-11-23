@@ -15,6 +15,7 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
 import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Response } from 'express';
@@ -43,6 +44,8 @@ import { RecordPortalConsentDTO } from '../privacy/dto/record-portal-consent.dto
 import { PortalPrivacyNotice, PrivacyConsentsService } from '../privacy/privacy-consents.service';
 import { ChangePortalPasswordDTO } from './dto/change-portal-password.dto';
 import { FilterPortalBillsDTO } from './dto/filter-portal-bills.dto';
+import { PortalAccountPasswordDTO } from './dto/portal-account-password.dto';
+import { PortalAccountService } from './portal-account.service';
 import {
   PortalDashboardResponse,
   PortalMeResponse,
@@ -51,11 +54,15 @@ import {
 } from './portal.service';
 import { PortalSessionService } from './portal-session.service';
 
+/** Password guesses on the account deletion routes, per client: a few typos, not a search. */
+const PASSWORD_ATTEMPT_LIMIT = { limit: 10, ttl: 60_000 };
+
 @Controller('portal')
 @AllowAudience('resident')
 export class PortalController {
   constructor(
     private readonly portal: PortalService,
+    private readonly portalAccount: PortalAccountService,
     private readonly portalSession: PortalSessionService,
     private readonly storage: R2StorageService,
     private readonly maintenanceRequests: MaintenanceRequestsService,
@@ -77,6 +84,26 @@ export class PortalController {
     const sessionId = session.session?.id;
     if (!sessionId) throw new UnauthorizedException();
     return this.portal.changePassword(ctx, body.currentPassword, body.newPassword, sessionId);
+  }
+
+  /** Account deletion, step one: the re-entered password, checked before the confirm screen. 400 when wrong. */
+  @Post('account/check-password')
+  @Throttle({ default: PASSWORD_ATTEMPT_LIMIT })
+  async checkAccountPassword(@Body() body: PortalAccountPasswordDTO): Promise<{ ok: true }> {
+    // Deleting is never blocked, not even by a temporary password still to change.
+    const ctx = await this.portalSession.requireAccount({ allowPasswordPending: true });
+    return this.portalAccount.checkPassword(ctx, body.password);
+  }
+
+  /**
+   * Deletes the resident's login: password, every session, and the membership.
+   * Their records stay with the organization. 400 for a wrong password, which deletes nothing.
+   */
+  @Post('account/delete')
+  @Throttle({ default: PASSWORD_ATTEMPT_LIMIT })
+  async deleteAccount(@Body() body: PortalAccountPasswordDTO): Promise<{ deleted: true }> {
+    const ctx = await this.portalSession.requireAccount({ allowPasswordPending: true });
+    return this.portalAccount.deleteAccount(ctx, body.password);
   }
 
   /** The current privacy notice in full, and when this resident agreed to it. */

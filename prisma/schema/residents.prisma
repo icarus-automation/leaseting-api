@@ -18,6 +18,10 @@ model Resident {
   photoKey   String? @map("photo_key")
   notes      String?
   isArchived Boolean @default(false) @map("is_archived")
+  // When the resident deleted their Residence Care account from the app. Their
+  // login is gone; this record and everything billed to it stay. Cleared when
+  // staff give them a new login.
+  appAccountDeletedAt DateTime? @map("app_account_deleted_at")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")

@@ -83,6 +83,8 @@ export interface ResidentDetail extends ResidentResponse {
   outstandingBalance: Prisma.Decimal;
   unpaidBillCount: number;
   nextDueDate: Date | null;
+  /** When the tenant deleted their Residence Care account. Null while they have a login, or never had one. */
+  appAccountDeletedAt: Date | null;
 }
 
 function archivedWhere(scope: ResidentScope | undefined): Prisma.ResidentWhereInput {
@@ -314,6 +316,7 @@ export class ResidentsService {
         (earliest, bill) => (earliest === null || bill.dueDate < earliest ? bill.dueDate : earliest),
         null,
       ),
+      appAccountDeletedAt: rest.appAccountDeletedAt,
     };
   }
 

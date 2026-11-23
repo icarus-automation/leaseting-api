@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { ResidentAccountStatus } from '@prisma/client';
 
 import { STAFF_MOBILE_REJECTION } from '../../core/auth/organization-roles';
@@ -28,6 +28,19 @@ describe('PortalSessionService', () => {
 
     await expect(service.requireAccount()).rejects.toBeInstanceOf(ForbiddenException);
     await expect(service.requireAccount()).rejects.toThrow(STAFF_MOBILE_REJECTION);
+  });
+
+  it('turns away a session with no signed-in user', async () => {
+    const signedOut = new PortalSessionService({ session: null } as never, prisma as unknown as PrismaService);
+
+    await expect(signedOut.requireAccount({ allowPasswordPending: true })).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('turns away a user whose resident account was deleted', async () => {
+    prisma.member.findFirst.mockResolvedValue({ organizationId: 'org-1', role: 'resident' });
+    mockFindUnique.mockResolvedValue(null);
+
+    await expect(service.requireAccount({ allowPasswordPending: true })).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('blocks portal use until the temporary password is changed', async () => {

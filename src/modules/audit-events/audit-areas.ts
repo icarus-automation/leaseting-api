@@ -44,6 +44,7 @@ export const AUDIT_ACTION_AREA = {
   [AuditAction.RESIDENT_EDITED]: 'tenants',
   [AuditAction.RESIDENT_ARCHIVED]: 'tenants',
   [AuditAction.RESIDENT_ACCESS_CHANGED]: 'tenants',
+  [AuditAction.RESIDENT_APP_ACCOUNT_DELETED]: 'tenants',
   [AuditAction.RESIDENT_RESTORED]: 'tenants',
   [AuditAction.PRIVACY_CONSENT_RECORDED]: 'tenants',
   [AuditAction.RESIDENT_DOCUMENT_UPLOADED]: 'documents',

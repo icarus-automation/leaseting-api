@@ -18,6 +18,7 @@ import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
+import { DELETED_BY_TENANT, accessWords } from './resident-access-words';
 
 export type PortalAccessState = 'INACTIVE' | 'ACTIVE' | 'DISABLED' | 'MUST_CHANGE_PASSWORD';
 
@@ -26,6 +27,11 @@ export interface PortalAccessResponse {
   status: PortalAccessState;
   email: string | null;
   mustChangePassword: boolean;
+  /**
+   * When the resident deleted their app account. Set only while they have no
+   * login (status INACTIVE); activating gives them a new one and clears it.
+   */
+  appAccountDeletedAt: Date | null;
   temporaryPassword?: string;
 }
 
@@ -41,9 +47,14 @@ export class ResidentAccountsService {
   async getPortalAccess(residentId: string): Promise<PortalAccessResponse> {
     const resident = await this.requireResident(residentId);
     const account = await this.tenantPrisma.client.residentAccount.findUnique({ where: { residentId } });
-    return this.toResponse(resident.id, resident.email, account);
+    return this.toResponse(resident, account);
   }
 
+  /**
+   * A first login, or a new one for a resident who deleted their app account.
+   * Either way it starts from a temporary password, and the resident agrees to
+   * the privacy notice again from it.
+   */
   async activateAccess(residentId: string, email: string, actor: AuditActor | null = null): Promise<PortalAccessResponse> {
     const resident = await this.requireResident(residentId);
     if (resident.isArchived) {
@@ -58,6 +69,7 @@ export class ResidentAccountsService {
     const normalized = normalizeEmail(email);
     const temporaryPassword = generateTemporaryPassword();
     const propertyId = await this.activeLeasePropertyId(residentId);
+    const before = resident.appAccountDeletedAt ? DELETED_BY_TENANT : 'Inactive';
 
     await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
       const user = await createCredentialUser(tx, {
@@ -86,9 +98,9 @@ export class ResidentAccountsService {
 
       await tx.resident.update({
         where: { id: residentId },
-        data: { email: normalized },
+        data: { email: normalized, appAccountDeletedAt: null },
       });
-      await this.recordAccess(tx, actor, resident, propertyId, 'Inactive', 'Must change password');
+      await this.recordAccess(tx, actor, resident, propertyId, before, 'Must change password');
     });
 
     return {
@@ -96,6 +108,7 @@ export class ResidentAccountsService {
       status: 'MUST_CHANGE_PASSWORD',
       email: normalized,
       mustChangePassword: true,
+      appAccountDeletedAt: null,
       temporaryPassword,
     };
   }
@@ -128,6 +141,7 @@ export class ResidentAccountsService {
       status: 'MUST_CHANGE_PASSWORD',
       email: resident.email,
       mustChangePassword: true,
+      appAccountDeletedAt: null,
       temporaryPassword,
     };
   }
@@ -153,6 +167,7 @@ export class ResidentAccountsService {
       status: 'DISABLED',
       email: resident.email,
       mustChangePassword: account.mustChangePassword,
+      appAccountDeletedAt: null,
     };
   }
 
@@ -181,7 +196,7 @@ export class ResidentAccountsService {
       return row;
     });
 
-    return this.toResponse(resident.id, resident.email, updated);
+    return this.toResponse(resident, updated);
   }
 
   private async activeLeasePropertyId(residentId: string): Promise<string | null> {
@@ -223,27 +238,21 @@ export class ResidentAccountsService {
   }
 
   private toResponse(
-    residentId: string,
-    email: string | null,
+    resident: { id: string; email: string | null; appAccountDeletedAt: Date | null },
     account: { status: ResidentAccountStatus; mustChangePassword: boolean } | null,
   ): PortalAccessResponse {
+    const base = { residentId: resident.id, email: resident.email };
     if (!account) {
-      return { residentId, status: 'INACTIVE', email, mustChangePassword: false };
+      return { ...base, status: 'INACTIVE', mustChangePassword: false, appAccountDeletedAt: resident.appAccountDeletedAt };
     }
     if (account.status === ResidentAccountStatus.DISABLED) {
-      return { residentId, status: 'DISABLED', email, mustChangePassword: account.mustChangePassword };
+      return { ...base, status: 'DISABLED', mustChangePassword: account.mustChangePassword, appAccountDeletedAt: null };
     }
     return {
-      residentId,
+      ...base,
       status: account.mustChangePassword ? 'MUST_CHANGE_PASSWORD' : 'ACTIVE',
-      email,
       mustChangePassword: account.mustChangePassword,
+      appAccountDeletedAt: null,
     };
   }
-}
-
-function accessWords(status: ResidentAccountStatus, mustChangePassword: boolean): string {
-  if (status === ResidentAccountStatus.DISABLED) return 'Disabled';
-  if (mustChangePassword) return 'Must change password';
-  return 'Active';
 }

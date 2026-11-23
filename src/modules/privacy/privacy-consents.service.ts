@@ -227,11 +227,15 @@ export class PrivacyConsentsService {
     });
   }
 
-  /** Residence Care: the current notice and whether this resident still has to agree to it. */
+  /**
+   * Residence Care: the current notice and whether this login still has to
+   * agree to it. A new login, given after the resident deleted their app
+   * account, agrees again even to a version they agreed to before.
+   */
   async getPortalStatus(account: PortalConsentAccount): Promise<PortalPrivacyStatus> {
     return runInTenantTransaction(this.prisma, account.organizationId, async (tx) => {
       const { organization, current } = await loadCurrentNotice(tx, account.organizationId);
-      const agreed = await findAppConsent(tx, account.residentId, current.id);
+      const agreed = await findAppConsent(tx, account, current.id);
       return { ...toCurrentNotice(current, organization.slug), consentRequired: !agreed };
     });
   }
@@ -240,7 +244,7 @@ export class PrivacyConsentsService {
   async getPortalNotice(account: PortalConsentAccount): Promise<PortalPrivacyNotice> {
     return runInTenantTransaction(this.prisma, account.organizationId, async (tx) => {
       const { organization, current } = await loadCurrentNotice(tx, account.organizationId);
-      const agreed = await findAppConsent(tx, account.residentId, current.id);
+      const agreed = await findAppConsent(tx, account, current.id);
       return toPortalNotice(organization, current, agreed?.recordedAt ?? null);
     });
   }
@@ -266,7 +270,7 @@ export class PrivacyConsentsService {
       const { organization, current } = await loadCurrentNotice(tx, account.organizationId);
       if (current.id !== noticeVersionId) throw new ConflictException(STALE_NOTICE_MESSAGE);
 
-      const existing = await findAppConsent(tx, account.residentId, current.id);
+      const existing = await findAppConsent(tx, account, current.id);
       if (existing) return toPortalNotice(organization, current, existing.recordedAt);
 
       const consent = await this.record(tx, {
@@ -325,13 +329,19 @@ export function findAttestation(
   });
 }
 
+/** This login's own agreement in Residence Care. One made from an earlier, deleted login does not count. */
 function findAppConsent(
   tx: Prisma.TransactionClient,
-  residentId: string,
+  login: { residentId: string; userId: string },
   noticeVersionId: string,
 ): Promise<{ recordedAt: Date } | null> {
   return tx.privacyConsent.findFirst({
-    where: { residentId, noticeVersionId, source: PrivacyConsentSource.TENANT_APP },
+    where: {
+      residentId: login.residentId,
+      recordedById: login.userId,
+      noticeVersionId,
+      source: PrivacyConsentSource.TENANT_APP,
+    },
     orderBy: { recordedAt: 'asc' },
     select: { recordedAt: true },
   });

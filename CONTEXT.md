@@ -22,6 +22,10 @@ _Avoid_: User, account, member, tenant
 The authenticated identity linked to exactly one resident and intended for Residence Care. A co-resident has a separate resident account.
 _Avoid_: Resident, staff account, organization member
 
+**Account Deletion**:
+The resident deleting their own resident account from Residence Care. Their login goes; the resident record and everything billed or recorded against it stay with the organization, and staff can give them a new resident account later.
+_Avoid_: Erasure, archive, disable
+
 **Residence**:
 The unit a resident occupies through a lease and experiences as their home in Residence Care.
 _Avoid_: Property, organization

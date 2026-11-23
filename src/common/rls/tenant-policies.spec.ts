@@ -145,19 +145,47 @@ describe('tenant RLS policies', () => {
     expect(sql).toContain('EXECUTE FUNCTION "privacy_records_reject_change"()');
   });
 
-  it('keeps one Residence Care agreement per resident and notice version at the database', () => {
-    expect(sql).toContain('privacy_consents_one_app_consent_per_version');
-    expect(sql).toContain('ON "privacy_consents" ("resident_id", "notice_version_id")');
-    expect(sql).toContain(`WHERE "source" = 'TENANT_APP'`);
-  });
+  describe('one Residence Care agreement per login and notice version', () => {
+    const PER_RESIDENT_INDEX = 'privacy_consents_one_app_consent_per_version';
+    const perLoginIndex = (text: string) =>
+      block(text, `DROP INDEX IF EXISTS "${PER_RESIDENT_INDEX}";`, ');');
 
-  it('ships the privacy tables with their policies and triggers in the migration that creates them', () => {
-    const applying = migrationsSql().filter((migration) => migration.includes('CREATE TABLE "privacy_consents"'));
-    const marker = '-- RLS, checks, and append-only triggers for the new tenant-owned tables';
+    it('is enforced at the database, and an app agreement always names its login', () => {
+      expect(perLoginIndex(sql)).toContain('CREATE UNIQUE INDEX "privacy_consents_one_app_consent_per_login"');
+      expect(perLoginIndex(sql)).toContain('ON "privacy_consents" ("resident_id", "notice_version_id", "recorded_by_id")');
+      expect(perLoginIndex(sql)).toContain(`WHERE "source" = 'TENANT_APP'`);
+      expect(sql).not.toContain(`CREATE UNIQUE INDEX "${PER_RESIDENT_INDEX}"`);
+      // NULLs never collide in a unique index, so a nameless app agreement would slip past it.
+      expect(perLoginIndex(sql)).toContain(`"source" <> 'TENANT_APP' OR "recorded_by_id" IS NOT NULL`);
+    });
 
-    expect(applying).toHaveLength(1);
-    const fromMigration = applying[0].slice(applying[0].indexOf(marker)).split(/\r?\n/).slice(1).join('\n').trim();
-    expect(sql.replace(/\r\n/g, '\n')).toContain(fromMigration);
+    it('ships in the migration that replaces the one-per-resident index', () => {
+      const replacing = migrationsSql().filter((migration) =>
+        migration.includes('CREATE UNIQUE INDEX "privacy_consents_one_app_consent_per_login"'),
+      );
+
+      expect(replacing).toHaveLength(1);
+      expect(perLoginIndex(replacing[0])).toBe(perLoginIndex(sql));
+    });
+
+    it('ships the privacy tables with their policies and triggers in the migration that creates them', () => {
+      const applying = migrationsSql().filter((migration) => migration.includes('CREATE TABLE "privacy_consents"'));
+      const marker = '-- RLS, checks, and append-only triggers for the new tenant-owned tables';
+      const current = sql.replace(/\r\n/g, '\n');
+
+      expect(applying).toHaveLength(1);
+      // Every statement still stands except the one-per-resident index, which the per-login one replaced.
+      const statements = applying[0]
+        .slice(applying[0].indexOf(marker))
+        .split(/\r?\n/)
+        .slice(1)
+        .join('\n')
+        .trim()
+        .split(/\n\s*\n/)
+        .filter((statement) => !statement.includes(PER_RESIDENT_INDEX));
+      expect(statements.length).toBeGreaterThan(10);
+      for (const statement of statements) expect(current).toContain(statement);
+    });
   });
 
   describe('bill billing source', () => {

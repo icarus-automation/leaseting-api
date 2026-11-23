@@ -81,6 +81,8 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'GET /portal/parking-passes': ['owner', 'admin', 'member', 'resident'],
   'GET /portal/privacy-notice': ['owner', 'admin', 'member', 'resident'],
   'POST /portal/privacy-notice/consent': ['owner', 'admin', 'member', 'resident'],
+  'POST /portal/account/check-password': ['owner', 'admin', 'member', 'resident'],
+  'POST /portal/account/delete': ['owner', 'admin', 'member', 'resident'],
   'POST /residents/:id/restore': ['owner', 'admin', 'member'],
   'GET /residents/:residentId/privacy-consents': ['owner', 'admin', 'member'],
   // Reading the notice follows the organization profile; publishing a version follows editing it.

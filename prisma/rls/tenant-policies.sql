@@ -526,12 +526,20 @@ CREATE POLICY "tenant_isolation" ON "privacy_consents"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
--- One Residence Care agreement per resident and notice version (a double tap
--- keeps the first), and one staff attestation per onboarding and version.
+-- One Residence Care agreement per login and notice version (a double tap
+-- keeps the first), and one staff attestation per onboarding and version. A
+-- resident who deleted their app account and got a new login agrees again
+-- from it, so each app agreement names the login that made it.
 DROP INDEX IF EXISTS "privacy_consents_one_app_consent_per_version";
-CREATE UNIQUE INDEX "privacy_consents_one_app_consent_per_version"
-  ON "privacy_consents" ("resident_id", "notice_version_id")
+DROP INDEX IF EXISTS "privacy_consents_one_app_consent_per_login";
+CREATE UNIQUE INDEX "privacy_consents_one_app_consent_per_login"
+  ON "privacy_consents" ("resident_id", "notice_version_id", "recorded_by_id")
   WHERE "source" = 'TENANT_APP';
+
+ALTER TABLE "privacy_consents" DROP CONSTRAINT IF EXISTS "privacy_consents_app_consent_has_login";
+ALTER TABLE "privacy_consents" ADD CONSTRAINT "privacy_consents_app_consent_has_login" CHECK (
+  "source" <> 'TENANT_APP' OR "recorded_by_id" IS NOT NULL
+);
 
 DROP INDEX IF EXISTS "privacy_consents_one_attestation_per_onboarding";
 CREATE UNIQUE INDEX "privacy_consents_one_attestation_per_onboarding"

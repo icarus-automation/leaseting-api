@@ -95,6 +95,25 @@ describe('PrivacyConsentsService', () => {
       await expect(service.getPortalStatus(account)).resolves.toMatchObject({ consentRequired: true });
     });
 
+    it('asks a new login again, after the resident deleted their app account, and keeps both records', async () => {
+      const notice = await service.getPortalNotice(account);
+      await service.agreeInPortal(account, notice.id);
+
+      // Staff gave a new login after the old one was deleted: same resident, new user.
+      const newLogin = { ...account, userId: 'user-ada-2' };
+      await expect(service.getPortalStatus(newLogin)).resolves.toMatchObject({ consentRequired: true });
+      await expect(service.getPortalNotice(newLogin)).resolves.toMatchObject({ agreedAt: null });
+
+      await service.agreeInPortal(newLogin, notice.id);
+
+      await expect(service.getPortalStatus(newLogin)).resolves.toMatchObject({ consentRequired: false });
+      expect(store.consents.map((consent) => [consent.noticeVersionId, consent.recordedById])).toEqual([
+        [notice.id, 'user-ada'],
+        [notice.id, 'user-ada-2'],
+      ]);
+      expect(audit.record).toHaveBeenCalledTimes(2);
+    });
+
     it('keeps the first record when the resident taps agree twice', async () => {
       const notice = await service.getPortalNotice(account);
 

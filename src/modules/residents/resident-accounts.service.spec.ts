@@ -164,4 +164,58 @@ describe('ResidentAccountsService', () => {
       id: 'resident-1',
     });
   });
+
+  describe('a tenant who deleted their app account', () => {
+    const deletedAt = new Date('2026-11-17T02:15:00.000Z');
+    const deleted = { ...resident, email: 'ada@example.com', appAccountDeletedAt: deletedAt };
+
+    it('reads as having no login, with when they deleted it', async () => {
+      client.resident.findFirst.mockResolvedValue(deleted);
+      client.residentAccount.findUnique.mockResolvedValue(null);
+
+      await expect(service.getPortalAccess('resident-1')).resolves.toEqual({
+        residentId: 'resident-1',
+        status: 'INACTIVE',
+        email: 'ada@example.com',
+        mustChangePassword: false,
+        appAccountDeletedAt: deletedAt,
+      });
+    });
+
+    it('gets a fresh login with a new temporary password, and the deletion is cleared', async () => {
+      client.resident.findFirst.mockResolvedValue(deleted);
+      client.residentAccount.findUnique.mockResolvedValue(null);
+      client.lease.findFirst.mockResolvedValue({ unit: { propertyId: 'property-1' } });
+      (createCredentialUser as jest.Mock).mockResolvedValueOnce({ id: 'user-2' });
+
+      const result = await service.activateAccess('resident-1', 'ada@example.com');
+
+      expect(result).toMatchObject({
+        status: 'MUST_CHANGE_PASSWORD',
+        mustChangePassword: true,
+        temporaryPassword: 'temp-password-value',
+        appAccountDeletedAt: null,
+      });
+      expect(createCredentialUser).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({ email: 'ada@example.com', password: 'temp-password-value' }),
+      );
+      expect(tx.residentAccount.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ userId: 'user-2', mustChangePassword: true }) as object,
+      });
+      expect(tx.resident.update).toHaveBeenCalledWith({
+        where: { id: 'resident-1' },
+        data: { email: 'ada@example.com', appAccountDeletedAt: null },
+      });
+      expect(audit.record).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({
+          action: 'RESIDENT_ACCESS_CHANGED',
+          propertyId: 'property-1',
+          before: { status: 'Deleted by tenant' },
+          after: { status: 'Must change password' },
+        }),
+      );
+    });
+  });
 });

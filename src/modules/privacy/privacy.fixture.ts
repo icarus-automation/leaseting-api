@@ -132,13 +132,15 @@ export function privacyStore(): PrivacyStore {
         Promise.resolve(sortBy(consents.filter((consent) => matches(consent, where)), orderBy).map(withNotice))
       ),
       create: (({ data }: { data: Partial<PrivacyConsent> }) => {
+        // privacy_consents_one_app_consent_per_login: one app agreement per login and version.
         if (
           data.source === 'TENANT_APP' &&
           consents.some(
             (row) =>
               row.source === 'TENANT_APP' &&
               row.residentId === data.residentId &&
-              row.noticeVersionId === data.noticeVersionId,
+              row.noticeVersionId === data.noticeVersionId &&
+              row.recordedById === data.recordedById,
           )
         ) {
           return Promise.reject(uniqueViolation());

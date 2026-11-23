@@ -26,6 +26,8 @@ import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.
 import { createCredentialUser } from '../../src/core/auth/provisioning';
 import { env } from '../../src/core/config/env.config';
 import { resolveLeaseUtilityBilling, type LeaseUtilityBilling } from '../../src/modules/leases/lease-utility-billing.util';
+import { deleteResidentLogin } from '../../src/modules/portal/portal-account.service';
+import { DELETED_BY_TENANT } from '../../src/modules/residents/resident-access-words';
 import { ensureParkingFloor } from './parking-floor';
 import { seedPrivacyNotice } from './privacy';
 import { prisma } from '../../src/core/database/prisma.client';
@@ -134,7 +136,7 @@ const UNIT_PRICING: Record<string, Omit<UnitPricingInput, 'defaultRatePerSqm'>> 
   },
 };
 
-const LEASED_UNIT_NOS = ['102', '103', '104', '105', '106'] as const;
+const LEASED_UNIT_NOS = ['102', '103', '104', '105', '106', '107'] as const;
 
 function brickstonePricing(unitNo: string): UnitPricingInput {
   const row = UNIT_PRICING[unitNo];
@@ -346,6 +348,7 @@ export async function seedProdData(): Promise<void> {
     ana: addDaysUtc(today, DEMO_RENT_DUE_OFFSET_DAYS.anaDueSoon),
     mark: addDaysUtc(today, DEMO_RENT_DUE_OFFSET_DAYS.markPartPaid),
     ace: addDaysUtc(today, DEMO_RENT_DUE_OFFSET_DAYS.aceDueToday),
+    rafael: addDaysUtc(today, DEMO_RENT_DUE_OFFSET_DAYS.rafaelDueSoon),
   };
 
   const qrImageKeys = {
@@ -725,6 +728,42 @@ export async function seedProdData(): Promise<void> {
     );
     const aceLogin = await provisionResidenceCare(tx, organization.id, ace, 'acegabriel0809@gmail.com', 'pogingace');
 
+    // Rafael used Residence Care, then deleted his app account (below, after
+    // his consents). Started after Ace so the parking demo keeps its holders.
+    const rafaelStart = periodOf(monthsBefore(today, 2));
+    const rafael = await createResident({
+      firstName: 'Rafael',
+      lastName: 'Domingo',
+      email: 'rafael.domingo@gmail.com',
+      contactNo: '09171230107',
+      notes: 'Pays a few days early, online to Maya.',
+      createdAt: rafaelStart,
+    });
+    const rafaelLease = await createLease({
+      unitNo: '107',
+      residentId: rafael.id,
+      startDate: rafaelStart,
+      endDate: yearsAfter(rafaelStart, 1),
+      dueDay: demoRentDueDates.rafael.getUTCDate(),
+    });
+    const rafaelPeriods = billingPeriodsThrough(rafaelStart, demoRentDueDates.rafael);
+    await billMonths(
+      ctx,
+      rafaelLease,
+      UNIT_RENTS['107'],
+      rafaelPeriods,
+      today,
+      rentStatesEndingWith(rafaelPeriods, DEMO_RENT_PATTERNS.stable, 'unpaid'),
+      { method: PaymentMethod.ONLINE, destinationId: maya.id, referenceNo: 'MAYA-RD0107' },
+    );
+    const rafaelLogin = await provisionResidenceCare(
+      tx,
+      organization.id,
+      rafael,
+      'rafael.domingo@gmail.com',
+      'rafael107rent',
+    );
+
     // Version 2 came out 20 days ago. Maria, Ana, and Ace agreed to it in
     // Residence Care; Lauren agreed only to version 1, so her next open asks
     // again; Mark has only the form staff attested at move-in, and meets the
@@ -761,7 +800,38 @@ export async function seedProdData(): Promise<void> {
           movedInAt: at(aceStart, 2),
           agreedInApp: { 1: at(addDaysUtc(aceStart, 1), 2), 2: daysBefore(today, 15, 2) },
         },
+        {
+          resident: rafael,
+          login: rafaelLogin,
+          movedInAt: at(rafaelStart, 2),
+          agreedInApp: { 1: at(addDaysUtc(rafaelStart, 1), 4), 2: daysBefore(today, 17, 3) },
+        },
       ],
+    });
+
+    // Six days ago Rafael deleted his app account, the way Residence Care does
+    // it: his login is gone, and his lease, bills, and consents stay.
+    const rafaelDeletedAt = daysBefore(today, 6, 5);
+    const { before: rafaelAccessBefore } = await deleteResidentLogin(
+      tx,
+      { userId: rafaelLogin.id, residentId: rafael.id },
+      rafaelDeletedAt,
+    );
+    await tx.auditEvent.create({
+      data: {
+        organizationId: organization.id,
+        action: AuditAction.RESIDENT_APP_ACCOUNT_DELETED,
+        actorUserId: rafaelLogin.id,
+        actorName: rafaelLogin.name,
+        actorEmail: rafaelLogin.email,
+        targetType: AuditTargetType.RESIDENT,
+        targetId: rafael.id,
+        targetLabel: rafaelLogin.name,
+        propertyId: property.id,
+        before: { status: rafaelAccessBefore },
+        after: { status: DELETED_BY_TENANT },
+        createdAt: rafaelDeletedAt,
+      },
     });
 
     await seedOpeningAuditEvents(ctx, actor, {
@@ -780,14 +850,14 @@ export async function seedProdData(): Promise<void> {
   await seedLateFeeDemoForOrg(organization.id);
 
   console.log(`Opening data seeded for "${ORG_SLUG}".`);
-  console.log(`  ${BOARDING_HOUSE} · 8 units on a mapped ground floor, 5 tenancies`);
+  console.log(`  ${BOARDING_HOUSE} · 8 units on a mapped ground floor, 6 tenancies`);
   console.log('  101 vacant · 102 eight days overdue (chased by text) · 103 paid');
-  console.log('  104 due in three days/lease ending · 105 part-paid · 106 due today (Residence Care)');
-  console.log('  101/107/108 vacant · 105 Payment drift · 106 Stable');
+  console.log('  104 due in three days/lease ending · 105 part-paid · 106 due today (Residence Care) · 107 due in nine days');
+  console.log('  101/108 vacant · 105 Payment drift · 106 Stable');
   console.log('  Utility billing: 103 electricity not billed (own meter) · 104 water not billed (in the rent)');
   console.log('  Rooms are priced 4,200 to 5,000 a month, and electricity is split off the house bill.');
   console.log('  Destinations (organization fallback): Brickstone Maya (e-wallet), BDO Savings (bank), USDT (TRC20, crypto).');
-  console.log('  Rent is paid online to Maya (102, 106), BDO (103), and USDT (105), by check (104), and utilities in cash.');
+  console.log('  Rent is paid online to Maya (102, 106, 107), BDO (103), and USDT (105), by check (104), and utilities in cash.');
   console.log('  Staff login: admin@leaseting.com / admin123');
   console.log('  Residence Care: acegabriel0809@gmail.com / pogingace');
   console.log('  Other portal passwords: maria102rent · lauren103rent · ana104rent');
@@ -795,6 +865,8 @@ export async function seedProdData(): Promise<void> {
   console.log('  Privacy notice: v1 starter at opening, v2 published 20 days ago by the owner.');
   console.log('  Consent: every tenant attested at move-in. Maria, Ana, and Ace agreed to v2 in the app;');
   console.log('  Lauren agreed to v1 only (asked again on her next open); Mark has not signed in yet.');
+  console.log('  App account deleted: 107 Rafael Domingo deleted his six days ago. His lease and bills stay;');
+  console.log('  Settings > Users > Tenants > Add tenant login gives him a new one (rafael.domingo@gmail.com).');
   console.log('  Charge catalogue seeded, and every lease carries an itemised rent breakdown.');
   console.log('  Audit log: one opening event per area, dated across the days before today.');
   console.log('  Late fees on: ₱500 after 5 days, posted as Late fee. 102 Maria has one sample bill.');

@@ -180,6 +180,7 @@ export const DEMO_RENT_DUE_OFFSET_DAYS = {
   anaDueSoon: 3,
   markPartPaid: -14,
   aceDueToday: 0,
+  rafaelDueSoon: 9,
 } as const;
 
 export const DEMO_RENT_PATTERNS = {
