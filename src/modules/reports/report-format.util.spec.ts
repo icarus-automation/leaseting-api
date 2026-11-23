@@ -7,6 +7,7 @@ import {
   fullName,
   paymentMemo,
   paymentMethodLabel,
+  paymentMethodWithDestination,
   toDateOnly,
   unitLabel,
 } from './report-format.util';
@@ -68,7 +69,12 @@ describe('report-format.util', () => {
     });
 
     it('names a payment method', () => {
-      expect(paymentMethodLabel(PaymentMethod.GCASH)).toBe('GCash');
+      expect(paymentMethodLabel(PaymentMethod.ONLINE)).toBe('Online');
+    });
+
+    it('names the destination an online payment went to', () => {
+      expect(paymentMethodWithDestination(PaymentMethod.ONLINE, 'BDO Savings')).toBe('Online · BDO Savings');
+      expect(paymentMethodWithDestination(PaymentMethod.CHECK, null)).toBe('Check');
     });
 
     it('joins a tenant name', () => {

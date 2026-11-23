@@ -1,5 +1,5 @@
 import { ConflictException, ForbiddenException, UnprocessableEntityException } from '@nestjs/common';
-import { PaymentSubmissionStatus, Prisma } from '@prisma/client';
+import { PaymentDestinationType, PaymentMethod, PaymentSubmissionStatus, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -12,7 +12,6 @@ describe('PaymentSubmissionsService', () => {
     $executeRaw: jest.fn(),
     payment: { create: jest.fn(), aggregate: jest.fn() },
     paymentSubmission: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
-    paymentDestination: { findFirst: jest.fn() },
     bill: { findFirstOrThrow: jest.fn(), update: jest.fn(), count: jest.fn() },
     kitEvent: { updateMany: jest.fn() },
   };
@@ -161,6 +160,50 @@ describe('PaymentSubmissionsService', () => {
     expect(tx.payment.create).not.toHaveBeenCalled();
   });
 
+  it("keeps a crypto destination's provider, network, and wallet address on the submission", async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue(null);
+    client.bill.findFirst.mockResolvedValue({
+      id: 'bill-1',
+      amount: new Prisma.Decimal(100),
+      leaseId: 'lease-1',
+      lease: { id: 'lease-1', unit: { propertyId: 'prop-1' } },
+    });
+    client.paymentDestination.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'dest-usdt',
+          displayName: 'USDT (TRC20)',
+          type: PaymentDestinationType.CRYPTO,
+          providerName: 'USDT',
+          accountName: null,
+          accountNumber: null,
+          network: 'TRC20',
+          walletAddress: 'TQ5n8Lxk',
+        },
+      ])
+      .mockResolvedValueOnce([]);
+    storage.uploadObject.mockResolvedValue('payment-proofs/a.png');
+    tx.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(0) } });
+    tx.paymentSubmission.create.mockResolvedValue(submission);
+
+    await service.createResidentSubmission(
+      'resident-1',
+      { billId: 'bill-1', destinationId: 'dest-usdt', amount: 40, paidOn: '2026-08-01' },
+      { mimetype: 'image/png', size: 12 } as Express.Multer.File,
+    );
+
+    expect(tx.paymentSubmission.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          destinationId: 'dest-usdt',
+          destinationName: 'USDT (TRC20)',
+          accountName: 'USDT · TRC20',
+          accountNumber: 'TQ5n8Lxk',
+        }) as object,
+      }),
+    );
+  });
+
   it('copies an ownership bill source onto a resident payment submission', async () => {
     const ownerSubmission = {
       ...submission,
@@ -208,7 +251,6 @@ describe('PaymentSubmissionsService', () => {
     tx.paymentSubmission.findFirst.mockResolvedValue(submission);
     tx.bill.findFirstOrThrow.mockResolvedValue({ id: 'bill-1', amount: new Prisma.Decimal(100), status: 'UNPAID' });
     tx.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(0) } });
-    tx.paymentDestination.findFirst.mockResolvedValue({ method: 'GCASH' });
     tx.payment.create.mockResolvedValue({ id: 'pay-1' });
     tx.paymentSubmission.update.mockResolvedValue({
       ...submission,
@@ -226,6 +268,8 @@ describe('PaymentSubmissionsService', () => {
           source: 'SUBMISSION',
           submissionId: 'sub-1',
           amount: submission.amount,
+          method: PaymentMethod.ONLINE,
+          destinationId: 'dest-1',
         }) as object,
       }),
     );
@@ -260,7 +304,6 @@ describe('PaymentSubmissionsService', () => {
     tx.payment.aggregate
       .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(0) } })
       .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(40) } });
-    tx.paymentDestination.findFirst.mockResolvedValue({ method: 'GCASH' });
     tx.payment.create.mockResolvedValue({ id: 'pay-1' });
     tx.paymentSubmission.update.mockResolvedValue({
       ...submission,
@@ -281,7 +324,6 @@ describe('PaymentSubmissionsService', () => {
     tx.payment.aggregate
       .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(0) } })
       .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(40) } });
-    tx.paymentDestination.findFirst.mockResolvedValue({ method: 'GCASH' });
     tx.payment.create.mockResolvedValue({ id: 'pay-1' });
     tx.paymentSubmission.update.mockResolvedValue({
       ...submission,
@@ -309,7 +351,6 @@ describe('PaymentSubmissionsService', () => {
     tx.payment.aggregate
       .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(0) } })
       .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(100) } });
-    tx.paymentDestination.findFirst.mockResolvedValue({ method: 'GCASH' });
     tx.payment.create.mockResolvedValue({ id: 'pay-1' });
     tx.paymentSubmission.update.mockResolvedValue({
       ...full,

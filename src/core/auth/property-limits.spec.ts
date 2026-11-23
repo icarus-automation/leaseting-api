@@ -232,7 +232,8 @@ function portfolio() {
   const destination = (id: string, propertyId: string | null) => ({
     id,
     displayName: id,
-    method: 'GCASH',
+    type: 'E_WALLET',
+    providerName: 'GCash',
     accountName: 'Brickstone Realty',
     accountNumber: '0917',
     qrImageKey: 'qr',
@@ -375,7 +376,13 @@ describe('property limits', () => {
       await expect(
         refusalCode(
           services.destinations.createDestination(
-            { displayName: 'Bank', method: 'BANK_TRANSFER', accountName: 'Realty', accountNumber: '1' } as never,
+            {
+              displayName: 'Bank',
+              type: 'BANK_TRANSFER',
+              providerName: 'BDO',
+              accountName: 'Realty',
+              accountNumber: '1',
+            } as never,
             {} as Express.Multer.File,
           ),
         ),

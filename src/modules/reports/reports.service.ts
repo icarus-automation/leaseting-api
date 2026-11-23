@@ -16,7 +16,7 @@ import {
   billTypeLabel,
   fullName,
   paymentMemo,
-  paymentMethodLabel,
+  paymentMethodWithDestination,
   toDateOnly,
   unitLabel,
 } from './report-format.util';
@@ -213,6 +213,7 @@ export class ReportsService {
         amount: true,
         paidOn: true,
         method: true,
+        destination: { select: { displayName: true } },
         referenceNo: true,
         notes: true,
         bill: {
@@ -234,7 +235,7 @@ export class ReportsService {
         row: {
           id: payment.id,
           date: toDateOnly(payment.paidOn),
-          kind: paymentMethodLabel(payment.method),
+          kind: paymentMethodWithDestination(payment.method, payment.destination?.displayName),
           memo: paymentMemo(payment.notes, payment.bill.type, payment.bill.billingPeriod),
           unitLabel: unitLabel(unit.unitNo, unit.property.name),
           amount: payment.amount.toFixed(2),

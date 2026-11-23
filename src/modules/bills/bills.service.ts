@@ -19,7 +19,7 @@ import {
 } from './bill-source';
 import { MANUAL_BILL_TYPE_MESSAGE, billLabel } from './bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from './confirmed-payment.const';
-import { PaymentResponse, toPaymentResponse } from './payments.service';
+import { PAYMENT_DESTINATION_INCLUDE, PaymentResponse, toPaymentResponse } from './payments.service';
 import {
   UTILITY_BILL_TYPES,
   assertUtilityBillType,
@@ -330,7 +330,10 @@ export class BillsService {
   async getBill(id: string): Promise<BillDetail> {
     const bill = await this.tenantPrisma.client.bill.findFirst({
       where: { id },
-      include: { ...billDetailLeaseSelect, payments: { orderBy: { paidOn: 'desc' as const } } },
+      include: {
+        ...billDetailLeaseSelect,
+        payments: { orderBy: { paidOn: 'desc' as const }, include: PAYMENT_DESTINATION_INCLUDE },
+      },
     });
     if (!bill) throw new NotFoundException('Bill not found');
     await this.propertyScope.assertProperty(billSourceUnit(bill).property.id);

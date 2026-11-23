@@ -82,7 +82,7 @@ The response matches the GET body. This call does not change an existing pass or
 
 `holderName` is required when the pass is not linked. A `leaseId` or an `ownershipId` fills the holder name and contact from that resident when those fields are omitted. Send at most one of the two ids. The lease or ownership must be at `propertyId`.
 
-`destinationId` is optional. Omit it to record cash. When set, it must be an enabled destination for the property, or an organization destination when the property has none. The payment stores that destination's method and display name.
+`method` is `CASH`, `CHECK`, or `ONLINE`. `ONLINE` needs a `destinationId`: an enabled destination for the property, or an organization destination when the property has none. `CHECK` takes optional `checkNumber`, `checkBank`, and `checkDate`. The payment stores the destination's display name. Leaving `method` out keeps the older behaviour: a `destinationId` means `ONLINE` and none means `CASH`. The rules and errors are in [fe-payment-methods-api.md](fe-payment-methods-api.md).
 
 An attendant sends `shiftId` for their own open shift at this property. Staff omit `shiftId`.
 
@@ -130,6 +130,9 @@ A vehicle type with no price is rejected. A second open pass for the same proper
       "method": "CASH",
       "destinationId": null,
       "destinationName": null,
+      "checkNumber": null,
+      "checkBank": null,
+      "checkDate": null,
       "takenById": "aa0e1f22-3b4c-4d5e-8f60-718293a4b5c6",
       "shiftId": null,
       "billId": null,
@@ -142,7 +145,7 @@ A vehicle type with no price is rejected. A second open pass for the same proper
 }
 ```
 
-`method` is `CASH`, `BANK_TRANSFER`, `GCASH`, `CHECK`, or `OTHER`. `valid` is false when the pass has ended or the reason would be `lapsed`.
+`method` is `CASH`, `CHECK`, or `ONLINE`. `valid` is false when the pass has ended or the reason would be `lapsed`.
 
 `autoRenew` is always false on a pass with no lease or ownership, since such a pass never gets a bill. A payment's `billId` is set when the month was paid through the pass's bill (see Pass bills). `openBills` lists the pass's unpaid PARKING_PASS bills, oldest due first:
 
@@ -166,10 +169,10 @@ A vehicle type with no price is rejected. A second open pass for the same proper
 `POST /parking-passes/:id/renewals`
 
 ```json
-{ "destinationId": "d1e2f3a4-b5c6-4789-8d0e-1f2a3b4c5d6e" }
+{ "method": "ONLINE", "destinationId": "d1e2f3a4-b5c6-4789-8d0e-1f2a3b4c5d6e" }
 ```
 
-Both fields are optional. Cash omits `destinationId`. An attendant includes `shiftId`. The response is the pass body with the new payment and the new `paidUntil`.
+The payment fields are the same as for a sale, and all are optional (no method and no destination is cash). An attendant includes `shiftId`. The response is the pass body with the new payment and the new `paidUntil`.
 
 ## Plate check
 

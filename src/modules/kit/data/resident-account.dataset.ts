@@ -5,7 +5,7 @@ import { fetchOutstandingBills } from '../../reports/receivables.query';
 import {
   billTypeLabel,
   fullName,
-  paymentMethodLabel,
+  paymentMethodWithDestination,
 } from '../../reports/report-format.util';
 import { formatValue } from './dataset-format.util';
 import { nameWhere, searchSchema } from './dataset-search.util';
@@ -97,6 +97,7 @@ export const residentAccountDataset = defineDataset({
           amount: true,
           paidOn: true,
           method: true,
+          destination: { select: { displayName: true } },
           referenceNo: true,
           bill: { select: { type: true, dueDate: true } },
         },
@@ -144,7 +145,7 @@ export const residentAccountDataset = defineDataset({
       paymentAmount: payment.amount.toNumber(),
       billType: billTypeLabel(payment.bill.type),
       billDueDate: payment.bill.dueDate,
-      method: paymentMethodLabel(payment.method),
+      method: paymentMethodWithDestination(payment.method, payment.destination?.displayName),
       referenceNo: payment.referenceNo,
     }));
   },

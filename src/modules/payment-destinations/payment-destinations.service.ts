@@ -1,5 +1,5 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { PaymentDestination } from '@prisma/client';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { PaymentDestination, PaymentDestinationType, PaymentMethod } from '@prisma/client';
 
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -9,13 +9,32 @@ import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { CreatePaymentDestinationDTO } from './dto/create-payment-destination.dto';
 import { ReorderPaymentDestinationsDTO } from './dto/reorder-payment-destinations.dto';
 import { UpdatePaymentDestinationDTO } from './dto/update-payment-destination.dto';
+import {
+  assertPaymentMethodShape,
+  checkDetailsOf,
+  destinationFieldsFor,
+  PAYMENT_METHOD_ERRORS,
+  type CheckDetails,
+  type PaymentMethodInput,
+  type StoredDestinationFields,
+} from './payment-method.rules';
+
+const PROVIDER_REQUIRED = 'Name the provider, such as GCash, Maya, BDO, or USDT.';
+const DISPLAY_NAME_REQUIRED = 'Give the destination a display name.';
 
 export interface PaymentDestinationResponse {
   id: string;
   displayName: string;
-  method: PaymentDestination['method'];
-  accountName: string;
-  accountNumber: string;
+  type: PaymentDestinationType;
+  providerName: string;
+  /** Bank and e-wallet only; null for crypto. */
+  accountName: string | null;
+  /** Bank and e-wallet only; null for crypto. */
+  accountNumber: string | null;
+  /** Crypto only, such as TRC20. */
+  network: string | null;
+  /** Crypto only. */
+  walletAddress: string | null;
   instructions: string | null;
   isEnabled: boolean;
   displayOrder: number;
@@ -24,13 +43,69 @@ export interface PaymentDestinationResponse {
   updatedAt: Date;
 }
 
+/**
+ * What residents get. Residence Care builds released before destination types parse
+ * `method`, `accountName`, and `accountNumber` as required strings, so they stay
+ * filled for every type: crypto shows its provider and network as the account name
+ * and its wallet address as the number to copy.
+ */
+export interface ResidentDestinationResponse extends PaymentDestinationResponse {
+  accountName: string;
+  accountNumber: string;
+  /** @deprecated Same value as `type`. Kept for Residence Care builds that still require it. */
+  method: PaymentDestinationType;
+}
+
+/** The destination an ONLINE payment went to, as payment history shows it. */
+export interface PaymentDestinationSummary {
+  id: string;
+  displayName: string;
+  type: PaymentDestinationType;
+  providerName: string;
+}
+
+export const PAYMENT_DESTINATION_SUMMARY_SELECT = {
+  id: true,
+  displayName: true,
+  type: true,
+  providerName: true,
+} as const;
+
+export interface ResolvedPaymentMethod extends CheckDetails {
+  method: PaymentMethod;
+  /** Set for ONLINE only. */
+  destination: PaymentDestinationResponse | null;
+}
+
+type DestinationAccount = Pick<
+  PaymentDestination,
+  'type' | 'providerName' | 'accountName' | 'accountNumber' | 'network' | 'walletAddress'
+>;
+
+/**
+ * The two lines a resident pays to: account name and number for a bank or e-wallet,
+ * provider and network plus the wallet address for crypto. Submissions keep a copy.
+ */
+export function destinationPayee(destination: DestinationAccount): { accountName: string; accountNumber: string } {
+  if (destination.type === PaymentDestinationType.CRYPTO) {
+    return {
+      accountName: `${destination.providerName} · ${destination.network ?? ''}`.trim(),
+      accountNumber: destination.walletAddress ?? '',
+    };
+  }
+  return { accountName: destination.accountName ?? '', accountNumber: destination.accountNumber ?? '' };
+}
+
 export function toDestinationResponse(destination: PaymentDestination): PaymentDestinationResponse {
   return {
     id: destination.id,
     displayName: destination.displayName,
-    method: destination.method,
+    type: destination.type,
+    providerName: destination.providerName,
     accountName: destination.accountName,
     accountNumber: destination.accountNumber,
+    network: destination.network,
+    walletAddress: destination.walletAddress,
     instructions: destination.instructions,
     isEnabled: destination.isEnabled,
     displayOrder: destination.displayOrder,
@@ -38,6 +113,16 @@ export function toDestinationResponse(destination: PaymentDestination): PaymentD
     createdAt: destination.createdAt,
     updatedAt: destination.updatedAt,
   };
+}
+
+export function toResidentDestinationResponse(destination: PaymentDestinationResponse): ResidentDestinationResponse {
+  return { ...destination, ...destinationPayee(destination), method: destination.type };
+}
+
+function requiredText(value: string, message: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) throw new BadRequestException(message);
+  return trimmed;
 }
 
 @Injectable()
@@ -83,21 +168,40 @@ export class PaymentDestinationsService {
     return orgRows.map(toDestinationResponse);
   }
 
+  /**
+   * Checks how staff say money was received at a property. ONLINE must name an enabled
+   * destination that property offers (its own, or the organization's when it has none);
+   * CASH and CHECK name none, and only CHECK keeps check details.
+   */
+  async resolvePaymentMethod(propertyId: string, input: PaymentMethodInput): Promise<ResolvedPaymentMethod> {
+    assertPaymentMethodShape(input);
+    const check = checkDetailsOf(input);
+    if (input.method !== PaymentMethod.ONLINE) return { method: input.method, destination: null, ...check };
+
+    const available = await this.getEffectiveDestinations(propertyId);
+    const destination = available.find((row) => row.id === input.destinationId);
+    if (!destination) throw new BadRequestException(PAYMENT_METHOD_ERRORS.destinationUnavailable);
+    return { method: PaymentMethod.ONLINE, destination, ...check };
+  }
+
   async createDestination(
     body: CreatePaymentDestinationDTO,
     qrImage: Express.Multer.File,
   ): Promise<PaymentDestinationResponse> {
     await this.assertCanPlaceAt(body.propertyId ?? null);
+    const displayName = requiredText(body.displayName, DISPLAY_NAME_REQUIRED);
+    const providerName = requiredText(body.providerName, PROVIDER_REQUIRED);
+    const account = destinationFieldsFor(body);
     if (body.propertyId) await this.requireProperty(body.propertyId);
     const qrImageKey = await this.storage.uploadObject(qrImage, 'payment-destination-qr');
     try {
       const destination = await this.tenantPrisma.client.paymentDestination.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
-          displayName: body.displayName.trim(),
-          method: body.method,
-          accountName: body.accountName.trim(),
-          accountNumber: body.accountNumber.trim(),
+          displayName,
+          type: body.type,
+          providerName,
+          ...account,
           instructions: body.instructions?.trim() || null,
           propertyId: body.propertyId ?? null,
           displayOrder: body.displayOrder ?? 0,
@@ -120,6 +224,11 @@ export class PaymentDestinationsService {
     await this.assertCanPlaceAt(existing.propertyId);
     if (body.propertyId !== undefined) await this.assertCanPlaceAt(body.propertyId);
     if (body.propertyId) await this.requireProperty(body.propertyId);
+    const account = this.updatedAccountFields(existing, body);
+    const displayName =
+      body.displayName === undefined ? undefined : requiredText(body.displayName, DISPLAY_NAME_REQUIRED);
+    const providerName =
+      body.providerName === undefined ? undefined : requiredText(body.providerName, PROVIDER_REQUIRED);
 
     let qrImageKey: string | undefined;
     if (qrImage) {
@@ -130,10 +239,10 @@ export class PaymentDestinationsService {
       const destination = await this.tenantPrisma.client.paymentDestination.update({
         where: { id },
         data: {
-          displayName: body.displayName?.trim(),
-          method: body.method,
-          accountName: body.accountName?.trim(),
-          accountNumber: body.accountNumber?.trim(),
+          displayName,
+          type: body.type,
+          providerName,
+          ...account,
           instructions: body.instructions === undefined ? undefined : body.instructions.trim() || null,
           propertyId: body.propertyId === undefined ? undefined : body.propertyId,
           displayOrder: body.displayOrder,
@@ -168,6 +277,28 @@ export class PaymentDestinationsService {
       }
     });
     return this.getAllDestinations();
+  }
+
+  /**
+   * An edit that touches the type or any account field is checked against the type the
+   * destination ends up with; fields it leaves out keep their stored values. Untouched,
+   * the stored fields stand.
+   */
+  private updatedAccountFields(
+    existing: PaymentDestination,
+    body: UpdatePaymentDestinationDTO,
+  ): Partial<StoredDestinationFields> {
+    const touched = [body.type, body.accountName, body.accountNumber, body.network, body.walletAddress].some(
+      (value) => value !== undefined,
+    );
+    if (!touched) return {};
+    return destinationFieldsFor({
+      type: body.type ?? existing.type,
+      accountName: body.accountName ?? existing.accountName,
+      accountNumber: body.accountNumber ?? existing.accountNumber,
+      network: body.network ?? existing.network,
+      walletAddress: body.walletAddress ?? existing.walletAddress,
+    });
   }
 
   /**

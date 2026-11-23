@@ -1,4 +1,4 @@
-import { ParkingShiftStatus, PaymentMethod, PaymentSource, Prisma } from '@prisma/client';
+import { ParkingShiftStatus, PaymentDestinationType, PaymentMethod, PaymentSource, Prisma } from '@prisma/client';
 
 import { PARKING_ATTENDANT_ROLE } from '../../src/core/auth/organization-roles';
 import { addDaysUtc } from '../../src/modules/bills/billing-period.util';
@@ -67,8 +67,8 @@ interface PassSeedContext {
   vehicleTypeIdByName: Map<string, string>;
   leases: { id: string; residentId: string; name: string; contact: string | null }[];
   openShift: { id: string; attendantId: string } | null;
-  /** An enabled destination the property offers, for the office e-wallet sale. */
-  wallet: { id: string; displayName: string; method: PaymentMethod } | null;
+  /** An enabled e-wallet destination the property offers, for the office online sale. */
+  wallet: { id: string; displayName: string } | null;
 }
 
 export async function ensureParkingPasses(tx: Tx, organizationId: string, now: Date = new Date()): Promise<void> {
@@ -144,11 +144,11 @@ async function resolvePassContext(tx: Tx, organizationId: string, now: Date): Pr
       where: {
         organizationId,
         isEnabled: true,
-        method: { not: PaymentMethod.CASH },
+        type: PaymentDestinationType.E_WALLET,
         OR: [{ propertyId: terminal.propertyId }, { propertyId: null }],
       },
       orderBy: { displayOrder: 'asc' },
-      select: { id: true, displayName: true, method: true },
+      select: { id: true, displayName: true },
     }),
   ]);
   const vehicleTypeIdByName = new Map(vehicleTypes.map((type) => [type.name, type.id]));
@@ -205,7 +205,7 @@ async function seedPass(tx: Tx, context: PassSeedContext, planned: PlannedPass):
           amount,
           periodStart: soldOn,
           periodEnd,
-          method: destination ? destination.method : PaymentMethod.CASH,
+          method: destination ? PaymentMethod.ONLINE : PaymentMethod.CASH,
           destinationId: destination?.id ?? null,
           destinationName: destination?.displayName ?? null,
           takenById: onShift?.attendantId ?? context.adminId,
@@ -248,7 +248,10 @@ async function seedPass(tx: Tx, context: PassSeedContext, planned: PlannedPass):
   if (!planned.ended) await syncParkingPassBills(tx, pass.id, context.today);
 }
 
-/** A staff GCash payment on the pass's waiting bill, settled through the same path the app uses. */
+/**
+ * A staff online payment on the pass's waiting bill, to the office e-wallet, settled through
+ * the same path the app uses. Without a wallet destination it is taken as cash.
+ */
 async function payFirstBill(tx: Tx, context: PassSeedContext, passId: string, paidOn: Date): Promise<void> {
   const bill = await tx.bill.findFirst({
     where: { parkingPassId: passId, status: 'UNPAID' },
@@ -263,9 +266,12 @@ async function payFirstBill(tx: Tx, context: PassSeedContext, passId: string, pa
       billId: bill.id,
       amount: bill.amount,
       paidOn,
-      method: PaymentMethod.GCASH,
-      referenceNo: 'GC-PASS-0001',
-      notes: 'Parking pass month paid by GCash at the office',
+      method: context.wallet ? PaymentMethod.ONLINE : PaymentMethod.CASH,
+      destinationId: context.wallet?.id ?? null,
+      referenceNo: context.wallet ? 'MAYA-PASS-0001' : null,
+      notes: context.wallet
+        ? `Parking pass month sent to ${context.wallet.displayName} at the office`
+        : 'Parking pass month paid in cash at the office',
       source: PaymentSource.STAFF,
       createdByUserId: context.adminId,
       createdAt: paidAt,

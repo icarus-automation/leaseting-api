@@ -3,7 +3,18 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { BillStatus, BillType, LateFeeBasis, PaymentMethod, PricingBasis, Prisma, PropertyMode, ResidentAccountStatus } from '@prisma/client';
+import {
+  BillStatus,
+  BillType,
+  LateFeeBasis,
+  PaymentDestinationType,
+  PaymentMethod,
+  PricingBasis,
+  Prisma,
+  PropertyMode,
+  ResidentAccountStatus,
+} from '@prisma/client';
+import sharp from 'sharp';
 
 import { billSourceOf, billSourceUnitWhere, ownershipBillSource } from '../../src/modules/bills/bill-source';
 import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.util';
@@ -212,9 +223,33 @@ const ELECTRICITY_CYCLES: ProviderCycle[] = [
 
 const SEED_MAYA_QR_PATH = join(process.cwd(), 'prisma', 'seeds', 'assets', 'maya-qr.png');
 
-async function uploadSeedMayaQr(): Promise<string> {
-  const key = `payment-destination-qr/maya-${randomUUID()}.png`;
-  const body = await readFile(SEED_MAYA_QR_PATH);
+const SEED_BDO_ACCOUNT = { accountName: 'Brickstone Boarding House', accountNumber: '0034 5678 9012' };
+const SEED_USDT_WALLET = { network: 'TRC20', walletAddress: 'TQ5n8Lxk2VbP7sWm3hRfYd9cJ1aE6uZoKt' };
+
+/**
+ * A plainly labelled stand-in for destinations the seed has no real QR for, so nobody
+ * mistakes it for a scannable code. Staff replace it from the destination's Edit.
+ */
+async function sampleQrPng(label: string): Promise<Buffer> {
+  const finder = (x: number, y: number) =>
+    `<rect x="${x}" y="${y}" width="84" height="84" fill="#111"/>` +
+    `<rect x="${x + 12}" y="${y + 12}" width="60" height="60" fill="#fff"/>` +
+    `<rect x="${x + 24}" y="${y + 24}" width="36" height="36" fill="#111"/>`;
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="360" height="360">' +
+    '<rect width="360" height="360" fill="#fff"/>' +
+    finder(24, 24) +
+    finder(252, 24) +
+    finder(24, 252) +
+    '<text x="180" y="176" font-family="Arial, sans-serif" font-size="22" font-weight="700" text-anchor="middle" fill="#111">Sample QR</text>' +
+    `<text x="180" y="206" font-family="Arial, sans-serif" font-size="16" text-anchor="middle" fill="#555">${label}</text>` +
+    '</svg>';
+  return sharp(Buffer.from(svg)).png().toBuffer();
+}
+
+/** Each destination gets its own object: replacing one QR deletes only that destination's image. */
+async function uploadSeedQr(name: string, body: Buffer): Promise<string> {
+  const key = `payment-destination-qr/${name}-${randomUUID()}.png`;
   const s3 = new S3Client({
     region: 'auto',
     endpoint: `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
@@ -299,7 +334,11 @@ export async function seedProdData(): Promise<void> {
     ace: addDaysUtc(today, DEMO_RENT_DUE_OFFSET_DAYS.aceDueToday),
   };
 
-  const qrImageKey = await uploadSeedMayaQr();
+  const qrImageKeys = {
+    maya: await uploadSeedQr('maya', await readFile(SEED_MAYA_QR_PATH)),
+    bdo: await uploadSeedQr('bdo', await sampleQrPng('BDO · replace in Edit')),
+    usdt: await uploadSeedQr('usdt', await sampleQrPng('USDT · replace in Edit')),
+  };
 
   await prisma.$transaction(async (tx) => {
     const ctx: SeedContext = { tx, organizationId: organization.id };
@@ -359,19 +398,43 @@ export async function seedProdData(): Promise<void> {
       });
     }
 
-    await tx.paymentDestination.create({
+    // Organization fallbacks, one of each destination type: residents of every property see them.
+    const destinationBase = { organizationId: organization.id, isEnabled: true, propertyId: null, createdAt: opened };
+    const maya = await tx.paymentDestination.create({
       data: {
-        organizationId: organization.id,
+        ...destinationBase,
         displayName: 'Brickstone Maya',
-        method: PaymentMethod.OTHER,
+        type: PaymentDestinationType.E_WALLET,
+        providerName: 'Maya',
         accountName: 'Ace Gabriel Pasiliao',
         accountNumber: '09917897907',
         instructions: null,
-        isEnabled: true,
         displayOrder: 0,
-        propertyId: null,
-        qrImageKey,
-        createdAt: opened,
+        qrImageKey: qrImageKeys.maya,
+      },
+    });
+    const bdo = await tx.paymentDestination.create({
+      data: {
+        ...destinationBase,
+        displayName: 'BDO Savings',
+        type: PaymentDestinationType.BANK_TRANSFER,
+        providerName: 'BDO',
+        ...SEED_BDO_ACCOUNT,
+        instructions: 'Use your unit number as the transfer note.',
+        displayOrder: 1,
+        qrImageKey: qrImageKeys.bdo,
+      },
+    });
+    const usdt = await tx.paymentDestination.create({
+      data: {
+        ...destinationBase,
+        displayName: 'USDT (TRC20)',
+        type: PaymentDestinationType.CRYPTO,
+        providerName: 'USDT',
+        ...SEED_USDT_WALLET,
+        instructions: 'Send USDT on the TRC20 network only. Other networks are lost.',
+        displayOrder: 2,
+        qrImageKey: qrImageKeys.usdt,
       },
     });
 
@@ -459,7 +522,7 @@ export async function seedProdData(): Promise<void> {
       mariaPeriods,
       today,
       rentStatesEndingWith(mariaPeriods, DEMO_RENT_PATTERNS.late, 'unpaid'),
-      { method: PaymentMethod.GCASH, referenceNo: 'GC-8842013' },
+      { method: PaymentMethod.ONLINE, destinationId: maya.id, referenceNo: 'MAYA-8842013' },
     );
     const mariaPeriod = periodOf(demoRentDueDates.maria);
     await billElectricity(
@@ -523,7 +586,7 @@ export async function seedProdData(): Promise<void> {
       laurenPeriods,
       today,
       rentStatesEndingWith(laurenPeriods, DEMO_RENT_PATTERNS.stable, { lateBy: -1 }),
-      { method: PaymentMethod.BANK_TRANSFER, referenceNo: 'BPI-449021' },
+      { method: PaymentMethod.ONLINE, destinationId: bdo.id, referenceNo: 'BDO-449021' },
     );
     await provisionResidenceCare(
       tx,
@@ -560,7 +623,7 @@ export async function seedProdData(): Promise<void> {
       anaPeriods,
       today,
       rentStatesEndingWith(anaPeriods, [], 'unpaid'),
-      { method: PaymentMethod.GCASH, referenceNo: 'GC-9120744' },
+      { method: PaymentMethod.CHECK, check: { bank: 'BPI', numberPrefix: 'CHK-' } },
     );
     await provisionResidenceCare(tx, organization.id, ana, 'ana.reyes@gmail.com', 'ana104rent');
 
@@ -587,7 +650,7 @@ export async function seedProdData(): Promise<void> {
       markPeriods,
       today,
       rentStatesEndingWith(markPeriods, DEMO_RENT_PATTERNS.drift, { partial: 2000 }),
-      { method: PaymentMethod.GCASH, referenceNo: 'GC-9330188' },
+      { method: PaymentMethod.ONLINE, destinationId: usdt.id, referenceNo: 'TRX-9330188' },
     );
     await billElectricity(
       markLease,
@@ -605,7 +668,7 @@ export async function seedProdData(): Promise<void> {
       lastName: 'Pasiliao',
       email: 'acegabriel0809@gmail.com',
       contactNo: '09178090809',
-      notes: 'Residence Care tester. Pays via GCash.',
+      notes: 'Residence Care tester. Pays via Maya.',
       createdAt: aceStart,
     });
     const aceLease = await createLease({
@@ -623,7 +686,7 @@ export async function seedProdData(): Promise<void> {
       acePeriods,
       today,
       rentStatesEndingWith(acePeriods, [], 'unpaid'),
-      { method: PaymentMethod.GCASH, referenceNo: 'GC-ACE001' },
+      { method: PaymentMethod.ONLINE, destinationId: maya.id, referenceNo: 'MAYA-ACE001' },
     );
     const acePeriod = periodOf(demoRentDueDates.ace);
     await billElectricity(
@@ -654,7 +717,8 @@ export async function seedProdData(): Promise<void> {
   console.log('  101/107/108 vacant · 105 Payment drift · 106 Stable');
   console.log('  Utility billing: 103 electricity not billed (own meter) · 104 water not billed (in the rent)');
   console.log('  Rooms are priced 4,200 to 5,000 a month, and electricity is split off the house bill.');
-  console.log('  Organization Maya destination and QR image seeded for Ace Gabriel Pasiliao.');
+  console.log('  Destinations (organization fallback): Brickstone Maya (e-wallet), BDO Savings (bank), USDT (TRC20, crypto).');
+  console.log('  Rent is paid online to Maya (102, 106), BDO (103), and USDT (105), by check (104), and utilities in cash.');
   console.log('  Staff login: admin@leaseting.com / admin123');
   console.log('  Residence Care: acegabriel0809@gmail.com / pogingace');
   console.log('  Other portal passwords: maria102rent · lauren103rent · ana104rent · mark105rent');

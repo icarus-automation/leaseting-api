@@ -36,7 +36,7 @@ import {
   MaintenanceRequestResponse,
   MaintenanceRequestsService,
 } from '../maintenance-requests/maintenance-requests.service';
-import { PaymentDestinationResponse } from '../payment-destinations/payment-destinations.service';
+import { ResidentDestinationResponse } from '../payment-destinations/payment-destinations.service';
 import { CreatePaymentSubmissionDTO } from '../payment-submissions/dto/create-payment-submission.dto';
 import { PaymentSubmissionResponse } from '../payment-submissions/payment-submissions.service';
 import { ChangePortalPasswordDTO } from './dto/change-portal-password.dto';
@@ -97,7 +97,7 @@ export class PortalController {
   @Get('bills/:billId/destinations')
   async getBillDestinations(
     @Param('billId', ParseUUIDPipe) billId: string,
-  ): Promise<PaymentDestinationResponse[]> {
+  ): Promise<ResidentDestinationResponse[]> {
     const ctx = await this.portalSession.requireAccount();
     return this.portal.getDestinationsForBill(ctx, billId);
   }

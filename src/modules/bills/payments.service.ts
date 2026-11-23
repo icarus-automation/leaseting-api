@@ -24,6 +24,11 @@ import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { rentOverdueKey } from '../kit/rules/kit-event.util';
 import { reopenParkingPassBill, settleParkingPassBill } from '../parking-passes/parking-pass-billing';
+import {
+  PAYMENT_DESTINATION_SUMMARY_SELECT,
+  PaymentDestinationsService,
+  type PaymentDestinationSummary,
+} from '../payment-destinations/payment-destinations.service';
 import { CreatePaymentDTO } from './dto/create-payment.dto';
 import { VoidPaymentDTO } from './dto/void-payment.dto';
 
@@ -98,11 +103,24 @@ export async function recomputeBillSettlement(
   }
 }
 
+/** Include on any payment read that is turned into a PaymentResponse. */
+export const PAYMENT_DESTINATION_INCLUDE = {
+  destination: { select: PAYMENT_DESTINATION_SUMMARY_SELECT },
+} as const;
+
+export type PaymentWithDestination = Payment & { destination?: PaymentDestinationSummary | null };
+
 export interface PaymentResponse {
   id: string;
   amount: Prisma.Decimal;
   paidOn: Date;
   method: Payment['method'];
+  /** Set on ONLINE payments; null on cash, check, and online payments recorded before destinations were linked. */
+  destinationId: string | null;
+  destination: PaymentDestinationSummary | null;
+  checkNumber: string | null;
+  checkBank: string | null;
+  checkDate: Date | null;
   referenceNo: string | null;
   notes: string | null;
   hasReceipt: boolean;
@@ -116,12 +134,17 @@ export interface PaymentResponse {
   createdAt: Date;
 }
 
-export function toPaymentResponse(payment: Payment): PaymentResponse {
+export function toPaymentResponse(payment: PaymentWithDestination): PaymentResponse {
   return {
     id: payment.id,
     amount: payment.amount,
     paidOn: payment.paidOn,
     method: payment.method,
+    destinationId: payment.destinationId,
+    destination: payment.destination ?? null,
+    checkNumber: payment.checkNumber,
+    checkBank: payment.checkBank,
+    checkDate: payment.checkDate,
     referenceNo: payment.referenceNo,
     notes: payment.notes,
     hasReceipt: Boolean(payment.receiptKey),
@@ -143,6 +166,7 @@ export class PaymentsService {
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
     private readonly propertyScope: PropertyScopeService,
+    private readonly destinations: PaymentDestinationsService,
   ) {}
 
   async recordPayment(
@@ -156,10 +180,12 @@ export class PaymentsService {
 
     const bill = await this.tenantPrisma.client.bill.findFirst({ where: { id: billId }, include: billPropertySelect });
     if (!bill) throw new NotFoundException('Bill not found');
-    await this.propertyScope.assertProperty(billSourceUnit(bill).propertyId);
+    const propertyId = billSourceUnit(bill).propertyId;
+    await this.propertyScope.assertProperty(propertyId);
     if (bill.status === BillStatus.PAID) {
       throw new ConflictException('Bill is already settled');
     }
+    const collected = await this.destinations.resolvePaymentMethod(propertyId, body);
 
     const receiptKey = receipt ? await this.storage.uploadObject(receipt, 'payment-receipts') : null;
     try {
@@ -178,13 +204,18 @@ export class PaymentsService {
             billId,
             amount,
             paidOn: new Date(body.paidOn),
-            method: body.method,
+            method: collected.method,
+            destinationId: collected.destination?.id ?? null,
+            checkNumber: collected.checkNumber,
+            checkBank: collected.checkBank,
+            checkDate: collected.checkDate,
             referenceNo: body.referenceNo?.trim() || null,
             notes: memo,
             receiptKey,
             source: PaymentSource.STAFF,
             createdByUserId: actorUserId,
           },
+          include: PAYMENT_DESTINATION_INCLUDE,
         });
 
         await recomputeBillSettlement(tx, billId);
@@ -208,6 +239,7 @@ export class PaymentsService {
     const payments = await this.tenantPrisma.client.payment.findMany({
       where: { billId },
       orderBy: { paidOn: 'desc' },
+      include: PAYMENT_DESTINATION_INCLUDE,
     });
     return payments.map(toPaymentResponse);
   }
@@ -245,6 +277,7 @@ export class PaymentsService {
           voidedByUserId: actorUserId,
           voidReason: reason,
         },
+        include: PAYMENT_DESTINATION_INCLUDE,
       });
       await recomputeBillSettlement(tx, existing.billId);
       return updated;

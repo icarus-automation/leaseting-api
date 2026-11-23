@@ -1,8 +1,9 @@
-import { PaymentMethod } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsDateString, IsEnum, IsNumber, IsOptional, IsString, MaxLength, Min, MinLength } from 'class-validator';
+import { IsDateString, IsNumber, IsOptional, IsString, MaxLength, Min, MinLength } from 'class-validator';
 
-export class CreatePaymentDTO {
+import { PaymentMethodFieldsDTO } from '../../payment-destinations/dto/payment-method-fields.dto';
+
+export class CreatePaymentDTO extends PaymentMethodFieldsDTO {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)
@@ -10,9 +11,6 @@ export class CreatePaymentDTO {
 
   @IsDateString()
   paidOn!: string;
-
-  @IsEnum(PaymentMethod)
-  method!: PaymentMethod;
 
   @IsOptional()
   @IsString()

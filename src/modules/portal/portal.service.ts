@@ -17,10 +17,11 @@ import { dateOnlyToday } from '../../common/utils/date.util';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
-import { toPaymentResponse, type PaymentResponse } from '../bills/payments.service';
+import { PAYMENT_DESTINATION_INCLUDE, toPaymentResponse, type PaymentResponse } from '../bills/payments.service';
 import {
-  PaymentDestinationResponse,
   PaymentDestinationsService,
+  ResidentDestinationResponse,
+  toResidentDestinationResponse,
 } from '../payment-destinations/payment-destinations.service';
 import {
   PaymentSubmissionResponse,
@@ -337,8 +338,11 @@ export class PortalService {
     const bill = await this.tenantPrisma.client.bill.findFirst({
       where: { id: billId, residentId: ctx.residentId },
       include: {
-        payments: { orderBy: { paidOn: 'desc' } },
-        submissions: { orderBy: { createdAt: 'desc' }, include: { payment: true } },
+        payments: { orderBy: { paidOn: 'desc' }, include: PAYMENT_DESTINATION_INCLUDE },
+        submissions: {
+          orderBy: { createdAt: 'desc' },
+          include: { payment: { include: PAYMENT_DESTINATION_INCLUDE } },
+        },
         lease: {
           select: {
             id: true,
@@ -378,13 +382,14 @@ export class PortalService {
     };
   }
 
-  async getDestinationsForBill(ctx: PortalAccountContext, billId: string): Promise<PaymentDestinationResponse[]> {
+  async getDestinationsForBill(ctx: PortalAccountContext, billId: string): Promise<ResidentDestinationResponse[]> {
     const bill = await this.tenantPrisma.client.bill.findFirst({
       where: { id: billId, residentId: ctx.residentId },
       select: billSourceUnitSelect({ propertyId: true }),
     });
     if (!bill) throw new NotFoundException('Bill not found');
-    return this.destinations.getEffectiveDestinations(billSourceUnit(bill).propertyId);
+    const destinations = await this.destinations.getEffectiveDestinations(billSourceUnit(bill).propertyId);
+    return destinations.map(toResidentDestinationResponse);
   }
 
   async getSubmissions(ctx: PortalAccountContext): Promise<PaymentSubmissionResponse[]> {
@@ -403,7 +408,7 @@ export class PortalService {
             ...billSourceUnitSelect({ unitNo: true, property: { select: { id: true, name: true } } }),
           },
         },
-        payment: true,
+        payment: { include: PAYMENT_DESTINATION_INCLUDE },
       },
     });
     return rows.map((row) => toSubmissionResponse(row));
@@ -424,7 +429,7 @@ export class PortalService {
             ...billSourceUnitSelect({ unitNo: true, property: { select: { id: true, name: true } } }),
           },
         },
-        payment: true,
+        payment: { include: PAYMENT_DESTINATION_INCLUDE },
       },
     });
     if (!row) throw new NotFoundException('Payment submission not found');
@@ -434,7 +439,7 @@ export class PortalService {
   async getPayments(ctx: PortalAccountContext): Promise<(PaymentResponse & { bill: { id: string; type: string } })[]> {
     const payments = await this.tenantPrisma.client.payment.findMany({
       where: { bill: { residentId: ctx.residentId }, voidedAt: null },
-      include: { bill: { select: { id: true, type: true } } },
+      include: { bill: { select: { id: true, type: true } }, ...PAYMENT_DESTINATION_INCLUDE },
       orderBy: { paidOn: 'desc' },
     });
     return payments.map((payment) => ({ ...toPaymentResponse(payment), bill: payment.bill }));
@@ -443,6 +448,7 @@ export class PortalService {
   async getPayment(ctx: PortalAccountContext, id: string): Promise<PaymentResponse> {
     const payment = await this.tenantPrisma.client.payment.findFirst({
       where: { id, bill: { residentId: ctx.residentId }, voidedAt: null },
+      include: PAYMENT_DESTINATION_INCLUDE,
     });
     if (!payment) throw new NotFoundException('Payment not found');
     return toPaymentResponse(payment);

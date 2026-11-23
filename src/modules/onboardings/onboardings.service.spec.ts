@@ -6,6 +6,8 @@ import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL } from './dto/onboarding-step.dto';
 import { OnboardingsService } from './onboardings.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
+import { destinationResponse, paymentDestinationsServiceFor } from '../payment-destinations/payment-destinations.fixture';
+import { PAYMENT_METHOD_ERRORS } from '../payment-destinations/payment-method.rules';
 
 describe('OnboardingsService', () => {
   const client = {
@@ -23,14 +25,17 @@ describe('OnboardingsService', () => {
     ),
   };
 
+  const effectiveDestinations = jest.fn();
   const service = new OnboardingsService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     prisma as unknown as PrismaService,
     propertyScopeServiceFor(),
+    paymentDestinationsServiceFor(effectiveDestinations),
   );
 
   const UNIT_ID = 'b3b5b111-1111-4111-8111-111111111111';
   const RESIDENT_ID = 'a1a5a111-1111-4111-8111-111111111111';
+  const DESTINATION_ID = 'd1d5d111-1111-4111-8111-111111111111';
 
   const overviewData = { unitId: UNIT_ID, startDate: '2026-08-01', endDate: '2027-08-01' };
   const termsData = {
@@ -71,6 +76,7 @@ describe('OnboardingsService', () => {
     const { property: propertyOverride, ...rest } = unitOverrides;
     client.unit.findFirst.mockResolvedValue({
       id: UNIT_ID,
+      propertyId: 'property-1',
       pricingBasis: PricingBasis.FIXED,
       floorAreaSqm: null,
       ratePerSqmOverride: null,
@@ -102,7 +108,10 @@ describe('OnboardingsService', () => {
   const billData = (): { type: string; amount: unknown; notes: string; status?: BillStatus }[] =>
     client.bill.create.mock.calls.map(([{ data }]: [{ data: never }]) => data);
 
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    effectiveDestinations.mockResolvedValue([destinationResponse({ id: DESTINATION_ID })]);
+  });
 
   describe('updateOnboardingStep', () => {
     it('404s on an unknown step key', async () => {
@@ -345,6 +354,36 @@ describe('OnboardingsService', () => {
       ).rejects.toBeInstanceOf(BadRequestException);
     });
 
+    it("checks an online move-in payment against the overview unit's property", async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.update.mockResolvedValue({ ...inProgressRow, resident: null, unit: null });
+      client.unit.findFirst.mockResolvedValue({ propertyId: 'property-1' });
+
+      await service.updateOnboardingStep('ob-1', 'move-in-payment', {
+        ...moveInData,
+        method: 'ONLINE',
+        destinationId: DESTINATION_ID,
+      });
+
+      expect(effectiveDestinations).toHaveBeenCalledWith('property-1');
+    });
+
+    it('rejects an online move-in payment without a destination the property offers', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.unit.findFirst.mockResolvedValue({ propertyId: 'property-1' });
+
+      await expect(
+        service.updateOnboardingStep('ob-1', 'move-in-payment', { ...moveInData, method: 'ONLINE' }),
+      ).rejects.toThrow(PAYMENT_METHOD_ERRORS.onlineNeedsDestination);
+      await expect(
+        service.updateOnboardingStep('ob-1', 'move-in-payment', {
+          ...moveInData,
+          method: 'ONLINE',
+          destinationId: 'b3b5b111-2222-4111-8111-111111111111',
+        }),
+      ).rejects.toThrow(PAYMENT_METHOD_ERRORS.destinationUnavailable);
+    });
+
     it('rejects an overview whose unit already has an overlapping lease', async () => {
       client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: {} });
       client.unit.findFirst.mockResolvedValue({
@@ -506,6 +545,42 @@ describe('OnboardingsService', () => {
           data: expect.objectContaining({ status: OnboardingStatus.COMPLETED, leaseId: 'lease-1' }) as object,
         }),
       );
+    });
+
+    it('records an online move-in payment with its destination', async () => {
+      const online = { ...completedState, 'move-in-payment': { completedAt: at, data: { ...moveInData, method: 'ONLINE', destinationId: DESTINATION_ID } } };
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: online });
+      mockCompletionLookups();
+
+      await service.completeOnboarding('ob-1');
+
+      expect(effectiveDestinations).toHaveBeenCalledWith('property-1');
+      expect(client.payment.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ method: 'ONLINE', destinationId: DESTINATION_ID, checkNumber: null }) as object,
+        }),
+      );
+    });
+
+    it('asks to redo the move-in payment when its destination was disabled since', async () => {
+      const online = { ...completedState, 'move-in-payment': { completedAt: at, data: { ...moveInData, method: 'ONLINE', destinationId: DESTINATION_ID } } };
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: online });
+      mockCompletionLookups();
+      effectiveDestinations.mockResolvedValue([]);
+
+      await expect(service.completeOnboarding('ob-1')).rejects.toThrow(
+        new ConflictException(`${PAYMENT_METHOD_ERRORS.destinationUnavailable} Redo the move-in payment step.`),
+      );
+      expect(client.lease.create).not.toHaveBeenCalled();
+    });
+
+    it('asks to redo a draft saved with a payment method that no longer exists', async () => {
+      const legacy = { ...completedState, 'move-in-payment': { completedAt: at, data: { ...moveInData, method: 'GCASH' } } };
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: legacy });
+      mockCompletionLookups();
+
+      await expect(service.completeOnboarding('ob-1')).rejects.toThrow('Redo the move-in payment step.');
+      expect(client.payment.create).not.toHaveBeenCalled();
     });
 
     it('leaves a partially paid deposit bill UNPAID', async () => {

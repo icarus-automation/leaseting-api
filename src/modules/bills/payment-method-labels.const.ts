@@ -1,9 +1,13 @@
-import { PaymentMethod } from '@prisma/client';
+import { PaymentDestinationType, PaymentMethod } from '@prisma/client';
 
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   [PaymentMethod.CASH]: 'Cash',
-  [PaymentMethod.BANK_TRANSFER]: 'Bank Transfer',
-  [PaymentMethod.GCASH]: 'GCash',
   [PaymentMethod.CHECK]: 'Check',
-  [PaymentMethod.OTHER]: 'Other',
+  [PaymentMethod.ONLINE]: 'Online',
+};
+
+export const PAYMENT_DESTINATION_TYPE_LABELS: Record<PaymentDestinationType, string> = {
+  [PaymentDestinationType.BANK_TRANSFER]: 'Bank transfer',
+  [PaymentDestinationType.E_WALLET]: 'E-wallet',
+  [PaymentDestinationType.CRYPTO]: 'Crypto',
 };

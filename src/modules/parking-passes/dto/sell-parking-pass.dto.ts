@@ -1,6 +1,8 @@
 import { IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 
-export class SellParkingPassDTO {
+import { PassPaymentFieldsDTO } from './pass-payment-fields.dto';
+
+export class SellParkingPassDTO extends PassPaymentFieldsDTO {
   @IsUUID()
   propertyId!: string;
 
@@ -30,12 +32,4 @@ export class SellParkingPassDTO {
   @IsOptional()
   @IsUUID()
   ownershipId?: string;
-
-  @IsOptional()
-  @IsUUID()
-  destinationId?: string;
-
-  @IsOptional()
-  @IsUUID()
-  shiftId?: string;
 }
