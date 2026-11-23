@@ -6,6 +6,8 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
+  AuditAction,
+  AuditTargetType,
   PaymentMethod,
   PaymentSource,
   PaymentSubmission,
@@ -13,6 +15,8 @@ import {
   Prisma,
 } from '@prisma/client';
 
+import { money } from '../audit-events/audit-display';
+import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -127,6 +131,7 @@ export class PaymentSubmissionsService {
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
     private readonly propertyScope: PropertyScopeService,
+    private readonly audit: AuditEventsService,
   ) {}
 
   async getAllSubmissions(query: FilterPaymentSubmissionsDTO): Promise<PaginatedResponse<PaymentSubmissionResponse>> {
@@ -278,7 +283,11 @@ export class PaymentSubmissionsService {
     return toSubmissionResponse(updated);
   }
 
-  async approveSubmission(id: string, reviewerUserId: string): Promise<PaymentSubmissionResponse> {
+  async approveSubmission(
+    id: string,
+    reviewerUserId: string,
+    actor: AuditActor | null = null,
+  ): Promise<PaymentSubmissionResponse> {
     const submission = await this.getSubmission(id);
     if (submission.status !== PaymentSubmissionStatus.PENDING_REVIEW) {
       throw new ConflictException('Submission is not awaiting review');
@@ -331,16 +340,30 @@ export class PaymentSubmissionsService {
       });
 
       await recomputeBillSettlement(tx, submission.billId);
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.PAYMENT_SUBMISSION_APPROVED,
+        actor,
+        target: { type: AuditTargetType.PAYMENT_SUBMISSION, id: approved.id, label: submission.destinationName },
+        propertyId: submissionPropertyId(submission),
+        before: { status: 'Pending review' },
+        after: { status: 'Approved', amount: money(approved.amount) },
+      });
       return { ...approved, payment };
     });
 
     return toSubmissionResponse(updated);
   }
 
-  async rejectSubmission(id: string, reason: string, reviewerUserId: string): Promise<PaymentSubmissionResponse> {
+  async rejectSubmission(
+    id: string,
+    reason: string,
+    reviewerUserId: string,
+    actor: AuditActor | null = null,
+  ): Promise<PaymentSubmissionResponse> {
     const trimmed = reason.trim();
     if (!trimmed) throw new UnprocessableEntityException('A rejection reason is required');
-    await this.getSubmission(id);
+    const submission = await this.getSubmission(id);
 
     const updated = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
       const current = await tx.paymentSubmission.findFirst({ where: { id } });
@@ -349,7 +372,7 @@ export class PaymentSubmissionsService {
         throw new ConflictException('Submission is not awaiting review');
       }
 
-      return tx.paymentSubmission.update({
+      const rejected = await tx.paymentSubmission.update({
         where: { id },
         data: {
           status: PaymentSubmissionStatus.REJECTED,
@@ -359,8 +382,23 @@ export class PaymentSubmissionsService {
         },
         include: reviewInclude,
       });
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.PAYMENT_SUBMISSION_REJECTED,
+        actor,
+        target: { type: AuditTargetType.PAYMENT_SUBMISSION, id: rejected.id, label: submission.destinationName },
+        propertyId: submissionPropertyId(submission),
+        before: { status: 'Pending review' },
+        after: { status: 'Rejected' },
+      });
+      return rejected;
     });
 
     return toSubmissionResponse(updated);
   }
+}
+
+function submissionPropertyId(submission: { bill?: SubmissionBill }): string {
+  if (!submission.bill) throw new NotFoundException('Payment submission not found');
+  return billSourceUnit(submission.bill).property.id;
 }

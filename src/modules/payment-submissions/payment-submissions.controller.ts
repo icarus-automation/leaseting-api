@@ -7,6 +7,7 @@ import { PaginatedResponse } from '../../common/responses/paginated-api.response
 import { streamPrivateObject } from '../../common/utils/private-object.util';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
+import { toAuditActor } from '../members/member-records';
 import { FilterPaymentSubmissionsDTO } from './dto/filter-payment-submissions.dto';
 import { RejectPaymentSubmissionDTO } from './dto/reject-payment-submission.dto';
 import {
@@ -54,7 +55,7 @@ export class PaymentSubmissionsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Session() session: UserSession,
   ): Promise<PaymentSubmissionResponse> {
-    return this.submissions.approveSubmission(id, session.user.id);
+    return this.submissions.approveSubmission(id, session.user.id, toAuditActor(session));
   }
 
   @Post(':id/reject')
@@ -64,6 +65,6 @@ export class PaymentSubmissionsController {
     @Body() body: RejectPaymentSubmissionDTO,
     @Session() session: UserSession,
   ): Promise<PaymentSubmissionResponse> {
-    return this.submissions.rejectSubmission(id, body.reason, session.user.id);
+    return this.submissions.rejectSubmission(id, body.reason, session.user.id, toAuditActor(session));
   }
 }

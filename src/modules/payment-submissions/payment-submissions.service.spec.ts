@@ -28,11 +28,13 @@ describe('PaymentSubmissionsService', () => {
   };
   const storage = { uploadObject: jest.fn(), deleteObject: jest.fn() };
 
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const service = new PaymentSubmissionsService(
     prisma as unknown as PrismaService,
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
     propertyScopeServiceFor(),
+    audit as never,
   );
 
   const submission = {

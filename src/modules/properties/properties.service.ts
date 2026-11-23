@@ -1,11 +1,15 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { PricingBasis, Prisma, Property, PropertyMode } from '@prisma/client';
+import { AuditAction, AuditTargetType, PricingBasis, Prisma, Property, PropertyMode } from '@prisma/client';
 
 import { constrainSourceImage } from '../../core/media/constrain-source-image';
 import { publicMediaUrl } from '../../core/media/media-registry';
 import { PaginationQueryDTO } from '../../common/dto/pagination-query.dto';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
+import { changedFields } from '../audit-events/audit-display';
+import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
+import { PrismaService } from '../../core/database/prisma.service';
+import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -60,33 +64,50 @@ export class PropertiesService {
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
     private readonly propertyScope: PropertyScopeService,
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditEventsService,
   ) {}
 
   /** Someone limited to specific properties can't add one: it would sit outside their own limits. */
-  async createProperty(body: CreatePropertyDTO, image: Express.Multer.File | undefined): Promise<PropertyResponse> {
+  async createProperty(
+    body: CreatePropertyDTO,
+    image: Express.Multer.File | undefined,
+    actor: AuditActor | null = null,
+  ): Promise<PropertyResponse> {
     await this.propertyScope.assertAllProperties();
     await this.assertActivePropertyType(body.propertyTypeId);
     const imageKey = image ? await this.storage.uploadObject(await constrainSourceImage(image), 'properties') : null;
 
     try {
-      const property = await this.tenantPrisma.client.property.create({
-        data: {
+      const property = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+        const created = await tx.property.create({
+          data: {
+            organizationId: this.tenantPrisma.organizationId,
+            name: body.name,
+            propertyTypeId: body.propertyTypeId,
+            addressLine: body.addressLine,
+            city: body.city,
+            mode: body.mode,
+            imageKey,
+            defaultRatePerSqm: body.defaultRatePerSqm ?? null,
+            duesPricingBasis: body.duesPricingBasis,
+            duesAmount: body.duesAmount ?? null,
+            duesRatePerSqm: body.duesRatePerSqm ?? null,
+            duesDueDay: body.duesDueDay,
+            billsElectricityByDefault: body.billsElectricityByDefault,
+            billsWaterByDefault: body.billsWaterByDefault,
+          },
+          include: propertyTypeInclude,
+        });
+        await this.audit.record(tx, {
           organizationId: this.tenantPrisma.organizationId,
-          name: body.name,
-          propertyTypeId: body.propertyTypeId,
-          addressLine: body.addressLine,
-          city: body.city,
-          mode: body.mode,
-          imageKey,
-          defaultRatePerSqm: body.defaultRatePerSqm ?? null,
-          duesPricingBasis: body.duesPricingBasis,
-          duesAmount: body.duesAmount ?? null,
-          duesRatePerSqm: body.duesRatePerSqm ?? null,
-          duesDueDay: body.duesDueDay,
-          billsElectricityByDefault: body.billsElectricityByDefault,
-          billsWaterByDefault: body.billsWaterByDefault,
-        },
-        include: propertyTypeInclude,
+          action: AuditAction.PROPERTY_CREATED,
+          actor,
+          target: { type: AuditTargetType.PROPERTY, id: created.id, label: created.name },
+          propertyId: created.id,
+          after: { name: created.name, address: created.addressLine, city: created.city },
+        });
+        return created;
       });
       return this.toPropertyResponse(property);
     } catch (error) {
@@ -164,6 +185,7 @@ export class PropertiesService {
     id: string,
     body: UpdatePropertyDTO,
     image: Express.Multer.File | undefined,
+    actor: AuditActor | null = null,
   ): Promise<PropertyResponse> {
     await this.propertyScope.assertProperty(id);
     const existing = await this.tenantPrisma.client.property.findFirst({ where: { id, isArchived: false } });
@@ -179,24 +201,52 @@ export class PropertiesService {
     const removeExisting = !image && body.removeImage === true;
 
     try {
-      const property = await this.tenantPrisma.client.property.update({
-        where: { id },
-        data: {
-          name: body.name,
-          propertyTypeId: body.propertyTypeId,
-          addressLine: body.addressLine,
-          city: body.city,
-          imageKey: removeExisting ? null : imageKey,
-          defaultRatePerSqm: body.defaultRatePerSqm === undefined ? undefined : body.defaultRatePerSqm,
-          duesPricingBasis: body.duesPricingBasis,
-          duesAmount: body.duesAmount,
-          duesRatePerSqm: body.duesRatePerSqm,
-          duesDueDay: body.duesDueDay,
-          // Defaults for leases created from now on; existing leases keep their own settings.
-          billsElectricityByDefault: body.billsElectricityByDefault,
-          billsWaterByDefault: body.billsWaterByDefault,
-        },
-        include: propertyTypeInclude,
+      const property = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+        const updated = await tx.property.update({
+          where: { id },
+          data: {
+            name: body.name,
+            propertyTypeId: body.propertyTypeId,
+            addressLine: body.addressLine,
+            city: body.city,
+            imageKey: removeExisting ? null : imageKey,
+            defaultRatePerSqm: body.defaultRatePerSqm === undefined ? undefined : body.defaultRatePerSqm,
+            duesPricingBasis: body.duesPricingBasis,
+            duesAmount: body.duesAmount,
+            duesRatePerSqm: body.duesRatePerSqm,
+            duesDueDay: body.duesDueDay,
+            // Defaults for leases created from now on; existing leases keep their own settings.
+            billsElectricityByDefault: body.billsElectricityByDefault,
+            billsWaterByDefault: body.billsWaterByDefault,
+          },
+          include: propertyTypeInclude,
+        });
+        const nextImage = removeExisting ? null : (imageKey ?? existing.imageKey);
+        const diff = changedFields({
+          name: [existing.name, updated.name],
+          address: [existing.addressLine, updated.addressLine],
+          city: [existing.city, updated.city],
+          ...(existing.imageKey === nextImage
+            ? {}
+            : {
+                image: [
+                  existing.imageKey ? 'Set' : 'None',
+                  nextImage ? (existing.imageKey ? 'Replaced' : 'Set') : 'None',
+                ] as const,
+              }),
+        });
+        if (diff) {
+          await this.audit.record(tx, {
+            organizationId: this.tenantPrisma.organizationId,
+            action: AuditAction.PROPERTY_EDITED,
+            actor,
+            target: { type: AuditTargetType.PROPERTY, id: updated.id, label: updated.name },
+            propertyId: updated.id,
+            before: diff.before,
+            after: diff.after,
+          });
+        }
+        return updated;
       });
       if ((imageKey || removeExisting) && existing.imageKey) {
         await this.storage.deleteObject(existing.imageKey);
@@ -208,7 +258,7 @@ export class PropertiesService {
     }
   }
 
-  async archiveProperty(id: string): Promise<PropertyResponse> {
+  async archiveProperty(id: string, actor: AuditActor | null = null): Promise<PropertyResponse> {
     await this.propertyScope.assertProperty(id);
     const today = dateOnlyToday();
     const existing = await this.tenantPrisma.client.property.findFirst({ where: { id, isArchived: false } });
@@ -228,10 +278,22 @@ export class PropertiesService {
       if (activeLease) throw new ConflictException('Cannot archive a property that has active leases');
     }
 
-    const property = await this.tenantPrisma.client.property.update({
-      where: { id },
-      data: { isArchived: true },
-      include: propertyTypeInclude,
+    const property = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const updated = await tx.property.update({
+        where: { id },
+        data: { isArchived: true },
+        include: propertyTypeInclude,
+      });
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.PROPERTY_ARCHIVED,
+        actor,
+        target: { type: AuditTargetType.PROPERTY, id: updated.id, label: updated.name },
+        propertyId: updated.id,
+        before: { status: 'Active' },
+        after: { status: 'Archived' },
+      });
+      return updated;
     });
     return this.toPropertyResponse(property);
   }

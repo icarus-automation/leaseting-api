@@ -19,6 +19,7 @@ import { buildOptionalProofImageUploadPipe } from '../../common/pipes/proof-imag
 import { streamPrivateObject } from '../../common/utils/private-object.util';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
+import { toAuditActor } from '../members/member-records';
 import { CreatePaymentDTO } from './dto/create-payment.dto';
 import { VoidPaymentDTO } from './dto/void-payment.dto';
 import { PaymentResponse, PaymentsService } from './payments.service';
@@ -39,7 +40,7 @@ export class PaymentsController {
     @Session() session: UserSession,
     @UploadedFile(buildOptionalProofImageUploadPipe()) receipt?: Express.Multer.File,
   ): Promise<PaymentResponse> {
-    return this.paymentsService.recordPayment(billId, body, session.user.id, receipt);
+    return this.paymentsService.recordPayment(billId, body, session.user.id, receipt, toAuditActor(session));
   }
 
   @Get('bills/:billId/payments')
@@ -66,6 +67,6 @@ export class PaymentsController {
     @Body() body: VoidPaymentDTO,
     @Session() session: UserSession,
   ): Promise<PaymentResponse> {
-    return this.paymentsService.voidPayment(id, body, session.user.id);
+    return this.paymentsService.voidPayment(id, body, session.user.id, toAuditActor(session));
   }
 }

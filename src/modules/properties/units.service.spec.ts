@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { PricingBasis, Prisma, PropertyMode } from '@prisma/client';
 
+import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { UnitsService } from './units.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
@@ -14,9 +15,15 @@ describe('UnitsService', () => {
     bill: { update: jest.fn() },
   };
 
+  const prisma = {
+    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({ ...client, $executeRaw: jest.fn() })),
+  };
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const service = new UnitsService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     propertyScopeServiceFor(),
+    prisma as unknown as PrismaService,
+    audit as never,
   );
 
   /** The pricing columns of the first unit write a mock received. */
@@ -110,6 +117,17 @@ describe('UnitsService', () => {
       const unit = await service.createUnit('floor-1', { unitNo: '101', monthlyRent: 4800 });
 
       expect(unit.monthlyRent).toBe(4800);
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          action: 'UNIT_CREATED',
+          propertyId: 'prop-1',
+        }),
+      );
+      expect((audit.record.mock.calls[0] as [unknown, { target: { type: string; label: string } }])[1].target).toMatchObject({
+        type: 'UNIT',
+        label: '101',
+      });
       expect(unit.pricingBasis).toBe(PricingBasis.FIXED);
       expect(unit.floorAreaSqm).toBeNull();
       expect(unit.ratePerSqmOverride).toBeNull();

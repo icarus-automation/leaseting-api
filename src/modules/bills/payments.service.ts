@@ -5,14 +5,19 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
+  AuditAction,
+  AuditTargetType,
   BillStatus,
   BillType,
   KitEventStatus,
   Payment,
+  PaymentMethod,
   PaymentSource,
   Prisma,
 } from '@prisma/client';
 
+import { isoDay, money } from '../audit-events/audit-display';
+import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { overdueBillFilter } from '../leases/lease-filters.util';
 import { billSourceUnit, billSourceUnitSelect } from './bill-source';
@@ -167,6 +172,7 @@ export class PaymentsService {
     private readonly storage: R2StorageService,
     private readonly propertyScope: PropertyScopeService,
     private readonly destinations: PaymentDestinationsService,
+    private readonly audit: AuditEventsService,
   ) {}
 
   async recordPayment(
@@ -174,6 +180,7 @@ export class PaymentsService {
     body: CreatePaymentDTO,
     actorUserId: string,
     receipt?: Express.Multer.File,
+    actor: AuditActor | null = null,
   ): Promise<PaymentResponse> {
     const memo = body.notes.trim();
     if (!memo) throw new UnprocessableEntityException('A collection memo is required');
@@ -219,6 +226,19 @@ export class PaymentsService {
         });
 
         await recomputeBillSettlement(tx, billId);
+        await this.audit.record(tx, {
+          organizationId: this.tenantPrisma.organizationId,
+          action: AuditAction.PAYMENT_RECORDED,
+          actor,
+          target: { type: AuditTargetType.PAYMENT, id: created.id, label: paymentLabel(created.amount, created.method) },
+          propertyId,
+          after: {
+            amount: money(created.amount),
+            method: paymentMethodWord(created.method),
+            paidOn: isoDay(created.paidOn),
+            status: 'Recorded',
+          },
+        });
         return created;
       });
       return toPaymentResponse(payment);
@@ -245,18 +265,16 @@ export class PaymentsService {
   }
 
   async getPayment(id: string): Promise<Payment> {
-    const found = await this.tenantPrisma.client.payment.findFirst({
-      where: { id },
-      include: { bill: { select: billPropertySelect } },
-    });
-    if (!found) throw new NotFoundException('Payment not found');
-    const { bill, ...payment } = found;
-    await this.propertyScope.assertProperty(billSourceUnit(bill).propertyId);
-    return payment;
+    return (await this.loadPayment(id)).payment;
   }
 
-  async voidPayment(id: string, body: VoidPaymentDTO, actorUserId: string): Promise<PaymentResponse> {
-    const existing = await this.getPayment(id);
+  async voidPayment(
+    id: string,
+    body: VoidPaymentDTO,
+    actorUserId: string,
+    actor: AuditActor | null = null,
+  ): Promise<PaymentResponse> {
+    const { payment: existing, propertyId } = await this.loadPayment(id);
     if (existing.voidedAt) {
       throw new ConflictException('Payment is already voided');
     }
@@ -280,9 +298,40 @@ export class PaymentsService {
         include: PAYMENT_DESTINATION_INCLUDE,
       });
       await recomputeBillSettlement(tx, existing.billId);
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.PAYMENT_VOIDED,
+        actor,
+        target: { type: AuditTargetType.PAYMENT, id: updated.id, label: paymentLabel(updated.amount, updated.method) },
+        propertyId,
+        before: { status: 'Recorded', amount: money(updated.amount) },
+        after: { status: 'Voided' },
+      });
       return updated;
     });
 
     return toPaymentResponse(payment);
   }
+
+  private async loadPayment(id: string): Promise<{ payment: Payment; propertyId: string }> {
+    const found = await this.tenantPrisma.client.payment.findFirst({
+      where: { id },
+      include: { bill: { select: billPropertySelect } },
+    });
+    if (!found) throw new NotFoundException('Payment not found');
+    const { bill, ...payment } = found;
+    const propertyId = billSourceUnit(bill).propertyId;
+    await this.propertyScope.assertProperty(propertyId);
+    return { payment, propertyId };
+  }
+}
+
+function paymentMethodWord(method: PaymentMethod): string {
+  if (method === PaymentMethod.CASH) return 'Cash';
+  if (method === PaymentMethod.CHECK) return 'Check';
+  return 'Online';
+}
+
+function paymentLabel(amount: Prisma.Decimal, method: PaymentMethod): string {
+  return `${paymentMethodWord(method)} ${amount.toFixed(2)}`;
 }

@@ -1,5 +1,6 @@
 import { BadRequestException, NotFoundException, ValidationPipe } from '@nestjs/common';
 
+import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { UpdateOrganizationDTO } from './dto/update-organization.dto';
 import { ORGANIZATION_SELECT } from './organization-patch';
@@ -9,10 +10,15 @@ describe('OrganizationService', () => {
   const client = {
     organization: { findUnique: jest.fn(), update: jest.fn() },
   };
-  const service = new OrganizationService({
-    client,
-    organizationId: 'org-1',
-  } as unknown as TenantPrismaService);
+  const prisma = {
+    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({ ...client, $executeRaw: jest.fn() })),
+  };
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
+  const service = new OrganizationService(
+    { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
+    prisma as unknown as PrismaService,
+    audit as never,
+  );
 
   const current = {
     id: 'org-1',

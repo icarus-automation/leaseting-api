@@ -1,10 +1,14 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { BillStatus, BillType, PricingBasis, Prisma, PropertyMode, Unit } from '@prisma/client';
+import { AuditAction, AuditTargetType, BillStatus, BillType, PricingBasis, Prisma, PropertyMode, Unit } from '@prisma/client';
 
+import { changedFields, money } from '../audit-events/audit-display';
+import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
+import { PrismaService } from '../../core/database/prisma.service';
+import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { CreateUnitDTO } from './dto/create-unit.dto';
 import { toRentCharges, type LeaseRentCharge } from '../leases/lease-rent-charges.util';
@@ -128,9 +132,11 @@ export class UnitsService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly propertyScope: PropertyScopeService,
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditEventsService,
   ) {}
 
-  async createUnit(floorId: string, body: CreateUnitDTO): Promise<UnitResponse> {
+  async createUnit(floorId: string, body: CreateUnitDTO, actor: AuditActor | null = null): Promise<UnitResponse> {
     const floor = await this.tenantPrisma.client.floor.findFirst({
       where: { id: floorId },
       select: { id: true, propertyId: true, property: { select: { defaultRatePerSqm: true } } },
@@ -146,19 +152,30 @@ export class UnitsService {
     });
 
     try {
-      const unit = await this.tenantPrisma.client.unit.create({
-        data: {
+      const unit = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+        const created = await tx.unit.create({
+          data: {
+            organizationId: this.tenantPrisma.organizationId,
+            propertyId: floor.propertyId,
+            floorId,
+            unitNo: body.unitNo,
+            monthlyRent: body.monthlyRent,
+            pricingBasis: columns.pricingBasis,
+            floorAreaSqm: columns.floorAreaSqm,
+            ratePerSqmOverride: columns.ratePerSqmOverride,
+            mapCoordinates: body.mapCoordinates ? { points: body.mapCoordinates.points } : undefined,
+            notes: body.notes,
+          },
+        });
+        await this.audit.record(tx, {
           organizationId: this.tenantPrisma.organizationId,
-          propertyId: floor.propertyId,
-          floorId,
-          unitNo: body.unitNo,
-          monthlyRent: body.monthlyRent,
-          pricingBasis: columns.pricingBasis,
-          floorAreaSqm: columns.floorAreaSqm,
-          ratePerSqmOverride: columns.ratePerSqmOverride,
-          mapCoordinates: body.mapCoordinates ? { points: body.mapCoordinates.points } : undefined,
-          notes: body.notes,
-        },
+          action: AuditAction.UNIT_CREATED,
+          actor,
+          target: { type: AuditTargetType.UNIT, id: created.id, label: created.unitNo },
+          propertyId: created.propertyId,
+          after: { unitNo: created.unitNo, rent: money(created.monthlyRent), notes: created.notes },
+        });
+        return created;
       });
       return this.toUnitResponse(unit, floor.property.defaultRatePerSqm);
     } catch (error) {
@@ -282,7 +299,7 @@ export class UnitsService {
     };
   }
 
-  async updateUnit(id: string, body: UpdateUnitDTO): Promise<UnitResponse> {
+  async updateUnit(id: string, body: UpdateUnitDTO, actor: AuditActor | null = null): Promise<UnitResponse> {
     const existing = await this.tenantPrisma.client.unit.findFirst({
       where: { id, isArchived: false },
       include: { property: { select: { defaultRatePerSqm: true } } },
@@ -298,22 +315,41 @@ export class UnitsService {
     });
 
     try {
-      const unit = await this.tenantPrisma.client.unit.update({
-        where: { id },
-        data: {
-          unitNo: body.unitNo,
-          monthlyRent: body.monthlyRent,
-          pricingBasis: columns.pricingBasis,
-          floorAreaSqm: columns.floorAreaSqm,
-          ratePerSqmOverride: columns.ratePerSqmOverride,
-          mapCoordinates:
-            body.mapCoordinates === null
-              ? Prisma.DbNull
-              : body.mapCoordinates
-                ? { points: body.mapCoordinates.points }
-                : undefined,
-          notes: body.notes,
-        },
+      const unit = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+        const updated = await tx.unit.update({
+          where: { id },
+          data: {
+            unitNo: body.unitNo,
+            monthlyRent: body.monthlyRent,
+            pricingBasis: columns.pricingBasis,
+            floorAreaSqm: columns.floorAreaSqm,
+            ratePerSqmOverride: columns.ratePerSqmOverride,
+            mapCoordinates:
+              body.mapCoordinates === null
+                ? Prisma.DbNull
+                : body.mapCoordinates
+                  ? { points: body.mapCoordinates.points }
+                  : undefined,
+            notes: body.notes,
+          },
+        });
+        const diff = changedFields({
+          unitNo: [existing.unitNo, updated.unitNo],
+          rent: [money(existing.monthlyRent), money(updated.monthlyRent)],
+          notes: [existing.notes, updated.notes],
+        });
+        if (diff) {
+          await this.audit.record(tx, {
+            organizationId: this.tenantPrisma.organizationId,
+            action: AuditAction.UNIT_EDITED,
+            actor,
+            target: { type: AuditTargetType.UNIT, id: updated.id, label: updated.unitNo },
+            propertyId: updated.propertyId,
+            before: diff.before,
+            after: diff.after,
+          });
+        }
+        return updated;
       });
       return this.toUnitResponse(unit, existing.property.defaultRatePerSqm);
     } catch (error) {
@@ -321,7 +357,7 @@ export class UnitsService {
     }
   }
 
-  async archiveUnit(id: string): Promise<UnitResponse> {
+  async archiveUnit(id: string, actor: AuditActor | null = null): Promise<UnitResponse> {
     const today = dateOnlyToday();
     const existing = await this.tenantPrisma.client.unit.findFirst({
       where: { id, isArchived: false },
@@ -344,9 +380,21 @@ export class UnitsService {
       if (activeLease) throw new ConflictException('Cannot archive a unit with an active lease');
     }
 
-    const unit = await this.tenantPrisma.client.unit.update({
-      where: { id },
-      data: { isArchived: true },
+    const unit = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const updated = await tx.unit.update({
+        where: { id },
+        data: { isArchived: true },
+      });
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.UNIT_ARCHIVED,
+        actor,
+        target: { type: AuditTargetType.UNIT, id: updated.id, label: updated.unitNo },
+        propertyId: updated.propertyId,
+        before: { status: 'Active' },
+        after: { status: 'Archived' },
+      });
+      return updated;
     });
     return this.toUnitResponse(unit, existing.property?.defaultRatePerSqm ?? null);
   }

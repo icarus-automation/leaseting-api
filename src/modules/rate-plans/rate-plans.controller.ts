@@ -1,6 +1,9 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { Session } from '@thallesp/nestjs-better-auth';
+import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
+import { toAuditActor } from '../members/member-records';
 import { CreateRatePlanDTO } from './dto/create-rate-plan.dto';
 import { UpdateRatePlanDTO } from './dto/update-rate-plan.dto';
 import { RatePlanResponse, RatePlansService } from './rate-plans.service';
@@ -11,8 +14,11 @@ export class RatePlansController {
 
   @Post()
   @RequirePermission('parking_setup:manage')
-  async createRatePlan(@Body() body: CreateRatePlanDTO): Promise<RatePlanResponse> {
-    return this.ratePlansService.createRatePlan(body);
+  async createRatePlan(
+    @Body() body: CreateRatePlanDTO,
+    @Session() session: UserSession,
+  ): Promise<RatePlanResponse> {
+    return this.ratePlansService.createRatePlan(body, toAuditActor(session));
   }
 
   @Get()
@@ -26,14 +32,18 @@ export class RatePlansController {
   async updateRatePlan(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateRatePlanDTO,
+    @Session() session: UserSession,
   ): Promise<RatePlanResponse> {
-    return this.ratePlansService.updateRatePlan(id, body);
+    return this.ratePlansService.updateRatePlan(id, body, toAuditActor(session));
   }
 
   @Delete(':id')
   @RequirePermission('parking_setup:manage')
-  async archiveRatePlan(@Param('id', ParseUUIDPipe) id: string): Promise<RatePlanResponse> {
-    return this.ratePlansService.archiveRatePlan(id);
+  async archiveRatePlan(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Session() session: UserSession,
+  ): Promise<RatePlanResponse> {
+    return this.ratePlansService.archiveRatePlan(id, toAuditActor(session));
   }
 
   @Post(':id/restore')

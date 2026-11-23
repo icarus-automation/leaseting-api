@@ -12,8 +12,11 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Session } from '@thallesp/nestjs-better-auth';
+import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { PaginationQueryDTO } from '../../common/dto/pagination-query.dto';
+import { toAuditActor } from '../members/member-records';
 import { buildImageUploadPipe, MAX_IMAGE_SIZE_BYTES } from '../../common/pipes/image-upload.pipe';
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
@@ -30,9 +33,10 @@ export class PropertiesController {
   @UseInterceptors(FileInterceptor('image', { limits: { fileSize: MAX_IMAGE_SIZE_BYTES } }))
   async createProperty(
     @Body() body: CreatePropertyDTO,
+    @Session() session: UserSession,
     @UploadedFile(buildImageUploadPipe()) image?: Express.Multer.File,
   ): Promise<PropertyResponse> {
-    return this.propertiesService.createProperty(body, image);
+    return this.propertiesService.createProperty(body, image, toAuditActor(session));
   }
 
   @Get()
@@ -53,14 +57,18 @@ export class PropertiesController {
   async updateProperty(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdatePropertyDTO,
+    @Session() session: UserSession,
     @UploadedFile(buildImageUploadPipe()) image?: Express.Multer.File,
   ): Promise<PropertyResponse> {
-    return this.propertiesService.updateProperty(id, body, image);
+    return this.propertiesService.updateProperty(id, body, image, toAuditActor(session));
   }
 
   @Delete(':id')
   @RequirePermission('properties:manage')
-  async archiveProperty(@Param('id', ParseUUIDPipe) id: string): Promise<PropertyResponse> {
-    return this.propertiesService.archiveProperty(id);
+  async archiveProperty(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Session() session: UserSession,
+  ): Promise<PropertyResponse> {
+    return this.propertiesService.archiveProperty(id, toAuditActor(session));
   }
 }

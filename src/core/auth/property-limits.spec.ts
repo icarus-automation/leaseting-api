@@ -272,15 +272,15 @@ function servicesFor(scope: PropertyScope) {
   const propertyScope = propertyScopeServiceFor(scope, tenantPrisma);
   return {
     client,
-    properties: new PropertiesService(tenantPrisma, storage as never, propertyScope),
-    units: new UnitsService(tenantPrisma, propertyScope),
-    leases: new LeasesService(tenantPrisma, {} as never, propertyScope),
-    bills: new BillsService(tenantPrisma, storage as never, propertyScope),
-    residents: new ResidentsService(tenantPrisma, storage as never, propertyScope),
+    properties: new PropertiesService(tenantPrisma, storage as never, propertyScope, {} as never, {} as never),
+    units: new UnitsService(tenantPrisma, propertyScope, {} as never, {} as never),
+    leases: new LeasesService(tenantPrisma, {} as never, propertyScope, {} as never),
+    bills: new BillsService(tenantPrisma, storage as never, propertyScope, {} as never, {} as never),
+    residents: new ResidentsService(tenantPrisma, storage as never, propertyScope, {} as never, {} as never),
     terminals: new ParkingTerminalsService(tenantPrisma, propertyScope),
     maintenance: new MaintenanceRequestsService(tenantPrisma, storage as never, propertyScope),
     reports: new ReportsService(tenantPrisma, propertyScope),
-    destinations: new PaymentDestinationsService({} as never, tenantPrisma, storage as never, propertyScope),
+    destinations: new PaymentDestinationsService({} as never, tenantPrisma, storage as never, propertyScope, {} as never),
   };
 }
 

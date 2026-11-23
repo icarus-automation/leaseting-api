@@ -13,8 +13,11 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Session } from '@thallesp/nestjs-better-auth';
+import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { buildImageUploadPipe } from '../../common/pipes/image-upload.pipe';
+import { toAuditActor } from '../members/member-records';
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
 import { OpenRouterService, ReceiptScanResult } from '../../core/ai/openrouter.service';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
@@ -49,8 +52,9 @@ export class BillsController {
   async createBill(
     @Param('leaseId', ParseUUIDPipe) leaseId: string,
     @Body() body: CreateBillDTO,
+    @Session() session: UserSession,
   ): Promise<BillListItem> {
-    return this.billsService.createBill(leaseId, body);
+    return this.billsService.createBill(leaseId, body, toAuditActor(session));
   }
 
   @Post('ownerships/:ownershipId/bills')
@@ -58,8 +62,9 @@ export class BillsController {
   async createOwnershipBill(
     @Param('ownershipId', ParseUUIDPipe) ownershipId: string,
     @Body() body: CreateBillDTO,
+    @Session() session: UserSession,
   ): Promise<BillListItem> {
-    return this.billsService.createOwnershipBill(ownershipId, body);
+    return this.billsService.createOwnershipBill(ownershipId, body, toAuditActor(session));
   }
 
   @Get('bills')
@@ -82,8 +87,12 @@ export class BillsController {
 
   @Patch('bills/:id')
   @RequirePermission('bills:manage')
-  async updateBill(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateBillDTO): Promise<BillListItem> {
-    return this.billsService.updateBill(id, body);
+  async updateBill(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: UpdateBillDTO,
+    @Session() session: UserSession,
+  ): Promise<BillListItem> {
+    return this.billsService.updateBill(id, body, toAuditActor(session));
   }
 
   @Post('bills/:id/remind')
@@ -95,7 +104,10 @@ export class BillsController {
 
   @Delete('bills/:id')
   @RequirePermission('bills:manage')
-  async deleteBill(@Param('id', ParseUUIDPipe) id: string): Promise<BillResponse> {
-    return this.billsService.deleteBill(id);
+  async deleteBill(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Session() session: UserSession,
+  ): Promise<BillResponse> {
+    return this.billsService.deleteBill(id, toAuditActor(session));
   }
 }

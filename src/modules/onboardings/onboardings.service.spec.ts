@@ -27,11 +27,13 @@ describe('OnboardingsService', () => {
   };
 
   const effectiveDestinations = jest.fn();
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const service = new OnboardingsService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     prisma as unknown as PrismaService,
     propertyScopeServiceFor(),
     paymentDestinationsServiceFor(effectiveDestinations),
+    audit as never,
   );
 
   const UNIT_ID = 'b3b5b111-1111-4111-8111-111111111111';
@@ -535,6 +537,16 @@ describe('OnboardingsService', () => {
       mockCompletionLookups();
 
       await service.completeOnboarding('ob-1');
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          action: 'ONBOARDING_COMPLETED',
+        }),
+      );
+      expect((audit.record.mock.calls[0] as [unknown, { target: { type: string; id: string } }])[1].target).toMatchObject({
+        type: 'ONBOARDING',
+        id: 'ob-1',
+      });
 
       const [[{ data }]] = client.lease.create.mock.calls as [
         [

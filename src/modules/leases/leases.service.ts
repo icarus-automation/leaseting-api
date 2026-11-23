@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { BillStatus, BillType, PricingBasis, Prisma } from '@prisma/client';
+import { AuditAction, AuditTargetType, BillStatus, BillType, PricingBasis, Prisma } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -8,6 +8,8 @@ import {
   LeaseRentCharge,
   toRentCharges,
 } from './lease-rent-charges.util';
+import { isoDay, money, changedFields } from '../audit-events/audit-display';
+import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
@@ -136,9 +138,10 @@ export class LeasesService {
     private readonly tenantPrisma: TenantPrismaService,
     private readonly prisma: PrismaService,
     private readonly propertyScope: PropertyScopeService,
+    private readonly audit: AuditEventsService,
   ) {}
 
-  async createLease(body: CreateLeaseDTO): Promise<LeaseListItem> {
+  async createLease(body: CreateLeaseDTO, actor: AuditActor | null = null): Promise<LeaseListItem> {
     const startDate = new Date(body.startDate);
     const endDate = new Date(body.endDate);
     this.validateDateRange(startDate, endDate);
@@ -193,6 +196,21 @@ export class LeasesService {
         },
         include: leaseRelationsSelect,
       });
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.LEASE_CREATED,
+        actor,
+        target: { type: AuditTargetType.LEASE, id: lease.id, label: leaseLabel(lease) },
+        propertyId: lease.unit.property.id,
+        after: {
+          unit: lease.unit.unitNo,
+          tenant: `${lease.resident.firstName} ${lease.resident.lastName}`.trim(),
+          startDate: isoDay(lease.startDate),
+          endDate: isoDay(lease.endDate),
+          rent: money(lease.monthlyRent),
+          status: 'Active',
+        },
+      });
       return withValidatedRentCharges(lease);
     });
   }
@@ -232,7 +250,7 @@ export class LeasesService {
     return withValidatedRentCharges(lease);
   }
 
-  async updateLease(id: string, body: UpdateLeaseDTO): Promise<LeaseListItem> {
+  async updateLease(id: string, body: UpdateLeaseDTO, actor: AuditActor | null = null): Promise<LeaseListItem> {
     const existing = await this.tenantPrisma.client.lease.findFirst({
       where: { id },
       include: { unit: { select: { propertyId: true } } },
@@ -250,24 +268,47 @@ export class LeasesService {
       await this.assertNoOverlappingLease(this.tenantPrisma.client, existing.unitId, startDate, endDate, id);
     }
 
-    const lease = await this.tenantPrisma.client.lease.update({
-      where: { id },
-      data: {
-        startDate: body.startDate ? startDate : undefined,
-        endDate: body.endDate ? endDate : undefined,
-        monthlyRent: existing.rentPricingBasis === PricingBasis.PER_SQM ? undefined : body.monthlyRent,
-        dueDay: body.dueDay,
-        notes: body.notes,
-        // Only future utility runs read these: bills already raised stay as they are.
-        billsElectricity: body.billsElectricity,
-        billsWater: body.billsWater,
-      },
-      include: leaseRelationsSelect,
+    const lease = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const updated = await tx.lease.update({
+        where: { id },
+        data: {
+          startDate: body.startDate ? startDate : undefined,
+          endDate: body.endDate ? endDate : undefined,
+          monthlyRent: existing.rentPricingBasis === PricingBasis.PER_SQM ? undefined : body.monthlyRent,
+          dueDay: body.dueDay,
+          notes: body.notes,
+          // Only future utility runs read these: bills already raised stay as they are.
+          billsElectricity: body.billsElectricity,
+          billsWater: body.billsWater,
+        },
+        include: leaseRelationsSelect,
+      });
+      const diff = changedFields({
+        startDate: [isoDay(existing.startDate), isoDay(updated.startDate)],
+        endDate: [isoDay(existing.endDate), isoDay(updated.endDate)],
+        rent: [money(existing.monthlyRent), money(updated.monthlyRent)],
+        dueDay: [existing.dueDay, updated.dueDay],
+        notes: [existing.notes, updated.notes],
+        electricity: [existing.billsElectricity ? 'Billed' : 'Not billed', updated.billsElectricity ? 'Billed' : 'Not billed'],
+        water: [existing.billsWater ? 'Billed' : 'Not billed', updated.billsWater ? 'Billed' : 'Not billed'],
+      });
+      if (diff) {
+        await this.audit.record(tx, {
+          organizationId: this.tenantPrisma.organizationId,
+          action: AuditAction.LEASE_EDITED,
+          actor,
+          target: { type: AuditTargetType.LEASE, id: updated.id, label: leaseLabel(updated) },
+          propertyId: updated.unit.property.id,
+          before: diff.before,
+          after: diff.after,
+        });
+      }
+      return updated;
     });
     return withValidatedRentCharges(lease);
   }
 
-  async terminateLease(id: string): Promise<LeaseResponse> {
+  async terminateLease(id: string, actor: AuditActor | null = null): Promise<LeaseResponse> {
     const today = dateOnlyToday();
     const existing = await this.tenantPrisma.client.lease.findFirst({
       where: { id },
@@ -278,9 +319,22 @@ export class LeasesService {
     if (existing.terminatedAt) throw new ConflictException('Lease is already terminated');
     if (existing.endDate < today) throw new ConflictException('Lease has already ended');
 
-    const lease = await this.tenantPrisma.client.lease.update({
-      where: { id },
-      data: { terminatedAt: new Date() },
+    const lease = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const updated = await tx.lease.update({
+        where: { id },
+        data: { terminatedAt: new Date() },
+        include: leaseRelationsSelect,
+      });
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.LEASE_TERMINATED,
+        actor,
+        target: { type: AuditTargetType.LEASE, id: updated.id, label: leaseLabel(updated) },
+        propertyId: updated.unit.property.id,
+        before: { status: 'Active' },
+        after: { status: 'Terminated' },
+      });
+      return updated;
     });
     return withValidatedRentCharges(lease);
   }
@@ -312,4 +366,11 @@ export class LeasesService {
       throw new ConflictException('Unit already has a lease overlapping this period');
     }
   }
+}
+
+function leaseLabel(lease: {
+  resident: { firstName: string; lastName: string };
+  unit: { unitNo: string };
+}): string {
+  return `${lease.resident.firstName} ${lease.resident.lastName}`.trim() + ` · ${lease.unit.unitNo}`;
 }

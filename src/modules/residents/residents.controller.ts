@@ -12,10 +12,13 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Session } from '@thallesp/nestjs-better-auth';
+import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { buildImageUploadPipe } from '../../common/pipes/image-upload.pipe';
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
+import { toAuditActor } from '../members/member-records';
 import { LeaseRiskService, ResidentRiskProfile } from '../leases/risk/lease-risk.service';
 import { CreateResidentDTO } from './dto/create-resident.dto';
 import { FilterResidentsDTO } from './dto/filter-residents.dto';
@@ -34,9 +37,10 @@ export class ResidentsController {
   @UseInterceptors(FileInterceptor('photo'))
   async createResident(
     @Body() body: CreateResidentDTO,
+    @Session() session: UserSession,
     @UploadedFile(buildImageUploadPipe()) photo?: Express.Multer.File,
   ): Promise<ResidentResponse> {
-    return this.residentsService.createResident(body, photo);
+    return this.residentsService.createResident(body, photo, toAuditActor(session));
   }
 
   @Get()
@@ -63,14 +67,18 @@ export class ResidentsController {
   async updateResident(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateResidentDTO,
+    @Session() session: UserSession,
     @UploadedFile(buildImageUploadPipe()) photo?: Express.Multer.File,
   ): Promise<ResidentResponse> {
-    return this.residentsService.updateResident(id, body, photo);
+    return this.residentsService.updateResident(id, body, photo, toAuditActor(session));
   }
 
   @Delete(':id')
   @RequirePermission('residents:manage')
-  async archiveResident(@Param('id', ParseUUIDPipe) id: string): Promise<ResidentResponse> {
-    return this.residentsService.archiveResident(id);
+  async archiveResident(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Session() session: UserSession,
+  ): Promise<ResidentResponse> {
+    return this.residentsService.archiveResident(id, toAuditActor(session));
   }
 }

@@ -30,12 +30,14 @@ describe('PaymentsService', () => {
   };
   const effectiveDestinations = jest.fn();
 
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const service = new PaymentsService(
     prisma as unknown as PrismaService,
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
     propertyScopeServiceFor(),
     paymentDestinationsServiceFor(effectiveDestinations),
+    audit as never,
   );
 
   const bill = () => ({
@@ -115,6 +117,15 @@ describe('PaymentsService', () => {
       tx.bill.count.mockResolvedValue(0);
 
       await service.recordPayment('bill-1', body, 'user-1');
+      expect(audit.record).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({
+          action: 'PAYMENT_RECORDED',
+          propertyId: 'property-1',
+        }),
+      );
+      const paymentEvent = (audit.record.mock.calls[0] as [unknown, { target: { type: string; id: string } }])[1];
+      expect(paymentEvent.target).toEqual({ type: 'PAYMENT', id: 'pay-1', label: 'Cash 60.00' });
 
       expect(tx.payment.create).toHaveBeenCalledWith(
         expect.objectContaining({

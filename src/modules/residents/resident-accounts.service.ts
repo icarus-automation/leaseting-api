@@ -4,10 +4,11 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { ResidentAccountStatus } from '@prisma/client';
+import { AuditAction, AuditTargetType, Prisma, ResidentAccountStatus } from '@prisma/client';
 import { hashPassword } from 'better-auth/crypto';
 
 import { normalizeEmail } from '../../common/utils/email.util';
+import { dateOnlyToday } from '../../common/utils/date.util';
 import { generateTemporaryPassword } from '../../common/utils/temporary-password.util';
 import { RESIDENT_ROLE } from '../../core/auth/organization-roles';
 import { createCredentialUser } from '../../core/auth/provisioning';
@@ -15,6 +16,8 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
+import { activeLeaseFilter } from '../leases/lease-filters.util';
 
 export type PortalAccessState = 'INACTIVE' | 'ACTIVE' | 'DISABLED' | 'MUST_CHANGE_PASSWORD';
 
@@ -32,6 +35,7 @@ export class ResidentAccountsService {
     private readonly prisma: PrismaService,
     private readonly tenantPrisma: TenantPrismaService,
     private readonly propertyScope: PropertyScopeService,
+    private readonly audit: AuditEventsService,
   ) {}
 
   async getPortalAccess(residentId: string): Promise<PortalAccessResponse> {
@@ -40,7 +44,7 @@ export class ResidentAccountsService {
     return this.toResponse(resident.id, resident.email, account);
   }
 
-  async activateAccess(residentId: string, email: string): Promise<PortalAccessResponse> {
+  async activateAccess(residentId: string, email: string, actor: AuditActor | null = null): Promise<PortalAccessResponse> {
     const resident = await this.requireResident(residentId);
     if (resident.isArchived) {
       throw new UnprocessableEntityException('Cannot activate Residence Care for an archived tenant');
@@ -53,6 +57,7 @@ export class ResidentAccountsService {
 
     const normalized = normalizeEmail(email);
     const temporaryPassword = generateTemporaryPassword();
+    const propertyId = await this.activeLeasePropertyId(residentId);
 
     await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
       const user = await createCredentialUser(tx, {
@@ -83,6 +88,7 @@ export class ResidentAccountsService {
         where: { id: residentId },
         data: { email: normalized },
       });
+      await this.recordAccess(tx, actor, resident, propertyId, 'Inactive', 'Must change password');
     });
 
     return {
@@ -94,13 +100,15 @@ export class ResidentAccountsService {
     };
   }
 
-  async resetAccess(residentId: string): Promise<PortalAccessResponse> {
+  async resetAccess(residentId: string, actor: AuditActor | null = null): Promise<PortalAccessResponse> {
     const resident = await this.requireResident(residentId);
     const account = await this.tenantPrisma.client.residentAccount.findUnique({ where: { residentId } });
     if (!account) throw new NotFoundException('Residence Care access has not been activated');
 
     const temporaryPassword = generateTemporaryPassword();
     const hashed = await hashPassword(temporaryPassword);
+    const propertyId = await this.activeLeasePropertyId(residentId);
+    const before = accessWords(account.status, account.mustChangePassword);
 
     await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
       await tx.account.updateMany({
@@ -112,6 +120,7 @@ export class ResidentAccountsService {
         data: { mustChangePassword: true, status: ResidentAccountStatus.ACTIVE, disabledAt: null },
       });
       await tx.session.deleteMany({ where: { userId: account.userId } });
+      await this.recordAccess(tx, actor, resident, propertyId, before, 'Must change password');
     });
 
     return {
@@ -123,10 +132,12 @@ export class ResidentAccountsService {
     };
   }
 
-  async disableAccess(residentId: string): Promise<PortalAccessResponse> {
+  async disableAccess(residentId: string, actor: AuditActor | null = null): Promise<PortalAccessResponse> {
     const resident = await this.requireResident(residentId);
     const account = await this.tenantPrisma.client.residentAccount.findUnique({ where: { residentId } });
     if (!account) throw new NotFoundException('Residence Care access has not been activated');
+    const propertyId = await this.activeLeasePropertyId(residentId);
+    const before = accessWords(account.status, account.mustChangePassword);
 
     await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
       await tx.residentAccount.update({
@@ -134,6 +145,7 @@ export class ResidentAccountsService {
         data: { status: ResidentAccountStatus.DISABLED, disabledAt: new Date() },
       });
       await tx.session.deleteMany({ where: { userId: account.userId } });
+      await this.recordAccess(tx, actor, resident, propertyId, before, 'Disabled');
     });
 
     return {
@@ -144,7 +156,7 @@ export class ResidentAccountsService {
     };
   }
 
-  async reactivateAccess(residentId: string): Promise<PortalAccessResponse> {
+  async reactivateAccess(residentId: string, actor: AuditActor | null = null): Promise<PortalAccessResponse> {
     const resident = await this.requireResident(residentId);
     const account = await this.tenantPrisma.client.residentAccount.findUnique({ where: { residentId } });
     if (!account) throw new NotFoundException('Residence Care access has not been activated');
@@ -152,12 +164,55 @@ export class ResidentAccountsService {
       throw new ConflictException('Residence Care access is not disabled');
     }
 
-    const updated = await this.tenantPrisma.client.residentAccount.update({
-      where: { residentId },
-      data: { status: ResidentAccountStatus.ACTIVE, disabledAt: null },
+    const propertyId = await this.activeLeasePropertyId(residentId);
+    const updated = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const row = await tx.residentAccount.update({
+        where: { residentId },
+        data: { status: ResidentAccountStatus.ACTIVE, disabledAt: null },
+      });
+      await this.recordAccess(
+        tx,
+        actor,
+        resident,
+        propertyId,
+        'Disabled',
+        accessWords(row.status, row.mustChangePassword),
+      );
+      return row;
     });
 
     return this.toResponse(resident.id, resident.email, updated);
+  }
+
+  private async activeLeasePropertyId(residentId: string): Promise<string | null> {
+    const lease = await this.tenantPrisma.client.lease.findFirst({
+      where: { residentId, ...activeLeaseFilter(dateOnlyToday()) },
+      select: { unit: { select: { propertyId: true } } },
+    });
+    return lease?.unit?.propertyId ?? null;
+  }
+
+  private async recordAccess(
+    tx: Prisma.TransactionClient,
+    actor: AuditActor | null,
+    resident: { id: string; firstName: string; lastName: string },
+    propertyId: string | null,
+    before: string,
+    after: string,
+  ): Promise<void> {
+    await this.audit.record(tx, {
+      organizationId: this.tenantPrisma.organizationId,
+      action: AuditAction.RESIDENT_ACCESS_CHANGED,
+      actor,
+      target: {
+        type: AuditTargetType.RESIDENT,
+        id: resident.id,
+        label: `${resident.firstName} ${resident.lastName}`.trim(),
+      },
+      propertyId,
+      before: { status: before },
+      after: { status: after },
+    });
   }
 
   private async requireResident(residentId: string) {
@@ -185,4 +240,10 @@ export class ResidentAccountsService {
       mustChangePassword: account.mustChangePassword,
     };
   }
+}
+
+function accessWords(status: ResidentAccountStatus, mustChangePassword: boolean): string {
+  if (status === ResidentAccountStatus.DISABLED) return 'Disabled';
+  if (mustChangePassword) return 'Must change password';
+  return 'Active';
 }

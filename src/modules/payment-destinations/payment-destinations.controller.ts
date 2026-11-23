@@ -11,7 +11,11 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Session } from '@thallesp/nestjs-better-auth';
+import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Response } from 'express';
+
+import { toAuditActor } from '../members/member-records';
 
 import {
   buildOptionalProofImageUploadPipe,
@@ -54,9 +58,10 @@ export class PaymentDestinationsController {
   @UseInterceptors(FileInterceptor('qrImage'))
   async createDestination(
     @Body() body: CreatePaymentDestinationDTO,
+    @Session() session: UserSession,
     @UploadedFile(buildProofImageUploadPipe()) qrImage: Express.Multer.File,
   ): Promise<PaymentDestinationResponse> {
-    return this.destinations.createDestination(body, qrImage);
+    return this.destinations.createDestination(body, qrImage, toAuditActor(session));
   }
 
   @Get(':id/qr')
@@ -72,8 +77,9 @@ export class PaymentDestinationsController {
   async updateDestination(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdatePaymentDestinationDTO,
+    @Session() session: UserSession,
     @UploadedFile(buildOptionalProofImageUploadPipe()) qrImage?: Express.Multer.File,
   ): Promise<PaymentDestinationResponse> {
-    return this.destinations.updateDestination(id, body, qrImage);
+    return this.destinations.updateDestination(id, body, qrImage, toAuditActor(session));
   }
 }

@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { BillType, ChargeItemSystemKey, LateFeeBasis, Prisma } from '@prisma/client';
+import { AuditAction, AuditTargetType, BillType, ChargeItemSystemKey, LateFeeBasis, Prisma } from '@prisma/client';
 
+import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
+import { PrismaService } from '../../core/database/prisma.service';
+import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { ensureSystemChargeItem } from '../charge-items/charge-item.defaults';
 import { UpdateLateFeeRuleDTO } from './dto/update-late-fee-rule.dto';
@@ -46,7 +49,11 @@ type RuleRow = Prisma.LateFeeRuleGetPayload<{ include: { chargeItem: true } }>;
 
 @Injectable()
 export class LateFeeRuleService {
-  constructor(private readonly tenantPrisma: TenantPrismaService) {}
+  constructor(
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditEventsService,
+  ) {}
 
   async getLateFeeRule(): Promise<LateFeeRuleResponse> {
     const row = await this.tenantPrisma.client.lateFeeRule.findUnique({
@@ -56,13 +63,18 @@ export class LateFeeRuleService {
     return row ? this.toLateFeeRuleResponse(row) : MISSING_RULE;
   }
 
-  async updateLateFeeRule(body: UpdateLateFeeRuleDTO): Promise<LateFeeRuleResponse> {
+  async updateLateFeeRule(body: UpdateLateFeeRuleDTO, actor: AuditActor | null = null): Promise<LateFeeRuleResponse> {
+    const current = await this.getLateFeeRule();
     if (body.mode === 'OFF') {
-      const row = await this.tenantPrisma.client.lateFeeRule.upsert({
-        where: { organizationId: this.tenantPrisma.organizationId },
-        create: { organizationId: this.tenantPrisma.organizationId, isEnabled: false },
-        update: { isEnabled: false },
-        include: { chargeItem: true },
+      const row = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+        const saved = await tx.lateFeeRule.upsert({
+          where: { organizationId: this.tenantPrisma.organizationId },
+          create: { organizationId: this.tenantPrisma.organizationId, isEnabled: false },
+          update: { isEnabled: false },
+          include: { chargeItem: true },
+        });
+        await this.recordRule(tx, actor, current, this.toLateFeeRuleResponse(saved));
+        return saved;
       });
       return this.toLateFeeRuleResponse(row);
     }
@@ -86,24 +98,45 @@ export class LateFeeRuleService {
             percentRate: new Prisma.Decimal(body.fee.percent).div(100),
           };
 
-    const row = await this.tenantPrisma.client.lateFeeRule.upsert({
-      where: { organizationId: this.tenantPrisma.organizationId },
-      create: {
-        organizationId: this.tenantPrisma.organizationId,
-        isEnabled: true,
-        graceDays: body.graceDays,
-        chargeItemId: chargeItem.id,
-        ...feeColumns,
-      },
-      update: {
-        isEnabled: true,
-        graceDays: body.graceDays,
-        chargeItemId: chargeItem.id,
-        ...feeColumns,
-      },
-      include: { chargeItem: true },
+    const row = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const saved = await tx.lateFeeRule.upsert({
+        where: { organizationId: this.tenantPrisma.organizationId },
+        create: {
+          organizationId: this.tenantPrisma.organizationId,
+          isEnabled: true,
+          graceDays: body.graceDays,
+          chargeItemId: chargeItem.id,
+          ...feeColumns,
+        },
+        update: {
+          isEnabled: true,
+          graceDays: body.graceDays,
+          chargeItemId: chargeItem.id,
+          ...feeColumns,
+        },
+        include: { chargeItem: true },
+      });
+      await this.recordRule(tx, actor, current, this.toLateFeeRuleResponse(saved));
+      return saved;
     });
     return this.toLateFeeRuleResponse(row);
+  }
+
+  private async recordRule(
+    tx: Prisma.TransactionClient,
+    actor: AuditActor | null,
+    before: LateFeeRuleResponse,
+    after: LateFeeRuleResponse,
+  ): Promise<void> {
+    await this.audit.record(tx, {
+      organizationId: this.tenantPrisma.organizationId,
+      action: AuditAction.LATE_FEE_RULE_UPDATED,
+      actor,
+      target: { type: AuditTargetType.LATE_FEE_RULE, id: this.tenantPrisma.organizationId, label: 'Late fee' },
+      propertyId: null,
+      before: lateFeeWords(before),
+      after: lateFeeWords(after),
+    });
   }
 
   private toLateFeeRuleResponse(row: RuleRow): LateFeeRuleResponse {
@@ -152,4 +185,9 @@ function toFeeResponse(row: {
     return { kind: 'PERCENT', percent: row.percentRate.times(100).toFixed(2) };
   }
   return null;
+}
+
+function lateFeeWords(rule: LateFeeRuleResponse): Prisma.InputJsonObject {
+  const fee = !rule.fee ? 'None' : rule.fee.kind === 'FIXED' ? rule.fee.amount : `${rule.fee.percent}%`;
+  return { mode: rule.mode === 'ON' ? 'On' : 'Off', graceDays: rule.graceDays, fee };
 }

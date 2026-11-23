@@ -24,8 +24,13 @@ describe('PropertiesController', () => {
 
   it('passes the optional upload through to createProperty', async () => {
     const body = { name: 'A', propertyTypeId: 'type-1', addressLine: 'B', city: 'C' } as never;
-    await controller.createProperty(body, undefined);
+    const session = { user: { id: 'user-1', name: 'Ada', email: 'ada@example.com' } } as never;
+    await controller.createProperty(body, session, undefined);
 
-    expect(propertiesService.createProperty).toHaveBeenCalledWith(body, undefined);
+    expect(propertiesService.createProperty).toHaveBeenCalledWith(
+      body,
+      undefined,
+      { id: 'user-1', name: 'Ada', email: 'ada@example.com' },
+    );
   });
 });

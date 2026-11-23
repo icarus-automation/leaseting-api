@@ -1,6 +1,9 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Session } from '@thallesp/nestjs-better-auth';
+import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
+import { toAuditActor } from '../members/member-records';
 import { CreateOnboardingDTO } from './dto/create-onboarding.dto';
 import { FilterOnboardingsDTO } from './dto/filter-onboardings.dto';
 import { UpdateOnboardingStepDTO } from './dto/onboarding-step.dto';
@@ -40,13 +43,19 @@ export class OnboardingsController {
 
   @Post(':id/complete')
   @RequirePermission('leases:manage')
-  async completeOnboarding(@Param('id', ParseUUIDPipe) id: string): Promise<OnboardingDetail> {
-    return this.onboardingsService.completeOnboarding(id);
+  async completeOnboarding(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Session() session: UserSession,
+  ): Promise<OnboardingDetail> {
+    return this.onboardingsService.completeOnboarding(id, toAuditActor(session));
   }
 
   @Post(':id/cancel')
   @RequirePermission('leases:manage')
-  async cancelOnboarding(@Param('id', ParseUUIDPipe) id: string): Promise<OnboardingDetail> {
-    return this.onboardingsService.cancelOnboarding(id);
+  async cancelOnboarding(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Session() session: UserSession,
+  ): Promise<OnboardingDetail> {
+    return this.onboardingsService.cancelOnboarding(id, toAuditActor(session));
   }
 }

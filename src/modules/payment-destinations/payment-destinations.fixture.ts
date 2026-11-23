@@ -30,7 +30,7 @@ export function destinationResponse(overrides: Partial<PaymentDestinationRespons
 export function paymentDestinationsServiceFor(
   effective: (propertyId: string) => Promise<PaymentDestinationResponse[]> = () => Promise.resolve([]),
 ): PaymentDestinationsService {
-  const service = new PaymentDestinationsService({} as never, {} as never, {} as never, {} as never);
+  const service = new PaymentDestinationsService({} as never, {} as never, {} as never, {} as never, {} as never);
   service.getEffectiveDestinations = effective;
   return service;
 }

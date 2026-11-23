@@ -2,6 +2,8 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import {
+  AuditAction,
+  AuditTargetType,
   BillStatus,
   BillType,
   ChargeItemSystemKey,
@@ -12,6 +14,7 @@ import {
   ResidentOnboarding,
 } from '@prisma/client';
 
+import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
@@ -104,6 +107,7 @@ export class OnboardingsService {
     private readonly prisma: PrismaService,
     private readonly propertyScope: PropertyScopeService,
     private readonly destinations: PaymentDestinationsService,
+    private readonly audit: AuditEventsService,
   ) {}
 
   async createOnboarding(body: CreateOnboardingDTO): Promise<OnboardingDetail> {
@@ -196,7 +200,7 @@ export class OnboardingsService {
     return this.toDetail(updated);
   }
 
-  async completeOnboarding(id: string): Promise<OnboardingDetail> {
+  async completeOnboarding(id: string, actor: AuditActor | null = null): Promise<OnboardingDetail> {
     const completed = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
       const onboarding = await tx.residentOnboarding.findFirst({ where: { id }, include: onboardingUnitPropertySelect });
       if (!onboarding) throw new NotFoundException('Onboarding not found');
@@ -318,16 +322,26 @@ export class OnboardingsService {
         });
       }
 
-      return tx.residentOnboarding.update({
+      const updated = await tx.residentOnboarding.update({
         where: { id },
         data: { status: OnboardingStatus.COMPLETED, leaseId: lease.id, unitId: overview.unitId },
         include: onboardingRelationsSelect,
       });
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.ONBOARDING_COMPLETED,
+        actor,
+        target: { type: AuditTargetType.ONBOARDING, id: updated.id, label: onboardingLabel(updated) },
+        propertyId: updated.unit?.property.id ?? null,
+        before: { status: 'In progress' },
+        after: { status: 'Completed' },
+      });
+      return updated;
     });
     return this.toDetail(completed);
   }
 
-  async cancelOnboarding(id: string): Promise<OnboardingDetail> {
+  async cancelOnboarding(id: string, actor: AuditActor | null = null): Promise<OnboardingDetail> {
     const onboarding = await this.tenantPrisma.client.residentOnboarding.findFirst({
       where: { id },
       include: onboardingUnitPropertySelect,
@@ -338,10 +352,22 @@ export class OnboardingsService {
       throw new ConflictException(`Onboarding is already ${onboarding.status.toLowerCase().replace('_', ' ')}`);
     }
 
-    const cancelled = await this.tenantPrisma.client.residentOnboarding.update({
-      where: { id },
-      data: { status: OnboardingStatus.CANCELLED },
-      include: onboardingRelationsSelect,
+    const cancelled = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const updated = await tx.residentOnboarding.update({
+        where: { id },
+        data: { status: OnboardingStatus.CANCELLED },
+        include: onboardingRelationsSelect,
+      });
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.ONBOARDING_CANCELLED,
+        actor,
+        target: { type: AuditTargetType.ONBOARDING, id: updated.id, label: onboardingLabel(updated) },
+        propertyId: updated.unit?.property.id ?? null,
+        before: { status: 'In progress' },
+        after: { status: 'Cancelled' },
+      });
+      return updated;
     });
     return this.toDetail(cancelled);
   }
@@ -718,4 +744,11 @@ export class OnboardingsService {
       stepsState: this.readStepsState(onboarding),
     };
   }
+}
+
+function onboardingLabel(onboarding: OnboardingWithRelations): string {
+  const tenant = onboarding.resident
+    ? `${onboarding.resident.firstName} ${onboarding.resident.lastName}`.trim()
+    : 'Onboarding';
+  return onboarding.unit ? `${tenant} · ${onboarding.unit.unitNo}` : tenant;
 }

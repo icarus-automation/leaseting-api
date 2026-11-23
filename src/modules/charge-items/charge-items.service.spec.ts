@@ -1,6 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import { BillType, ChargeFrequency, ChargeItemSystemKey } from '@prisma/client';
 
+import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { ChargeItemsService } from './charge-items.service';
 
@@ -8,10 +9,15 @@ describe('ChargeItemsService', () => {
   const client = {
     chargeItem: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
   };
-  const service = new ChargeItemsService({
-    client,
-    organizationId: 'org-1',
-  } as unknown as TenantPrismaService);
+  const prisma = {
+    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({ ...client, $executeRaw: jest.fn() })),
+  };
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
+  const service = new ChargeItemsService(
+    { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
+    prisma as unknown as PrismaService,
+    audit as never,
+  );
 
   const row = (overrides: Record<string, unknown> = {}) => ({
     id: 'item-1',
@@ -72,7 +78,11 @@ describe('ChargeItemsService', () => {
 
     it('is listed as a system item', async () => {
       const listed = { chargeItem: { findMany: jest.fn().mockResolvedValue([row({ name: 'Late fee', systemKey: ChargeItemSystemKey.LATE_FEE })]) } };
-      const lister = new ChargeItemsService({ client: listed, organizationId: 'org-1' } as unknown as TenantPrismaService);
+      const lister = new ChargeItemsService(
+        { client: listed, organizationId: 'org-1' } as unknown as TenantPrismaService,
+        {} as PrismaService,
+        audit as never,
+      );
 
       expect(await lister.getAllChargeItems()).toEqual([expect.objectContaining({ name: 'Late fee', isSystem: true })]);
     });

@@ -20,10 +20,12 @@ describe('LeasesService', () => {
     ),
   };
 
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const service = new LeasesService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     prisma as unknown as PrismaService,
     propertyScopeServiceFor(),
+    audit as never,
   );
 
   /** The rent columns of the first lease write a mock received. */
@@ -134,6 +136,18 @@ describe('LeasesService', () => {
       expect(data.billsWater).toBe(true);
       expect(lease.billsElectricity).toBe(false);
       expect(lease.billsWater).toBe(true);
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          action: 'LEASE_CREATED',
+          propertyId: 'property-1',
+        }),
+      );
+      expect((audit.record.mock.calls[0] as [unknown, { target: { type: string; label: string } }])[1].target).toEqual({
+        type: 'LEASE',
+        id: 'lease-1',
+        label: 'Mina Santos · 108',
+      });
     });
 
     it("keeps the body's utility billing over the property's defaults", async () => {
@@ -396,20 +410,40 @@ describe('LeasesService', () => {
 
     it('still allows terminating a lease that ends today (@db.Date boundary)', async () => {
       client.lease.findFirst.mockResolvedValue({ ...baseLease, endDate: dateOnlyToday() });
-      client.lease.update.mockResolvedValue({ ...baseLease, terminatedAt: new Date() });
+      client.lease.update.mockResolvedValue(terminatedLease());
 
       await expect(service.terminateLease('lease-1')).resolves.toBeDefined();
     });
 
     it('sets terminatedAt on an active lease', async () => {
       client.lease.findFirst.mockResolvedValue(baseLease);
-      client.lease.update.mockResolvedValue({ ...baseLease, terminatedAt: new Date() });
+      client.lease.update.mockResolvedValue(terminatedLease());
 
       await service.terminateLease('lease-1');
 
       expect(client.lease.update).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: 'lease-1' }, data: { terminatedAt: expect.any(Date) as Date } }),
       );
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          action: 'LEASE_TERMINATED',
+          propertyId: 'property-1',
+        }),
+      );
+      expect((audit.record.mock.calls[0] as [unknown, { target: { type: string } }])[1].target.type).toBe('LEASE');
     });
   });
 });
+
+function terminatedLease(): Record<string, unknown> {
+  return {
+    id: 'lease-1',
+    startDate: new Date('2026-01-01'),
+    endDate: new Date('2099-01-01'),
+    terminatedAt: new Date(),
+    unitId: 'unit-1',
+    resident: { firstName: 'Mina', lastName: 'Santos' },
+    unit: { unitNo: '108', propertyId: 'property-1', property: { id: 'property-1', name: 'Brickstone' } },
+  };
+}

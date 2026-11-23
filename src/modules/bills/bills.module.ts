@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 
 import { AiModule } from '../../core/ai/ai.module';
 import { SmsModule } from '../../core/sms/sms.module';
+import { AuditEventsModule } from '../audit-events/audit-events.module';
 import { LateFeesModule } from '../late-fees/late-fees.module';
 import { PaymentDestinationsModule } from '../payment-destinations/payment-destinations.module';
 import { BillingRunsController } from './billing-runs.controller';
@@ -15,7 +16,7 @@ import { UtilityRunsService } from './utility-runs.service';
 import { AssociationDuesBillingService } from './association-dues-billing.service';
 
 @Module({
-  imports: [SmsModule, AiModule, LateFeesModule, PaymentDestinationsModule],
+  imports: [SmsModule, AiModule, LateFeesModule, PaymentDestinationsModule, AuditEventsModule],
   controllers: [BillingRunsController, BillsController, PaymentsController],
   providers: [
     BillsService,

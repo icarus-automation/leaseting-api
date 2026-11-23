@@ -1,10 +1,14 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { BillStatus, BillType, PricingBasis, Prisma, Resident } from '@prisma/client';
+import { AuditAction, AuditTargetType, BillStatus, BillType, PricingBasis, Prisma, Resident } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
+import { changedFields } from '../audit-events/audit-display';
+import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
+import { PrismaService } from '../../core/database/prisma.service';
+import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { ResidentArrears, fetchResidentArrears, residentIdsOwingAtLeast } from '../reports/resident-arrears.query';
@@ -92,23 +96,44 @@ export class ResidentsService {
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
     private readonly propertyScope: PropertyScopeService,
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditEventsService,
   ) {}
 
   /** A new resident has no lease yet, so anyone who manages residents can add one (see PropertyScope.residentWhere). */
-  async createResident(body: CreateResidentDTO, photo: Express.Multer.File | undefined): Promise<ResidentResponse> {
+  async createResident(
+    body: CreateResidentDTO,
+    photo: Express.Multer.File | undefined,
+    actor: AuditActor | null = null,
+  ): Promise<ResidentResponse> {
     const photoKey = photo ? await this.storage.uploadObject(photo, 'residents') : null;
 
     try {
-      const resident = await this.tenantPrisma.client.resident.create({
-        data: {
+      const resident = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+        const created = await tx.resident.create({
+          data: {
+            organizationId: this.tenantPrisma.organizationId,
+            firstName: body.firstName,
+            lastName: body.lastName,
+            email: body.email,
+            contactNo: body.contactNo,
+            notes: body.notes,
+            photoKey,
+          },
+        });
+        await this.audit.record(tx, {
           organizationId: this.tenantPrisma.organizationId,
-          firstName: body.firstName,
-          lastName: body.lastName,
-          email: body.email,
-          contactNo: body.contactNo,
-          notes: body.notes,
-          photoKey,
-        },
+          action: AuditAction.RESIDENT_CREATED,
+          actor,
+          target: { type: AuditTargetType.RESIDENT, id: created.id, label: residentName(created) },
+          after: {
+            name: residentName(created),
+            email: created.email,
+            phone: created.contactNo,
+            notes: created.notes,
+          },
+        });
+        return created;
       });
       return this.toResidentResponse(resident);
     } catch (error) {
@@ -296,6 +321,7 @@ export class ResidentsService {
     id: string,
     body: UpdateResidentDTO,
     photo: Express.Multer.File | undefined,
+    actor: AuditActor | null = null,
   ): Promise<ResidentResponse> {
     const existing = await this.tenantPrisma.client.resident.findFirst({ where: { id, isArchived: false } });
     if (!existing) throw new NotFoundException('Tenant not found');
@@ -305,16 +331,45 @@ export class ResidentsService {
     const removeExisting = !photo && body.removePhoto === true;
 
     try {
-      const resident = await this.tenantPrisma.client.resident.update({
-        where: { id },
-        data: {
-          firstName: body.firstName,
-          lastName: body.lastName,
-          email: body.email,
-          contactNo: body.contactNo,
-          notes: body.notes,
-          photoKey: removeExisting ? null : photoKey,
-        },
+      const resident = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+        const updated = await tx.resident.update({
+          where: { id },
+          data: {
+            firstName: body.firstName,
+            lastName: body.lastName,
+            email: body.email,
+            contactNo: body.contactNo,
+            notes: body.notes,
+            photoKey: removeExisting ? null : photoKey,
+          },
+        });
+        const nextPhoto = removeExisting ? null : (photoKey ?? existing.photoKey);
+        const diff = changedFields({
+          name: [residentName(existing), residentName(updated)],
+          email: [existing.email, updated.email],
+          phone: [existing.contactNo, updated.contactNo],
+          notes: [existing.notes, updated.notes],
+          ...(existing.photoKey === nextPhoto
+            ? {}
+            : {
+                photo: [
+                  existing.photoKey ? 'Set' : 'None',
+                  nextPhoto ? (existing.photoKey ? 'Replaced' : 'Set') : 'None',
+                ] as const,
+              }),
+        });
+        if (diff) {
+          await this.audit.record(tx, {
+            organizationId: this.tenantPrisma.organizationId,
+            action: AuditAction.RESIDENT_EDITED,
+            actor,
+            target: { type: AuditTargetType.RESIDENT, id: updated.id, label: residentName(updated) },
+            propertyId: await this.activeLeasePropertyId(tx, id),
+            before: diff.before,
+            after: diff.after,
+          });
+        }
+        return updated;
       });
       if ((photoKey || removeExisting) && existing.photoKey) {
         await this.storage.deleteObject(existing.photoKey);
@@ -326,7 +381,7 @@ export class ResidentsService {
     }
   }
 
-  async archiveResident(id: string): Promise<ResidentResponse> {
+  async archiveResident(id: string, actor: AuditActor | null = null): Promise<ResidentResponse> {
     const today = dateOnlyToday();
     const existing = await this.tenantPrisma.client.resident.findFirst({ where: { id, isArchived: false } });
     if (!existing) throw new NotFoundException('Tenant not found');
@@ -344,11 +399,30 @@ export class ResidentsService {
     });
     if (currentOwnership) throw new ConflictException('Cannot archive a resident who currently owns a unit');
 
-    const resident = await this.tenantPrisma.client.resident.update({
-      where: { id },
-      data: { isArchived: true },
+    const resident = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const updated = await tx.resident.update({
+        where: { id },
+        data: { isArchived: true },
+      });
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.RESIDENT_ARCHIVED,
+        actor,
+        target: { type: AuditTargetType.RESIDENT, id: updated.id, label: residentName(updated) },
+        before: { status: 'Active' },
+        after: { status: 'Archived' },
+      });
+      return updated;
     });
     return this.toResidentResponse(resident);
+  }
+
+  private async activeLeasePropertyId(tx: Prisma.TransactionClient, residentId: string): Promise<string | null> {
+    const lease = await tx.lease.findFirst({
+      where: { residentId, ...activeLeaseFilter(dateOnlyToday()) },
+      select: { unit: { select: { propertyId: true } } },
+    });
+    return lease?.unit.propertyId ?? null;
   }
 
   private toResidentResponse(resident: Resident): ResidentResponse {
@@ -364,4 +438,8 @@ export class ResidentsService {
       updatedAt: resident.updatedAt,
     };
   }
+}
+
+function residentName(resident: { firstName: string; lastName: string }): string {
+  return `${resident.firstName} ${resident.lastName}`.trim();
 }

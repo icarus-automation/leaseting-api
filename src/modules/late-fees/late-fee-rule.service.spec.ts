@@ -1,5 +1,6 @@
 import { BillType, LateFeeBasis, Prisma } from '@prisma/client';
 
+import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { LateFeeRuleService } from './late-fee-rule.service';
 
@@ -8,10 +9,15 @@ describe('LateFeeRuleService', () => {
     lateFeeRule: { findUnique: jest.fn(), upsert: jest.fn() },
     chargeItem: { findFirst: jest.fn(), upsert: jest.fn() },
   };
-  const service = new LateFeeRuleService({
-    client,
-    organizationId: 'org-1',
-  } as unknown as TenantPrismaService);
+  const prisma = {
+    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({ ...client, $executeRaw: jest.fn() })),
+  };
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
+  const service = new LateFeeRuleService(
+    { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
+    prisma as unknown as PrismaService,
+    audit as never,
+  );
 
   beforeEach(() => jest.clearAllMocks());
 

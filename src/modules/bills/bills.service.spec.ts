@@ -1,6 +1,7 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { BillStatus, BillType, PricingBasis, Prisma } from '@prisma/client';
 
+import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { BillsService } from './bills.service';
@@ -16,10 +17,16 @@ describe('BillsService', () => {
   };
   const storage = { publicUrl: jest.fn((key: string) => `/media/${key}`) };
 
+  const prisma = {
+    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({ ...client, $executeRaw: jest.fn() })),
+  };
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const service = new BillsService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
     propertyScopeServiceFor(),
+    prisma as unknown as PrismaService,
+    audit as never,
   );
 
   const amount = new Prisma.Decimal(100);
@@ -134,6 +141,14 @@ describe('BillsService', () => {
       client.bill.create.mockResolvedValue(listRow);
 
       await service.createBill('lease-1', { type: BillType.WATER, amount: 245, dueDate: '2026-11-05' });
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          action: 'BILL_CREATED',
+          propertyId: 'property-1',
+        }),
+      );
+      expect((audit.record.mock.calls[0] as [unknown, { target: { type: string } }])[1].target.type).toBe('BILL');
       await service.createBill('lease-1', { type: BillType.INTERNET, amount: 1200, dueDate: '2026-11-05' });
 
       expect(client.bill.create).toHaveBeenCalledTimes(2);

@@ -23,11 +23,16 @@ describe('PaymentDestinationsService', () => {
     property: { findFirst: jest.fn() },
   };
   const storage = { uploadObject: jest.fn(), deleteObject: jest.fn() };
+  const prisma = {
+    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({ ...client, $executeRaw: jest.fn() })),
+  };
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const service = new PaymentDestinationsService(
-    {} as PrismaService,
+    prisma as unknown as PrismaService,
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
     propertyScopeServiceFor(),
+    audit as never,
   );
   const qr = { originalname: 'qr.png' } as Express.Multer.File;
 

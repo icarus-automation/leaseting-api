@@ -1,6 +1,8 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { PaymentDestination, PaymentDestinationType, PaymentMethod } from '@prisma/client';
+import { AuditAction, AuditTargetType, PaymentDestination, PaymentDestinationType, PaymentMethod } from '@prisma/client';
 
+import { changedFields } from '../audit-events/audit-display';
+import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
@@ -132,6 +134,7 @@ export class PaymentDestinationsService {
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
     private readonly propertyScope: PropertyScopeService,
+    private readonly audit: AuditEventsService,
   ) {}
 
   /** The caller's properties' destinations, and the organization-wide ones every property falls back to. */
@@ -187,6 +190,7 @@ export class PaymentDestinationsService {
   async createDestination(
     body: CreatePaymentDestinationDTO,
     qrImage: Express.Multer.File,
+    actor: AuditActor | null = null,
   ): Promise<PaymentDestinationResponse> {
     await this.assertCanPlaceAt(body.propertyId ?? null);
     const displayName = requiredText(body.displayName, DISPLAY_NAME_REQUIRED);
@@ -195,18 +199,34 @@ export class PaymentDestinationsService {
     if (body.propertyId) await this.requireProperty(body.propertyId);
     const qrImageKey = await this.storage.uploadObject(qrImage, 'payment-destination-qr');
     try {
-      const destination = await this.tenantPrisma.client.paymentDestination.create({
-        data: {
+      const destination = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+        const created = await tx.paymentDestination.create({
+          data: {
+            organizationId: this.tenantPrisma.organizationId,
+            displayName,
+            type: body.type,
+            providerName,
+            ...account,
+            instructions: body.instructions?.trim() || null,
+            propertyId: body.propertyId ?? null,
+            displayOrder: body.displayOrder ?? 0,
+            qrImageKey,
+          },
+        });
+        await this.audit.record(tx, {
           organizationId: this.tenantPrisma.organizationId,
-          displayName,
-          type: body.type,
-          providerName,
-          ...account,
-          instructions: body.instructions?.trim() || null,
-          propertyId: body.propertyId ?? null,
-          displayOrder: body.displayOrder ?? 0,
-          qrImageKey,
-        },
+          action: AuditAction.PAYMENT_DESTINATION_CREATED,
+          actor,
+          target: { type: AuditTargetType.PAYMENT_DESTINATION, id: created.id, label: created.displayName },
+          propertyId: created.propertyId,
+          after: {
+            name: created.displayName,
+            type: destinationTypeWord(created.type),
+            provider: created.providerName,
+            enabled: created.isEnabled ? 'Enabled' : 'Disabled',
+          },
+        });
+        return created;
       });
       return toDestinationResponse(destination);
     } catch (error) {
@@ -219,6 +239,7 @@ export class PaymentDestinationsService {
     id: string,
     body: UpdatePaymentDestinationDTO,
     qrImage?: Express.Multer.File,
+    actor: AuditActor | null = null,
   ): Promise<PaymentDestinationResponse> {
     const existing = await this.getDestination(id);
     await this.assertCanPlaceAt(existing.propertyId);
@@ -236,19 +257,39 @@ export class PaymentDestinationsService {
     }
 
     try {
-      const destination = await this.tenantPrisma.client.paymentDestination.update({
-        where: { id },
-        data: {
-          displayName,
-          type: body.type,
-          providerName,
-          ...account,
-          instructions: body.instructions === undefined ? undefined : body.instructions.trim() || null,
-          propertyId: body.propertyId === undefined ? undefined : body.propertyId,
-          displayOrder: body.displayOrder,
-          isEnabled: body.isEnabled,
-          qrImageKey,
-        },
+      const destination = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+        const updated = await tx.paymentDestination.update({
+          where: { id },
+          data: {
+            displayName,
+            type: body.type,
+            providerName,
+            ...account,
+            instructions: body.instructions === undefined ? undefined : body.instructions.trim() || null,
+            propertyId: body.propertyId === undefined ? undefined : body.propertyId,
+            displayOrder: body.displayOrder,
+            isEnabled: body.isEnabled,
+            qrImageKey,
+          },
+        });
+        const diff = changedFields({
+          name: [existing.displayName, updated.displayName],
+          type: [destinationTypeWord(existing.type), destinationTypeWord(updated.type)],
+          provider: [existing.providerName, updated.providerName],
+          enabled: [existing.isEnabled ? 'Enabled' : 'Disabled', updated.isEnabled ? 'Enabled' : 'Disabled'],
+        });
+        if (diff) {
+          await this.audit.record(tx, {
+            organizationId: this.tenantPrisma.organizationId,
+            action: AuditAction.PAYMENT_DESTINATION_EDITED,
+            actor,
+            target: { type: AuditTargetType.PAYMENT_DESTINATION, id: updated.id, label: updated.displayName },
+            propertyId: updated.propertyId,
+            before: diff.before,
+            after: diff.after,
+          });
+        }
+        return updated;
       });
       if (qrImageKey && existing.qrImageKey) await this.storage.deleteObject(existing.qrImageKey);
       return toDestinationResponse(destination);
@@ -317,4 +358,10 @@ export class PaymentDestinationsService {
     });
     if (!property) throw new NotFoundException('Property not found');
   }
+}
+
+function destinationTypeWord(type: PaymentDestinationType): string {
+  if (type === PaymentDestinationType.BANK_TRANSFER) return 'Bank transfer';
+  if (type === PaymentDestinationType.E_WALLET) return 'E-wallet';
+  return 'Crypto';
 }

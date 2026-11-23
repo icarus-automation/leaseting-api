@@ -3,6 +3,7 @@ import { PricingBasis, Prisma, PropertyMode } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
+import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { CreatePropertyDTO } from './dto/create-property.dto';
@@ -42,10 +43,16 @@ describe('PropertiesService', () => {
     publicUrl: jest.fn((key: string | null) => (key ? `https://cdn.test/${key}` : null)),
   };
 
+  const prisma = {
+    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({ ...client, $executeRaw: jest.fn() })),
+  };
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const service = new PropertiesService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
     propertyScopeServiceFor(),
+    prisma as unknown as PrismaService,
+    audit as never,
   );
 
   const baseProperty = {
@@ -122,6 +129,17 @@ describe('PropertiesService', () => {
       );
 
       expect(result.imageUrl).toBe('http://localhost:8000/api/v1/media/properties/photo.png?v=thumb&r=1');
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          action: 'PROPERTY_CREATED',
+          propertyId: 'prop-1',
+        }),
+      );
+      expect((audit.record.mock.calls[0] as [unknown, { target: { type: string; label: string } }])[1].target).toMatchObject({
+        type: 'PROPERTY',
+        label: 'Brickstone Boarding House',
+      });
     });
 
     it('rejects unknown or archived property types before uploading anything', async () => {

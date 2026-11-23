@@ -1,7 +1,11 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { BillType, ChargeFrequency, ChargeItem, ChargeItemSystemKey, Prisma } from '@prisma/client';
+import { AuditAction, AuditTargetType, BillType, ChargeFrequency, ChargeItem, ChargeItemSystemKey, Prisma } from '@prisma/client';
 
+import { changedFields, money } from '../audit-events/audit-display';
+import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
+import { PrismaService } from '../../core/database/prisma.service';
+import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { sortLookupRows } from '../../common/utils/lookup-order.util';
 import { systemItemLockedMessage } from './charge-item.rules';
@@ -26,20 +30,35 @@ export interface ChargeItemResponse {
 
 @Injectable()
 export class ChargeItemsService {
-  constructor(private readonly tenantPrisma: TenantPrismaService) {}
+  constructor(
+    private readonly tenantPrisma: TenantPrismaService,
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditEventsService,
+  ) {}
 
-  async createChargeItem(body: CreateChargeItemDTO): Promise<ChargeItemResponse> {
+  async createChargeItem(body: CreateChargeItemDTO, actor: AuditActor | null = null): Promise<ChargeItemResponse> {
     const name = body.name.trim();
     await this.assertNotSystemName(name);
     try {
-      const chargeItem = await this.tenantPrisma.client.chargeItem.create({
-        data: {
+      const chargeItem = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+        const created = await tx.chargeItem.create({
+          data: {
+            organizationId: this.tenantPrisma.organizationId,
+            name,
+            billType: body.billType ?? BillType.OTHER,
+            defaultAmount: this.toDecimal(body.defaultAmount),
+            frequency: body.frequency ?? ChargeFrequency.MONTHLY,
+          },
+        });
+        await this.audit.record(tx, {
           organizationId: this.tenantPrisma.organizationId,
-          name,
-          billType: body.billType ?? BillType.OTHER,
-          defaultAmount: this.toDecimal(body.defaultAmount),
-          frequency: body.frequency ?? ChargeFrequency.MONTHLY,
-        },
+          action: AuditAction.CHARGE_ITEM_CREATED,
+          actor,
+          target: { type: AuditTargetType.CHARGE_ITEM, id: created.id, label: created.name },
+          propertyId: null,
+          after: chargeItemSnapshot(created),
+        });
+        return created;
       });
       return this.toChargeItemResponse(chargeItem);
     } catch (error) {
@@ -52,20 +71,39 @@ export class ChargeItemsService {
     return sortLookupRows(chargeItems).map((chargeItem) => this.toChargeItemResponse(chargeItem));
   }
 
-  async updateChargeItem(id: string, body: UpdateChargeItemDTO): Promise<ChargeItemResponse> {
-    await this.requireEditable(id);
+  async updateChargeItem(id: string, body: UpdateChargeItemDTO, actor: AuditActor | null = null): Promise<ChargeItemResponse> {
+    const existing = await this.requireEditable(id);
     const name = body.name?.trim();
     if (name !== undefined) await this.assertNotSystemName(name);
 
     try {
-      const chargeItem = await this.tenantPrisma.client.chargeItem.update({
-        where: { id },
-        data: {
-          ...(name !== undefined && { name }),
-          ...(body.billType !== undefined && { billType: body.billType }),
-          ...(body.defaultAmount !== undefined && { defaultAmount: this.toDecimal(body.defaultAmount) }),
-          ...(body.frequency !== undefined && { frequency: body.frequency }),
-        },
+      const chargeItem = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+        const updated = await tx.chargeItem.update({
+          where: { id },
+          data: {
+            ...(name !== undefined && { name }),
+            ...(body.billType !== undefined && { billType: body.billType }),
+            ...(body.defaultAmount !== undefined && { defaultAmount: this.toDecimal(body.defaultAmount) }),
+            ...(body.frequency !== undefined && { frequency: body.frequency }),
+          },
+        });
+        const diff = changedFields({
+          name: [existing.name, updated.name],
+          amount: [money(existing.defaultAmount), money(updated.defaultAmount)],
+          frequency: [frequencyWord(existing.frequency), frequencyWord(updated.frequency)],
+        });
+        if (diff) {
+          await this.audit.record(tx, {
+            organizationId: this.tenantPrisma.organizationId,
+            action: AuditAction.CHARGE_ITEM_EDITED,
+            actor,
+            target: { type: AuditTargetType.CHARGE_ITEM, id: updated.id, label: updated.name },
+            propertyId: null,
+            before: diff.before,
+            after: diff.after,
+          });
+        }
+        return updated;
       });
       return this.toChargeItemResponse(chargeItem);
     } catch (error) {
@@ -73,32 +111,47 @@ export class ChargeItemsService {
     }
   }
 
-  async archiveChargeItem(id: string): Promise<ChargeItemResponse> {
-    return this.setArchived(id, true);
+  async archiveChargeItem(id: string, actor: AuditActor | null = null): Promise<ChargeItemResponse> {
+    return this.setArchived(id, true, actor);
   }
 
   async restoreChargeItem(id: string): Promise<ChargeItemResponse> {
     return this.setArchived(id, false);
   }
 
-  private async setArchived(id: string, isArchived: boolean): Promise<ChargeItemResponse> {
-    await this.requireEditable(id);
+  private async setArchived(id: string, isArchived: boolean, actor: AuditActor | null = null): Promise<ChargeItemResponse> {
+    const existing = await this.requireEditable(id);
 
-    const chargeItem = await this.tenantPrisma.client.chargeItem.update({
-      where: { id },
-      data: { isArchived },
+    const chargeItem = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const updated = await tx.chargeItem.update({
+        where: { id },
+        data: { isArchived },
+      });
+      if (isArchived) {
+        await this.audit.record(tx, {
+          organizationId: this.tenantPrisma.organizationId,
+          action: AuditAction.CHARGE_ITEM_ARCHIVED,
+          actor,
+          target: { type: AuditTargetType.CHARGE_ITEM, id: updated.id, label: existing.name },
+          propertyId: null,
+          before: { status: 'Active' },
+          after: { status: 'Archived' },
+        });
+      }
+      return updated;
     });
     return this.toChargeItemResponse(chargeItem);
   }
 
   /** Refuses a missing item and a system item, which nobody edits, archives, or restores. */
-  private async requireEditable(id: string): Promise<void> {
+  private async requireEditable(id: string) {
     const existing = await this.tenantPrisma.client.chargeItem.findFirst({
       where: { id },
-      select: { name: true, systemKey: true },
+      select: { name: true, systemKey: true, defaultAmount: true, frequency: true },
     });
     if (!existing) throw new NotFoundException('Charge item not found');
     if (existing.systemKey) throw new ConflictException(systemItemLockedMessage({ name: existing.name, systemKey: existing.systemKey }));
+    return existing;
   }
 
   /** A system item's name, in any letter case, cannot be taken by a second item. */
@@ -130,4 +183,16 @@ export class ChargeItemsService {
       updatedAt: chargeItem.updatedAt,
     };
   }
+}
+
+function frequencyWord(frequency: ChargeFrequency): string {
+  return frequency === ChargeFrequency.ONE_TIME ? 'One time' : 'Monthly';
+}
+
+function chargeItemSnapshot(item: ChargeItem): Prisma.InputJsonObject {
+  return {
+    name: item.name,
+    amount: money(item.defaultAmount),
+    frequency: frequencyWord(item.frequency),
+  };
 }

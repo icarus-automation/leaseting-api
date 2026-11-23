@@ -1,6 +1,7 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { PricingBasis, Prisma } from '@prisma/client';
 
+import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { ResidentsService } from './residents.service';
@@ -18,10 +19,17 @@ describe('ResidentsService', () => {
     publicUrl: jest.fn((key: string | null) => (key ? `https://cdn.test/${key}` : null)),
   };
 
+  const prisma = {
+    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({ ...client, $executeRaw: jest.fn() })),
+  };
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
+
   const service = new ResidentsService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
     propertyScopeServiceFor(),
+    prisma as unknown as PrismaService,
+    audit as never,
   );
 
   const baseResident = {

@@ -7,7 +7,7 @@ import { CreateRatePlanDTO } from './dto/create-rate-plan.dto';
 import { RatePlansService } from './rate-plans.service';
 
 let txMock: {
-  ratePlan: { update: jest.Mock; findFirstOrThrow: jest.Mock };
+  ratePlan: { update: jest.Mock; findFirstOrThrow: jest.Mock; create: jest.Mock };
   ratePlanAmount: { deleteMany: jest.Mock; createMany: jest.Mock };
   ratePlanDurationTier: { deleteMany: jest.Mock; create: jest.Mock };
   ratePlanOvertimeAmount: { deleteMany: jest.Mock; createMany: jest.Mock };
@@ -22,10 +22,11 @@ describe('RatePlansService', () => {
     ratePlan: { create: jest.fn(), findMany: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
   };
   const prisma = {} as PrismaService;
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const service = new RatePlansService(prisma, {
     client,
     organizationId: 'org-1',
-  } as unknown as TenantPrismaService);
+  } as unknown as TenantPrismaService, audit as never);
 
   const carId = '11111111-1111-4111-8111-111111111111';
   const motoId = '22222222-2222-4222-8222-222222222222';
@@ -68,7 +69,7 @@ describe('RatePlansService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     txMock = {
-      ratePlan: { update: jest.fn(), findFirstOrThrow: jest.fn() },
+      ratePlan: { update: client.ratePlan.update, findFirstOrThrow: jest.fn(), create: client.ratePlan.create },
       ratePlanAmount: { deleteMany: jest.fn(), createMany: jest.fn() },
       ratePlanDurationTier: { deleteMany: jest.fn(), create: jest.fn() },
       ratePlanOvertimeAmount: { deleteMany: jest.fn(), createMany: jest.fn() },

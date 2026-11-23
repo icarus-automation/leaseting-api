@@ -1,6 +1,9 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { Session } from '@thallesp/nestjs-better-auth';
+import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
+import { toAuditActor } from '../members/member-records';
 import { CreatePropertyTypeDTO } from './dto/create-property-type.dto';
 import { UpdatePropertyTypeDTO } from './dto/update-property-type.dto';
 import { PropertyTypeResponse, PropertyTypesService } from './property-types.service';
@@ -11,8 +14,11 @@ export class PropertyTypesController {
 
   @Post()
   @RequirePermission('settings:manage')
-  async createPropertyType(@Body() body: CreatePropertyTypeDTO): Promise<PropertyTypeResponse> {
-    return this.propertyTypesService.createPropertyType(body);
+  async createPropertyType(
+    @Body() body: CreatePropertyTypeDTO,
+    @Session() session: UserSession,
+  ): Promise<PropertyTypeResponse> {
+    return this.propertyTypesService.createPropertyType(body, toAuditActor(session));
   }
 
   @Get()
@@ -26,14 +32,18 @@ export class PropertyTypesController {
   async updatePropertyType(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdatePropertyTypeDTO,
+    @Session() session: UserSession,
   ): Promise<PropertyTypeResponse> {
-    return this.propertyTypesService.updatePropertyType(id, body);
+    return this.propertyTypesService.updatePropertyType(id, body, toAuditActor(session));
   }
 
   @Delete(':id')
   @RequirePermission('settings:manage')
-  async archivePropertyType(@Param('id', ParseUUIDPipe) id: string): Promise<PropertyTypeResponse> {
-    return this.propertyTypesService.archivePropertyType(id);
+  async archivePropertyType(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Session() session: UserSession,
+  ): Promise<PropertyTypeResponse> {
+    return this.propertyTypesService.archivePropertyType(id, toAuditActor(session));
   }
 
   @Post(':id/restore')

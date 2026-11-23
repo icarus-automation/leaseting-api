@@ -1,6 +1,9 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Session } from '@thallesp/nestjs-better-auth';
+import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
+import { toAuditActor } from '../members/member-records';
 import { CreateUnitDTO } from './dto/create-unit.dto';
 import { FilterUnitsDTO } from './dto/filter-units.dto';
 import { UpdateUnitDTO } from './dto/update-unit.dto';
@@ -15,8 +18,9 @@ export class UnitsController {
   async createUnit(
     @Param('floorId', ParseUUIDPipe) floorId: string,
     @Body() body: CreateUnitDTO,
+    @Session() session: UserSession,
   ): Promise<UnitResponse> {
-    return this.unitsService.createUnit(floorId, body);
+    return this.unitsService.createUnit(floorId, body, toAuditActor(session));
   }
 
   @Get('units')
@@ -33,13 +37,20 @@ export class UnitsController {
 
   @Patch('units/:id')
   @RequirePermission('units:manage')
-  async updateUnit(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateUnitDTO): Promise<UnitResponse> {
-    return this.unitsService.updateUnit(id, body);
+  async updateUnit(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: UpdateUnitDTO,
+    @Session() session: UserSession,
+  ): Promise<UnitResponse> {
+    return this.unitsService.updateUnit(id, body, toAuditActor(session));
   }
 
   @Delete('units/:id')
   @RequirePermission('units:manage')
-  async archiveUnit(@Param('id', ParseUUIDPipe) id: string): Promise<UnitResponse> {
-    return this.unitsService.archiveUnit(id);
+  async archiveUnit(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Session() session: UserSession,
+  ): Promise<UnitResponse> {
+    return this.unitsService.archiveUnit(id, toAuditActor(session));
   }
 }

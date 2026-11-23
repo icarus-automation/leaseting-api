@@ -33,12 +33,15 @@ describe('ResidentAccountsService', () => {
   const client = {
     resident: { findFirst: jest.fn() },
     residentAccount: { findUnique: jest.fn(), update: jest.fn() },
+    lease: { findFirst: jest.fn() },
   };
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
 
   const service = new ResidentAccountsService(
     prisma as unknown as PrismaService,
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     propertyScopeServiceFor(),
+    audit as never,
   );
 
   const resident = {
@@ -139,7 +142,7 @@ describe('ResidentAccountsService', () => {
       status: ResidentAccountStatus.DISABLED,
       mustChangePassword: false,
     });
-    client.residentAccount.update.mockResolvedValue({
+    tx.residentAccount.update.mockResolvedValue({
       status: ResidentAccountStatus.ACTIVE,
       mustChangePassword: false,
     });
@@ -148,5 +151,17 @@ describe('ResidentAccountsService', () => {
 
     expect(result.status).toBe('ACTIVE');
     expect(result.temporaryPassword).toBeUndefined();
+    expect(tx.residentAccount.update).toHaveBeenCalled();
+    expect(audit.record).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        action: 'RESIDENT_ACCESS_CHANGED',
+        propertyId: null,
+      }),
+    );
+    expect((audit.record.mock.calls[0] as [unknown, { target: { type: string; id: string } }])[1].target).toMatchObject({
+      type: 'RESIDENT',
+      id: 'resident-1',
+    });
   });
 });

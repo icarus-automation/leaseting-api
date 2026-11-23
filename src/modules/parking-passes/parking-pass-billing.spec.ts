@@ -59,6 +59,7 @@ describe('parking pass billing', () => {
       storage as unknown as R2StorageService,
       propertyScopeServiceFor(),
       destinations,
+      audit as unknown as AuditEventsService,
     );
 
   const sellLinked = (plate = 'ABC-123', link: { leaseId?: string; ownershipId?: string } = { leaseId: 'lease-1' }) =>
@@ -201,6 +202,7 @@ describe('parking pass billing', () => {
         tenant(),
         storage as unknown as R2StorageService,
         propertyScopeServiceFor(),
+        audit as unknown as AuditEventsService,
       );
 
       await submissions.approveSubmission(submissionId, 'user-7');
@@ -445,7 +447,13 @@ describe('parking pass billing', () => {
     });
 
     it('lets an edit resend a pass bill’s own type, but never change it', async () => {
-      const bills = new BillsService(tenant(), storage as unknown as R2StorageService, propertyScopeServiceFor());
+      const bills = new BillsService(
+        tenant(),
+        storage as unknown as R2StorageService,
+        propertyScopeServiceFor(),
+        {} as PrismaService,
+        audit as unknown as AuditEventsService,
+      );
       const sold = await sellLinked();
       const [first] = mockLedger.passBills(sold.id);
 
@@ -457,7 +465,13 @@ describe('parking pass billing', () => {
     });
 
     it('will not delete the waiting bill of an auto-renew pass, but deletes a hand-raised one', async () => {
-      const bills = new BillsService(tenant(), storage as unknown as R2StorageService, propertyScopeServiceFor());
+      const bills = new BillsService(
+        tenant(),
+        storage as unknown as R2StorageService,
+        propertyScopeServiceFor(),
+        {} as PrismaService,
+        audit as unknown as AuditEventsService,
+      );
       const sold = await sellLinked();
       const [first] = mockLedger.passBills(sold.id);
 

@@ -1,10 +1,14 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { BillStatus, BillType, PricingBasis, Prisma } from '@prisma/client';
+import { AuditAction, AuditTargetType, BillStatus, BillType, PricingBasis, Prisma } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { overdueBillFilter } from '../leases/lease-filters.util';
+import { isoDay, money, changedFields } from '../audit-events/audit-display';
+import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
+import { PrismaService } from '../../core/database/prisma.service';
+import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { CreateBillDTO } from './dto/create-bill.dto';
@@ -201,6 +205,8 @@ export class BillsService {
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
     private readonly propertyScope: PropertyScopeService,
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditEventsService,
   ) {}
 
   /**
@@ -218,7 +224,7 @@ export class BillsService {
     scope.assertIncludes(billSourceUnit(bill).propertyId);
   }
 
-  async createBill(leaseId: string, body: CreateBillDTO): Promise<BillListItem> {
+  async createBill(leaseId: string, body: CreateBillDTO, actor: AuditActor | null = null): Promise<BillListItem> {
     const lease = await this.tenantPrisma.client.lease.findFirst({
       where: { id: leaseId },
       select: {
@@ -237,23 +243,19 @@ export class BillsService {
     if (body.utilityDetail) assertUtilityBillType(charge.type);
     const amount = body.utilityDetail ? computeUtilityBreakdown(body.utilityDetail).netDue : body.amount;
 
-    const bill = await this.tenantPrisma.client.bill.create({
-      data: {
-        organizationId: this.tenantPrisma.organizationId,
-        ...leaseBillSource(lease),
-        type: charge.type,
-        chargeName: charge.chargeName,
-        amount,
-        dueDate: new Date(body.dueDate),
-        notes: body.notes,
-        utilityDetail: body.utilityDetail ? toUtilityDetailJson(body.utilityDetail) : undefined,
-      },
-      include: billListInclude,
+    return this.insertBill(lease.unit.propertyId, actor, {
+      organizationId: this.tenantPrisma.organizationId,
+      ...leaseBillSource(lease),
+      type: charge.type,
+      chargeName: charge.chargeName,
+      amount,
+      dueDate: new Date(body.dueDate),
+      notes: body.notes,
+      utilityDetail: body.utilityDetail ? toUtilityDetailJson(body.utilityDetail) : undefined,
     });
-    return withPaymentTotals(bill);
   }
 
-  async createOwnershipBill(ownershipId: string, body: CreateBillDTO): Promise<BillListItem> {
+  async createOwnershipBill(ownershipId: string, body: CreateBillDTO, actor: AuditActor | null = null): Promise<BillListItem> {
     const ownership = await this.tenantPrisma.client.unitOwnership.findFirst({
       where: { id: ownershipId },
       select: {
@@ -271,20 +273,16 @@ export class BillsService {
 
     if (body.utilityDetail) assertUtilityBillType(charge.type);
     const amount = body.utilityDetail ? computeUtilityBreakdown(body.utilityDetail).netDue : body.amount;
-    const bill = await this.tenantPrisma.client.bill.create({
-      data: {
-        organizationId: this.tenantPrisma.organizationId,
-        ...ownershipBillSource(ownership),
-        type: charge.type,
-        chargeName: charge.chargeName,
-        amount,
-        dueDate: new Date(body.dueDate),
-        notes: body.notes,
-        utilityDetail: body.utilityDetail ? toUtilityDetailJson(body.utilityDetail) : undefined,
-      },
-      include: billListInclude,
+    return this.insertBill(ownership.unit.propertyId, actor, {
+      organizationId: this.tenantPrisma.organizationId,
+      ...ownershipBillSource(ownership),
+      type: charge.type,
+      chargeName: charge.chargeName,
+      amount,
+      dueDate: new Date(body.dueDate),
+      notes: body.notes,
+      utilityDetail: body.utilityDetail ? toUtilityDetailJson(body.utilityDetail) : undefined,
     });
-    return withPaymentTotals(bill);
   }
 
   /** A bill picked from a charge item is named after it and takes its bill type. */
@@ -381,7 +379,7 @@ export class BillsService {
     };
   }
 
-  async updateBill(id: string, body: UpdateBillDTO): Promise<BillListItem> {
+  async updateBill(id: string, body: UpdateBillDTO, actor: AuditActor | null = null): Promise<BillListItem> {
     const existing = await this.tenantPrisma.client.bill.findFirst({
       where: { id },
       include: {
@@ -429,21 +427,42 @@ export class BillsService {
       }
     }
 
-    const bill = await this.tenantPrisma.client.bill.update({
-      where: { id },
-      data: {
-        type: body.type,
-        amount: body.utilityDetail ? computeUtilityBreakdown(body.utilityDetail).netDue : amount,
-        dueDate: body.dueDate ? new Date(body.dueDate) : undefined,
-        notes: body.notes,
-        utilityDetail,
-      },
-      include: billListInclude,
+    const propertyId = billSourceUnit(existing).propertyId;
+    const bill = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const updated = await tx.bill.update({
+        where: { id },
+        data: {
+          type: body.type,
+          amount: body.utilityDetail ? computeUtilityBreakdown(body.utilityDetail).netDue : amount,
+          dueDate: body.dueDate ? new Date(body.dueDate) : undefined,
+          notes: body.notes,
+          utilityDetail,
+        },
+        include: billListInclude,
+      });
+      const diff = changedFields({
+        label: [billLabel(existing), billLabel(updated)],
+        amount: [money(existing.amount), money(updated.amount)],
+        dueDate: [isoDay(existing.dueDate), isoDay(updated.dueDate)],
+        notes: [existing.notes, updated.notes],
+      });
+      if (diff) {
+        await this.audit.record(tx, {
+          organizationId: this.tenantPrisma.organizationId,
+          action: AuditAction.BILL_EDITED,
+          actor,
+          target: { type: AuditTargetType.BILL, id: updated.id, label: billLabel(updated) },
+          propertyId,
+          before: diff.before,
+          after: diff.after,
+        });
+      }
+      return updated;
     });
     return withPaymentTotals(bill);
   }
 
-  async deleteBill(id: string): Promise<BillResponse> {
+  async deleteBill(id: string, actor: AuditActor | null = null): Promise<BillResponse> {
     const existing = await this.tenantPrisma.client.bill.findFirst({
       where: { id },
       include: { ...billListInclude, lateFeeBill: { select: { id: true } } },
@@ -466,8 +485,45 @@ export class BillsService {
     await this.assertNotWaitingPassBill(existing);
 
     const { lateFeeBill: _, ...forResponse } = existing;
-    await this.tenantPrisma.client.bill.delete({ where: { id } });
+    const propertyId = billSourceUnit(existing).property.id;
+    await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      await tx.bill.delete({ where: { id } });
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.BILL_DELETED,
+        actor,
+        target: { type: AuditTargetType.BILL, id: existing.id, label: billLabel(existing) },
+        propertyId,
+        before: { status: existing.status === BillStatus.PAID ? 'Paid' : 'Unpaid', amount: money(existing.amount) },
+        after: { status: 'Deleted' },
+      });
+    });
     return withPaymentTotals(forResponse);
+  }
+
+  private async insertBill(
+    propertyId: string,
+    actor: AuditActor | null,
+    data: Prisma.BillUncheckedCreateInput,
+  ): Promise<BillListItem> {
+    const bill = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const created = await tx.bill.create({ data, include: billListInclude });
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.BILL_CREATED,
+        actor,
+        target: { type: AuditTargetType.BILL, id: created.id, label: billLabel(created) },
+        propertyId,
+        after: {
+          label: billLabel(created),
+          amount: money(created.amount),
+          dueDate: isoDay(created.dueDate),
+          status: 'Unpaid',
+        },
+      });
+      return created;
+    });
+    return withPaymentTotals(bill);
   }
 
   /**

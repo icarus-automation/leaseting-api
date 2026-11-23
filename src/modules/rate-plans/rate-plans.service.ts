@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { ParkingBillingBasis, Prisma } from '@prisma/client';
+import { AuditAction, AuditTargetType, ParkingBillingBasis, Prisma } from '@prisma/client';
 
+import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { sortLookupRows } from '../../common/utils/lookup-order.util';
 import { ratePlanIncrementMinutes } from './rate-plan-increment.util';
@@ -60,9 +61,10 @@ export class RatePlansService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly tenantPrisma: TenantPrismaService,
+    private readonly audit: AuditEventsService,
   ) {}
 
-  async createRatePlan(body: CreateRatePlanDTO): Promise<RatePlanResponse> {
+  async createRatePlan(body: CreateRatePlanDTO, actor: AuditActor | null = null): Promise<RatePlanResponse> {
     const windowStartMinute = body.windowStartMinute ?? null;
     const windowEndMinute = body.windowEndMinute ?? null;
     this.assertWindowConfig(windowStartMinute, windowEndMinute, (body.overtimeAmounts ?? []).length);
@@ -74,7 +76,8 @@ export class RatePlansService {
     });
 
     try {
-      const ratePlan = await this.tenantPrisma.client.ratePlan.create({
+      const ratePlan = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+        const created = await tx.ratePlan.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
           name: body.name.trim(),
@@ -112,6 +115,9 @@ export class RatePlansService {
           },
         },
         include: amountInclude,
+        });
+        await this.recordPlan(tx, actor, AuditAction.RATE_PLAN_CREATED, created, null, { name: created.name });
+        return created;
       });
       return this.toRatePlanResponse(ratePlan);
     } catch (error) {
@@ -126,7 +132,7 @@ export class RatePlansService {
     return sortRatePlans(ratePlans).map((ratePlan) => this.toRatePlanResponse(ratePlan));
   }
 
-  async updateRatePlan(id: string, body: UpdateRatePlanDTO): Promise<RatePlanResponse> {
+  async updateRatePlan(id: string, body: UpdateRatePlanDTO, actor: AuditActor | null = null): Promise<RatePlanResponse> {
     const existing = await this.getRatePlanHeader(id);
 
     const amounts = body.amounts === undefined ? null : await this.resolveAmounts(body.amounts);
@@ -163,10 +169,16 @@ export class RatePlansService {
 
     try {
       if (!rewriteNested) {
-        const ratePlan = await this.tenantPrisma.client.ratePlan.update({
-          where: { id },
-          data: header,
-          include: amountInclude,
+        const ratePlan = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+          const updated = await tx.ratePlan.update({
+            where: { id },
+            data: header,
+            include: amountInclude,
+          });
+          if (existing.name !== updated.name) {
+            await this.recordPlan(tx, actor, AuditAction.RATE_PLAN_EDITED, updated, { name: existing.name }, { name: updated.name });
+          }
+          return updated;
         });
         return this.toRatePlanResponse(ratePlan);
       }
@@ -226,7 +238,17 @@ export class RatePlansService {
               });
             }
           }
-          return tx.ratePlan.findFirstOrThrow({ where: { id }, include: amountInclude });
+          const updated = await tx.ratePlan.findFirstOrThrow({ where: { id }, include: amountInclude });
+          const nameChanged = existing.name !== updated.name;
+          await this.recordPlan(
+            tx,
+            actor,
+            AuditAction.RATE_PLAN_EDITED,
+            updated,
+            nameChanged ? { name: existing.name } : {},
+            nameChanged ? { name: updated.name, rates: 'Updated' } : { rates: 'Updated' },
+          );
+          return updated;
         },
       );
       return this.toRatePlanResponse(ratePlan);
@@ -235,23 +257,55 @@ export class RatePlansService {
     }
   }
 
-  async archiveRatePlan(id: string): Promise<RatePlanResponse> {
-    return this.setArchived(id, true);
+  async archiveRatePlan(id: string, actor: AuditActor | null = null): Promise<RatePlanResponse> {
+    return this.setArchived(id, true, actor);
   }
 
   async restoreRatePlan(id: string): Promise<RatePlanResponse> {
     return this.setArchived(id, false);
   }
 
-  private async setArchived(id: string, isArchived: boolean): Promise<RatePlanResponse> {
+  private async setArchived(id: string, isArchived: boolean, actor: AuditActor | null = null): Promise<RatePlanResponse> {
     await this.getRatePlanHeader(id);
 
-    const ratePlan = await this.tenantPrisma.client.ratePlan.update({
-      where: { id },
-      data: { isArchived },
-      include: amountInclude,
+    const ratePlan = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const updated = await tx.ratePlan.update({
+        where: { id },
+        data: { isArchived },
+        include: amountInclude,
+      });
+      if (isArchived) {
+        await this.recordPlan(
+          tx,
+          actor,
+          AuditAction.RATE_PLAN_ARCHIVED,
+          updated,
+          { status: 'Active' },
+          { status: 'Archived' },
+        );
+      }
+      return updated;
     });
     return this.toRatePlanResponse(ratePlan);
+  }
+
+  private async recordPlan(
+    tx: Prisma.TransactionClient,
+    actor: AuditActor | null,
+    action: AuditAction,
+    plan: { id: string; name: string },
+    before: Prisma.InputJsonObject | null,
+    after: Prisma.InputJsonObject,
+  ): Promise<void> {
+    await this.audit.record(tx, {
+      organizationId: this.tenantPrisma.organizationId,
+      action,
+      actor,
+      target: { type: AuditTargetType.RATE_PLAN, id: plan.id, label: plan.name },
+      propertyId: null,
+      ...(before ? { before } : {}),
+      after,
+    });
   }
 
   private async resolveDurationTiers(
@@ -316,6 +370,7 @@ export class RatePlansService {
 
   private async getRatePlanHeader(id: string): Promise<{
     id: string;
+    name: string;
     windowStartMinute: number | null;
     windowEndMinute: number | null;
     overtimeCount: number;
@@ -324,6 +379,7 @@ export class RatePlansService {
       where: { id },
       select: {
         id: true,
+        name: true,
         windowStartMinute: true,
         windowEndMinute: true,
         _count: { select: { overtimeAmounts: true } },
@@ -332,6 +388,7 @@ export class RatePlansService {
     if (!existing) throw new NotFoundException('Rate plan not found');
     return {
       id: existing.id,
+      name: existing.name,
       windowStartMinute: existing.windowStartMinute,
       windowEndMinute: existing.windowEndMinute,
       overtimeCount: existing._count.overtimeAmounts,
