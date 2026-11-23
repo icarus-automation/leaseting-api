@@ -35,6 +35,7 @@ const OWNER_AND_ADMIN_ONLY: Permission[] = [
   'members:deactivate',
   'roles:manage',
   'audit_log:view',
+  'residents:view_documents',
 ];
 
 describe('permission catalog', () => {
@@ -78,6 +79,23 @@ describe('permission catalog', () => {
     expect(permissionsOf('auditor', new Map([['auditor', customRoleOf('{"audit_log":["view"]}')]]))).toEqual([
       'audit_log:view',
     ]);
+  });
+
+  it('lets owners and admins open tenant documents, and a custom role only when its statement includes the code', () => {
+    expect(PERMISSION_METADATA['residents:view_documents']).toMatchObject({
+      group: 'residents',
+      scopable: true,
+      grantable: true,
+    });
+    expect(permissionsOf('owner')).toContain('residents:view_documents');
+    expect(permissionsOf('admin')).toContain('residents:view_documents');
+    expect(permissionsOf('member')).not.toContain('residents:view_documents');
+    expect(
+      permissionsOf('clerk', new Map([['clerk', customRoleOf('{"residents":["view_documents"]}')]])),
+    ).toEqual(['residents:view_documents']);
+    expect(
+      permissionsOf('clerk', new Map([['clerk', customRoleOf('{"residents":["view"]}')]])),
+    ).not.toContain('residents:view_documents');
   });
 
   it('leaves no group empty', () => {

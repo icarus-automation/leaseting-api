@@ -1,6 +1,7 @@
-import { RequestMethod } from '@nestjs/common';
+import { ForbiddenException, RequestMethod } from '@nestjs/common';
 import { AuditAction, AuditTargetType, Prisma } from '@prisma/client';
 
+import { PROPERTY_SCOPE_ERROR_CODES } from '../../core/auth/property-scope';
 import { limitedTo } from '../../core/auth/property-scope.fixture';
 import { collectRoutes } from '../../core/auth/route-inventory';
 import { AuditEventsController } from './audit-events.controller';
@@ -38,10 +39,28 @@ describe('AuditEventsService', () => {
         targetType: 'MEMBER',
         targetId: 'member-1',
         targetLabel: 'Mia <mia@example.com>',
+        propertyId: null,
         before: { role: 'member' },
         after: { role: 'admin' },
       },
     });
+  });
+
+  it('writes the property the target belongs to', async () => {
+    const tx = {
+      auditEvent: { create: jest.fn<Promise<void>, [{ data: Record<string, unknown> }]>(() => Promise.resolve()) },
+    };
+
+    await service.record(tx as never, {
+      organizationId: 'org-1',
+      action: AuditAction.LEASE_CREATED,
+      actor: { id: 'user-1', name: 'Olive Owner', email: 'olive@example.com' },
+      target: { type: AuditTargetType.LEASE, id: 'lease-1', label: 'Unit 4B' },
+      propertyId: 'property-1',
+      after: { status: 'Active' },
+    });
+
+    expect(tx.auditEvent.create.mock.calls[0][0].data).toMatchObject({ propertyId: 'property-1' });
   });
 
   it('stores a missing before or after as SQL NULL', async () => {
@@ -117,6 +136,7 @@ describe('AuditEventsService', () => {
         targetType: 'INVITATION',
         targetId: 'inv-1',
         targetLabel: 'x@example.com',
+        propertyId: null,
         before: { status: 'pending' },
         after: { status: 'canceled' },
         createdAt,
@@ -130,6 +150,8 @@ describe('AuditEventsService', () => {
       {
         id: 'event-1',
         action: 'INVITATION_REVOKED',
+        area: 'team',
+        propertyId: null,
         actor: { id: 'user-1', name: 'Olive Owner', email: 'olive@example.com' },
         target: { type: 'INVITATION', id: 'inv-1', label: 'x@example.com' },
         before: { status: 'pending' },
@@ -150,6 +172,7 @@ describe('AuditEventsService', () => {
       targetType: 'MEMBER',
       targetId: 'member-2',
       targetLabel: 'Ben <ben@example.com>',
+      propertyId: null,
       before: { propertyIds: ['p-harbor'], propertyNames: ['Harbor View'] },
       after: { propertyIds: ['p-harbor', 'p-brickstone'], propertyNames: ['Harbor View', 'Brickstone'] },
       createdAt: new Date('2026-10-30T01:00:00.000Z'),
@@ -171,6 +194,94 @@ describe('AuditEventsService', () => {
       const { data } = await service.getAuditEvents({ page: 1, limit: 10 });
 
       expect(data[0].after).toEqual(accessChange.after);
+    });
+  });
+
+  describe('filters', () => {
+    it('narrows to one area', async () => {
+      await service.getAuditEvents({ page: 1, limit: 10, area: 'parking' });
+
+      expect(client.auditEvent.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          action: {
+            in: ['PARKING_PASS_PLATE_CHANGED', 'PARKING_PASS_ENDED', 'PARKING_PASS_REFUNDED'],
+          },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: 0,
+        take: 10,
+      });
+    });
+
+    it('narrows to a property and a target name', async () => {
+      await service.getAuditEvents({
+        page: 1,
+        limit: 10,
+        propertyId: 'p-harbor',
+        q: '  Harbor  ',
+      });
+
+      expect(client.auditEvent.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            organizationId: 'org-1',
+            propertyId: 'p-harbor',
+            targetLabel: { contains: 'Harbor', mode: 'insensitive' },
+          },
+        }),
+      );
+    });
+
+    it('returns an empty page when the action is outside the area', async () => {
+      const page = await service.getAuditEvents({
+        page: 2,
+        limit: 10,
+        area: 'parking',
+        action: AuditAction.MEMBER_ROLE_CHANGED,
+      });
+
+      expect(page).toEqual({ data: [], meta: { total: 0, page: 2, limit: 10, lastPage: 1 } });
+      expect(client.auditEvent.findMany).not.toHaveBeenCalled();
+    });
+
+    it('keeps a matching action when an area is also set', async () => {
+      await service.getAuditEvents({
+        page: 1,
+        limit: 10,
+        area: 'team',
+        action: AuditAction.MEMBER_ROLE_CHANGED,
+      });
+
+      expect(client.auditEvent.findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', action: 'MEMBER_ROLE_CHANGED' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: 0,
+        take: 10,
+      });
+    });
+
+    it('leaves out another property’s events and keeps null propertyId plus the viewer’s property', async () => {
+      await service.getAuditEvents({ page: 1, limit: 10 }, limitedTo('p-harbor'));
+
+      expect(client.auditEvent.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            organizationId: 'org-1',
+            OR: [{ propertyId: null }, { propertyId: { in: ['p-harbor'] } }],
+          },
+        }),
+      );
+    });
+
+    it('refuses a property filter outside the viewer’s limits', async () => {
+      const denial = service.getAuditEvents({ page: 1, limit: 10, propertyId: 'p-brickstone' }, limitedTo('p-harbor'));
+
+      await expect(denial).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(denial).rejects.toMatchObject({
+        response: { code: PROPERTY_SCOPE_ERROR_CODES.accessDenied },
+      });
+      expect(client.auditEvent.findMany).not.toHaveBeenCalled();
     });
   });
 });

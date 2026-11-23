@@ -14,7 +14,7 @@ import { OrganizationMemberRole, PARKING_ATTENDANT_ROLE, RESIDENT_ROLE } from '.
 export const PERMISSION_STATEMENT = {
   properties: ['view', 'manage'],
   units: ['view', 'manage'],
-  residents: ['view', 'manage', 'manage_access'],
+  residents: ['view', 'manage', 'manage_access', 'view_documents'],
   leases: ['view', 'manage'],
   bills: ['view', 'manage'],
   soa: ['view', 'manage'],
@@ -132,6 +132,13 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
     group: 'residents',
     label: 'Manage Residence Care access',
     description: "Turn on, reset, disable, or restore a tenant's Residence Care login.",
+    scopable: true,
+    grantable: true,
+  },
+  'residents:view_documents': {
+    group: 'residents',
+    label: 'View tenant documents',
+    description: 'Open and download files on a tenant profile.',
     scopable: true,
     grantable: true,
   },
@@ -364,7 +371,7 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
   'audit_log:view': {
     group: 'team',
     label: 'View audit log',
-    description: 'See who changed the team, invitations, roles, and property access, and when.',
+    description: 'See who changed records across the organization, and when.',
     scopable: false,
     grantable: true,
   },

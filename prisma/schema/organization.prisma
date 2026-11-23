@@ -161,6 +161,45 @@ enum AuditAction {
   PARKING_PASS_PLATE_CHANGED
   PARKING_PASS_ENDED
   PARKING_PASS_REFUNDED
+  RESIDENT_CREATED
+  RESIDENT_EDITED
+  RESIDENT_ARCHIVED
+  RESIDENT_ACCESS_CHANGED
+  RESIDENT_DOCUMENT_UPLOADED
+  RESIDENT_DOCUMENT_VIEWED
+  RESIDENT_DOCUMENT_DOWNLOADED
+  RESIDENT_DOCUMENT_DELETED
+  LEASE_CREATED
+  LEASE_EDITED
+  LEASE_TERMINATED
+  ONBOARDING_COMPLETED
+  ONBOARDING_CANCELLED
+  BILL_CREATED
+  BILL_EDITED
+  BILL_DELETED
+  PAYMENT_RECORDED
+  PAYMENT_VOIDED
+  PAYMENT_SUBMISSION_APPROVED
+  PAYMENT_SUBMISSION_REJECTED
+  PROPERTY_CREATED
+  PROPERTY_EDITED
+  PROPERTY_ARCHIVED
+  UNIT_CREATED
+  UNIT_EDITED
+  UNIT_ARCHIVED
+  ORGANIZATION_UPDATED
+  PAYMENT_DESTINATION_CREATED
+  PAYMENT_DESTINATION_EDITED
+  CHARGE_ITEM_CREATED
+  CHARGE_ITEM_EDITED
+  CHARGE_ITEM_ARCHIVED
+  RATE_PLAN_CREATED
+  RATE_PLAN_EDITED
+  RATE_PLAN_ARCHIVED
+  LATE_FEE_RULE_UPDATED
+  PROPERTY_TYPE_CREATED
+  PROPERTY_TYPE_EDITED
+  PROPERTY_TYPE_ARCHIVED
 }
 
 enum AuditTargetType {
@@ -169,6 +208,21 @@ enum AuditTargetType {
   ROLE
   PARKING_PASS
   PARKING_PASS_PAYMENT
+  RESIDENT
+  RESIDENT_DOCUMENT
+  LEASE
+  ONBOARDING
+  BILL
+  PAYMENT
+  PAYMENT_SUBMISSION
+  PROPERTY
+  UNIT
+  ORGANIZATION
+  PAYMENT_DESTINATION
+  CHARGE_ITEM
+  RATE_PLAN
+  LATE_FEE_RULE
+  PROPERTY_TYPE
 }
 
 // Append-only: a trigger (prisma/rls/tenant-policies.sql) rejects UPDATE and
@@ -190,9 +244,15 @@ model AuditEvent {
   createdAt DateTime @default(now()) @map("created_at")
 
   organizationId String @map("organization_id")
+  // The property the target belongs to, when it has one. No foreign key, same
+  // as actor and target: deleting a property must not cascade into the log or
+  // be blocked by it. Null for organization-wide records and rows written
+  // before this column existed.
+  propertyId     String? @map("property_id")
 
   @@index([organizationId, createdAt])
   @@index([organizationId, actorUserId])
   @@index([organizationId, action])
+  @@index([organizationId, propertyId])
   @@map("audit_events")
 }

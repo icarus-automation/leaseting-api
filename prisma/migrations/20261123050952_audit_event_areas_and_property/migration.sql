@@ -1,0 +1,77 @@
+-- AlterEnum
+-- This migration adds more than one value to an enum.
+-- With PostgreSQL versions 11 and earlier, this is not possible
+-- in a single migration. This can be worked around by creating
+-- multiple migrations, each migration adding only one value to
+-- the enum.
+
+
+ALTER TYPE "AuditAction" ADD VALUE 'RESIDENT_CREATED';
+ALTER TYPE "AuditAction" ADD VALUE 'RESIDENT_EDITED';
+ALTER TYPE "AuditAction" ADD VALUE 'RESIDENT_ARCHIVED';
+ALTER TYPE "AuditAction" ADD VALUE 'RESIDENT_ACCESS_CHANGED';
+ALTER TYPE "AuditAction" ADD VALUE 'RESIDENT_DOCUMENT_UPLOADED';
+ALTER TYPE "AuditAction" ADD VALUE 'RESIDENT_DOCUMENT_VIEWED';
+ALTER TYPE "AuditAction" ADD VALUE 'RESIDENT_DOCUMENT_DOWNLOADED';
+ALTER TYPE "AuditAction" ADD VALUE 'RESIDENT_DOCUMENT_DELETED';
+ALTER TYPE "AuditAction" ADD VALUE 'LEASE_CREATED';
+ALTER TYPE "AuditAction" ADD VALUE 'LEASE_EDITED';
+ALTER TYPE "AuditAction" ADD VALUE 'LEASE_TERMINATED';
+ALTER TYPE "AuditAction" ADD VALUE 'ONBOARDING_COMPLETED';
+ALTER TYPE "AuditAction" ADD VALUE 'ONBOARDING_CANCELLED';
+ALTER TYPE "AuditAction" ADD VALUE 'BILL_CREATED';
+ALTER TYPE "AuditAction" ADD VALUE 'BILL_EDITED';
+ALTER TYPE "AuditAction" ADD VALUE 'BILL_DELETED';
+ALTER TYPE "AuditAction" ADD VALUE 'PAYMENT_RECORDED';
+ALTER TYPE "AuditAction" ADD VALUE 'PAYMENT_VOIDED';
+ALTER TYPE "AuditAction" ADD VALUE 'PAYMENT_SUBMISSION_APPROVED';
+ALTER TYPE "AuditAction" ADD VALUE 'PAYMENT_SUBMISSION_REJECTED';
+ALTER TYPE "AuditAction" ADD VALUE 'PROPERTY_CREATED';
+ALTER TYPE "AuditAction" ADD VALUE 'PROPERTY_EDITED';
+ALTER TYPE "AuditAction" ADD VALUE 'PROPERTY_ARCHIVED';
+ALTER TYPE "AuditAction" ADD VALUE 'UNIT_CREATED';
+ALTER TYPE "AuditAction" ADD VALUE 'UNIT_EDITED';
+ALTER TYPE "AuditAction" ADD VALUE 'UNIT_ARCHIVED';
+ALTER TYPE "AuditAction" ADD VALUE 'ORGANIZATION_UPDATED';
+ALTER TYPE "AuditAction" ADD VALUE 'PAYMENT_DESTINATION_CREATED';
+ALTER TYPE "AuditAction" ADD VALUE 'PAYMENT_DESTINATION_EDITED';
+ALTER TYPE "AuditAction" ADD VALUE 'CHARGE_ITEM_CREATED';
+ALTER TYPE "AuditAction" ADD VALUE 'CHARGE_ITEM_EDITED';
+ALTER TYPE "AuditAction" ADD VALUE 'CHARGE_ITEM_ARCHIVED';
+ALTER TYPE "AuditAction" ADD VALUE 'RATE_PLAN_CREATED';
+ALTER TYPE "AuditAction" ADD VALUE 'RATE_PLAN_EDITED';
+ALTER TYPE "AuditAction" ADD VALUE 'RATE_PLAN_ARCHIVED';
+ALTER TYPE "AuditAction" ADD VALUE 'LATE_FEE_RULE_UPDATED';
+ALTER TYPE "AuditAction" ADD VALUE 'PROPERTY_TYPE_CREATED';
+ALTER TYPE "AuditAction" ADD VALUE 'PROPERTY_TYPE_EDITED';
+ALTER TYPE "AuditAction" ADD VALUE 'PROPERTY_TYPE_ARCHIVED';
+
+-- AlterEnum
+-- This migration adds more than one value to an enum.
+-- With PostgreSQL versions 11 and earlier, this is not possible
+-- in a single migration. This can be worked around by creating
+-- multiple migrations, each migration adding only one value to
+-- the enum.
+
+
+ALTER TYPE "AuditTargetType" ADD VALUE 'RESIDENT';
+ALTER TYPE "AuditTargetType" ADD VALUE 'RESIDENT_DOCUMENT';
+ALTER TYPE "AuditTargetType" ADD VALUE 'LEASE';
+ALTER TYPE "AuditTargetType" ADD VALUE 'ONBOARDING';
+ALTER TYPE "AuditTargetType" ADD VALUE 'BILL';
+ALTER TYPE "AuditTargetType" ADD VALUE 'PAYMENT';
+ALTER TYPE "AuditTargetType" ADD VALUE 'PAYMENT_SUBMISSION';
+ALTER TYPE "AuditTargetType" ADD VALUE 'PROPERTY';
+ALTER TYPE "AuditTargetType" ADD VALUE 'UNIT';
+ALTER TYPE "AuditTargetType" ADD VALUE 'ORGANIZATION';
+ALTER TYPE "AuditTargetType" ADD VALUE 'PAYMENT_DESTINATION';
+ALTER TYPE "AuditTargetType" ADD VALUE 'CHARGE_ITEM';
+ALTER TYPE "AuditTargetType" ADD VALUE 'RATE_PLAN';
+ALTER TYPE "AuditTargetType" ADD VALUE 'LATE_FEE_RULE';
+ALTER TYPE "AuditTargetType" ADD VALUE 'PROPERTY_TYPE';
+
+-- AlterTable
+ALTER TABLE "audit_events" ADD COLUMN     "property_id" TEXT;
+
+-- CreateIndex
+CREATE INDEX "audit_events_organization_id_property_id_idx" ON "audit_events"("organization_id", "property_id");

@@ -5,6 +5,7 @@ import { PaginatedResponse, toPaginated } from '../../common/responses/paginated
 import { manilaDayRange } from '../../common/utils/date.util';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { actionsForArea, areaOf, AuditArea } from './audit-areas';
 import { FilterAuditEventsDTO } from './dto/filter-audit-events.dto';
 
 export interface AuditActor {
@@ -19,6 +20,8 @@ export interface AuditEventInput {
   /** Null only for a change nobody signed in made. */
   actor: AuditActor | null;
   target: { type: AuditTargetType; id: string; label?: string | null };
+  /** The property the target belongs to. Omit when it has none. */
+  propertyId?: string | null;
   before?: Prisma.InputJsonObject;
   after?: Prisma.InputJsonObject;
 }
@@ -26,6 +29,8 @@ export interface AuditEventInput {
 export interface AuditEventResponse {
   id: string;
   action: AuditAction;
+  area: AuditArea;
+  propertyId: string | null;
   actor: { id: string | null; name: string | null; email: string | null };
   target: { type: AuditTargetType; id: string; label: string | null };
   before: Prisma.JsonValue;
@@ -56,6 +61,7 @@ export class AuditEventsService {
         targetType: event.target.type,
         targetId: event.target.id,
         targetLabel: event.target.label ?? null,
+        propertyId: event.propertyId ?? null,
         before: event.before ?? Prisma.DbNull,
         after: event.after ?? Prisma.DbNull,
       },
@@ -63,8 +69,11 @@ export class AuditEventsService {
   }
 
   /**
-   * Every event in the organization. A viewer limited to properties still
-   * sees them all, but not the names of properties outside their limits.
+   * Events the viewer may see. `audit_log:view` is organization-wide, so the
+   * page opens for a property-limited viewer too, but rows for other
+   * properties are left out. A null propertyId stays: team and organization
+   * settings have no property, and older rows have none. Names inside a
+   * snapshot still follow [hidePropertyNames].
    */
   async getAuditEvents(
     query: FilterAuditEventsDTO,
@@ -73,16 +82,30 @@ export class AuditEventsService {
     if (query.from && query.to && query.from > query.to) {
       throw new BadRequestException('`from` must be on or before `to`.');
     }
+    if (query.propertyId) viewerScope.assertIncludes(query.propertyId);
+
+    const q = query.q?.trim();
+    // An action outside the selected area matches nothing. Empty page, not an error.
+    if (query.area && query.action && areaOf(query.action) !== query.area) {
+      return toPaginated([], 0, query);
+    }
 
     const where: Prisma.AuditEventWhereInput = {
       organizationId: this.tenantPrisma.organizationId,
       ...(query.actorId && { actorUserId: query.actorId }),
-      ...(query.action && { action: query.action }),
+      ...(query.action
+        ? { action: query.action }
+        : query.area && { action: { in: actionsForArea(query.area) } }),
+      ...(query.propertyId && { propertyId: query.propertyId }),
+      ...(q && { targetLabel: { contains: q, mode: 'insensitive' } }),
       ...((query.from || query.to) && {
         createdAt: {
           ...(query.from && { gte: manilaDayRange(query.from, query.from).start }),
           ...(query.to && { lt: manilaDayRange(query.to, query.to).end }),
         },
+      }),
+      ...(viewerScope.isLimited && {
+        OR: [{ propertyId: null }, { propertyId: { in: [...(viewerScope.propertyIds ?? [])] } }],
       }),
     };
 
@@ -109,6 +132,8 @@ function toAuditEventResponse(event: AuditEventRow, viewerScope: PropertyScope):
   return {
     id: event.id,
     action: event.action,
+    area: areaOf(event.action),
+    propertyId: event.propertyId,
     actor: { id: event.actorUserId, name: event.actorName, email: event.actorEmail },
     target: { type: event.targetType, id: event.targetId, label: event.targetLabel },
     before: hidePropertyNames(event.before, viewerScope),
