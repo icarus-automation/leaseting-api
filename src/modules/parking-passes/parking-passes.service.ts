@@ -17,9 +17,11 @@ import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
+import { inferPassPaymentMethod } from '../payment-destinations/payment-method.rules';
 import { ChangeParkingPassPlateDTO } from './dto/change-parking-pass-plate.dto';
 import { EndParkingPassDTO } from './dto/end-parking-pass.dto';
 import { FilterParkingPassesDTO } from './dto/filter-parking-passes.dto';
+import { PassPaymentFieldsDTO } from './dto/pass-payment-fields.dto';
 import { RefundParkingPassPaymentDTO } from './dto/refund-parking-pass-payment.dto';
 import { RenewParkingPassDTO } from './dto/renew-parking-pass.dto';
 import { ReplaceParkingPassPricesDTO } from './dto/replace-parking-pass-prices.dto';
@@ -82,6 +84,9 @@ export interface ParkingPassPaymentResponse {
   method: PaymentMethod;
   destinationId: string | null;
   destinationName: string | null;
+  checkNumber: string | null;
+  checkBank: string | null;
+  checkDate: string | null;
   takenById: string;
   shiftId: string | null;
   /** The PARKING_PASS bill this month was paid through, or null for a terminal or office sale. */
@@ -183,10 +188,14 @@ interface HolderLink {
   holderContact: string | null;
 }
 
+/** The pass payment columns a sale or renewal fills from how the month was paid. */
 interface CollectedPayment {
   method: PaymentMethod;
   destinationId: string | null;
   destinationName: string | null;
+  checkNumber: string | null;
+  checkBank: string | null;
+  checkDate: Date | null;
   shiftId: string | null;
 }
 
@@ -321,7 +330,7 @@ export class ParkingPassesService {
     const plateKey = this.requirePlateKey(body.plate);
     const holder = await this.resolveHolder(body);
     const amount = await this.requirePrice(body.propertyId, body.vehicleTypeId);
-    const collected = await this.collectPayment(actor, body.propertyId, body.destinationId, body.shiftId);
+    const collected = await this.collectPayment(actor, body.propertyId, body);
     const period = firstPassPeriod(today);
 
     try {
@@ -350,11 +359,8 @@ export class ParkingPassesService {
                 amount,
                 periodStart: period.periodStart,
                 periodEnd: period.periodEnd,
-                method: collected.method,
-                destinationId: collected.destinationId,
-                destinationName: collected.destinationName,
+                ...collected,
                 takenById: actor.id,
-                shiftId: collected.shiftId,
               },
             },
           },
@@ -384,7 +390,7 @@ export class ParkingPassesService {
     const pass = await this.requirePass(id);
     if (pass.endedAt) throw new ConflictException(PASS_ENDED);
     const amount = await this.requirePrice(pass.propertyId, pass.vehicleTypeId);
-    const collected = await this.collectPayment(actor, pass.propertyId, body.destinationId, body.shiftId);
+    const collected = await this.collectPayment(actor, pass.propertyId, body);
     const graceDays = pass.property.parkingPassSettings?.graceDays ?? 0;
 
     const updated = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
@@ -399,11 +405,8 @@ export class ParkingPassesService {
           amount,
           periodStart: period.periodStart,
           periodEnd: period.periodEnd,
-          method: collected.method,
-          destinationId: collected.destinationId,
-          destinationName: collected.destinationName,
+          ...collected,
           takenById: actor.id,
-          shiftId: collected.shiftId,
         },
       });
       await tx.parkingPass.update({ where: { id: pass.id }, data: { paidUntil: period.periodEnd } });
@@ -681,12 +684,8 @@ export class ParkingPassesService {
     };
   }
 
-  private async collectPayment(
-    actor: PassActor,
-    propertyId: string,
-    destinationId: string | undefined,
-    shiftId: string | undefined,
-  ): Promise<CollectedPayment> {
+  private async collectPayment(actor: PassActor, propertyId: string, body: PassPaymentFieldsDTO): Promise<CollectedPayment> {
+    const { shiftId } = body;
     if (actor.audience === 'parking' && !shiftId) {
       throw new BadRequestException('An attendant payment needs the open shift.');
     }
@@ -709,16 +708,17 @@ export class ParkingPassesService {
       resolvedShiftId = shift.id;
     }
 
-    if (!destinationId) {
-      return { method: PaymentMethod.CASH, destinationId: null, destinationName: null, shiftId: resolvedShiftId };
-    }
-    const available = await this.destinations.getEffectiveDestinations(propertyId);
-    const destination = available.find((row) => row.id === destinationId);
-    if (!destination) throw new BadRequestException('That payment destination is not available at this property.');
+    const resolved = await this.destinations.resolvePaymentMethod(propertyId, {
+      ...body,
+      method: inferPassPaymentMethod(body.method, body.destinationId),
+    });
     return {
-      method: destination.method,
-      destinationId: destination.id,
-      destinationName: destination.displayName,
+      method: resolved.method,
+      destinationId: resolved.destination?.id ?? null,
+      destinationName: resolved.destination?.displayName ?? null,
+      checkNumber: resolved.checkNumber,
+      checkBank: resolved.checkBank,
+      checkDate: resolved.checkDate,
       shiftId: resolvedShiftId,
     };
   }
@@ -760,6 +760,9 @@ function toPassResponse(row: PassRow, today: Date): ParkingPassResponse {
         method: payment.method,
         destinationId: payment.destinationId,
         destinationName: payment.destinationName,
+        checkNumber: payment.checkNumber,
+        checkBank: payment.checkBank,
+        checkDate: payment.checkDate ? dayIso(payment.checkDate) : null,
         takenById: payment.takenById,
         shiftId: payment.shiftId,
         billId: payment.billId,

@@ -1,4 +1,4 @@
-import { BillType, PaymentMethod } from '@prisma/client';
+import { BillType } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -8,7 +8,6 @@ import {
   IsBoolean,
   IsDateString,
   IsDefined,
-  IsEnum,
   IsIn,
   IsInt,
   IsNumber,
@@ -24,6 +23,7 @@ import {
 } from 'class-validator';
 
 import { MANUAL_BILL_TYPES, manualBillTypeMessage } from '../../bills/bill-type-labels.const';
+import { PaymentMethodFieldsDTO } from '../../payment-destinations/dto/payment-method-fields.dto';
 
 export const ONBOARDING_STEP_KEYS = [
   'overview',
@@ -158,7 +158,7 @@ export class ContractStepDTO {
   deferred?: boolean;
 }
 
-export class MoveInPaymentStepDTO {
+export class MoveInPaymentStepDTO extends PaymentMethodFieldsDTO {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
@@ -171,9 +171,6 @@ export class MoveInPaymentStepDTO {
 
   @IsDateString()
   paidOn!: string;
-
-  @IsEnum(PaymentMethod)
-  method!: PaymentMethod;
 
   @IsOptional()
   @IsString()

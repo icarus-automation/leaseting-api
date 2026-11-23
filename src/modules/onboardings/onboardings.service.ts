@@ -1,7 +1,15 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { BillStatus, BillType, OnboardingStatus, PricingBasis, Prisma, ResidentOnboarding } from '@prisma/client';
+import {
+  BillStatus,
+  BillType,
+  OnboardingStatus,
+  PaymentMethod,
+  PricingBasis,
+  Prisma,
+  ResidentOnboarding,
+} from '@prisma/client';
 
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -27,6 +35,10 @@ import { priceOnboardingCharges, type UnitPricingInput } from '../properties/ren
 import { leaseBillSource } from '../bills/bill-source';
 import { PROPERTY_UTILITY_DEFAULTS_SELECT, resolveLeaseUtilityBilling } from '../leases/lease-utility-billing.util';
 import { assertLeaseAllowed } from '../properties/property-mode.util';
+import {
+  PaymentDestinationsService,
+  type ResolvedPaymentMethod,
+} from '../payment-destinations/payment-destinations.service';
 
 interface StepEntry {
   completedAt: string;
@@ -69,12 +81,15 @@ const onboardingRelationsSelect = {
 
 const onboardingUnitPropertySelect = { unit: { select: { propertyId: true } } } as const;
 
+const REDO_MOVE_IN_PAYMENT = 'Redo the move-in payment step.';
+
 @Injectable()
 export class OnboardingsService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly prisma: PrismaService,
     private readonly propertyScope: PropertyScopeService,
+    private readonly destinations: PaymentDestinationsService,
   ) {}
 
   async createOnboarding(body: CreateOnboardingDTO): Promise<OnboardingDetail> {
@@ -225,6 +240,7 @@ export class OnboardingsService {
         );
       }
 
+      const collected = await this.resolveMoveInMethod(unit.propertyId, moveIn);
       const monthlyRent = pricedAgain.snapshot.monthlyRent;
       const lease = await tx.lease.create({
         data: {
@@ -254,6 +270,7 @@ export class OnboardingsService {
         paidAmount: new Prisma.Decimal(moveIn.advanceAmount),
         startDate,
         moveIn,
+        collected,
       });
       await this.postOpeningBill(tx, lease, {
         type: BillType.OTHER,
@@ -262,6 +279,7 @@ export class OnboardingsService {
         paidAmount: new Prisma.Decimal(moveIn.depositAmount),
         startDate,
         moveIn,
+        collected,
       });
 
       return tx.residentOnboarding.update({
@@ -408,6 +426,7 @@ export class OnboardingsService {
 
       this.assertWithinBill('Advance', new Prisma.Decimal(moveIn.advanceAmount), due.advanceDue);
       this.assertWithinBill('Deposit', new Prisma.Decimal(moveIn.depositAmount), due.depositDue);
+      await this.destinations.resolvePaymentMethod(await this.overviewPropertyId(stepsState), moveIn);
     }
 
     return {};
@@ -423,6 +442,7 @@ export class OnboardingsService {
       paidAmount: Prisma.Decimal;
       startDate: Date;
       moveIn: MoveInPaymentStepDTO;
+      collected: ResolvedPaymentMethod | null;
     },
   ): Promise<void> {
     if (posting.total.lte(0)) return;
@@ -440,20 +460,59 @@ export class OnboardingsService {
       },
     });
 
-    if (posting.paidAmount.gt(0)) {
+    if (posting.paidAmount.gt(0) && posting.collected) {
       await tx.payment.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
           billId: bill.id,
           amount: posting.paidAmount,
           paidOn: new Date(posting.moveIn.paidOn),
-          method: posting.moveIn.method,
+          method: posting.collected.method,
+          destinationId: posting.collected.destination?.id ?? null,
+          checkNumber: posting.collected.checkNumber,
+          checkBank: posting.collected.checkBank,
+          checkDate: posting.collected.checkDate,
           referenceNo: posting.moveIn.referenceNo?.trim() || null,
           notes: posting.moveIn.notes?.trim() || null,
           source: 'ONBOARDING',
         },
       });
     }
+  }
+
+  /**
+   * Checks the move-in payment again at completion, against the unit's property: the
+   * destination may have been disabled since, and drafts saved before payment methods
+   * changed may hold a method that no longer exists. Nothing collected needs no method.
+   */
+  private async resolveMoveInMethod(
+    propertyId: string,
+    moveIn: MoveInPaymentStepDTO,
+  ): Promise<ResolvedPaymentMethod | null> {
+    if (moveIn.advanceAmount <= 0 && moveIn.depositAmount <= 0) return null;
+    if (!Object.values(PaymentMethod).includes(moveIn.method)) {
+      throw new ConflictException(`${REDO_MOVE_IN_PAYMENT} Payment methods are now Cash, Check, or Online.`);
+    }
+    try {
+      return await this.destinations.resolvePaymentMethod(propertyId, moveIn);
+    } catch (error) {
+      if (error instanceof BadRequestException) {
+        throw new ConflictException(`${error.message} ${REDO_MOVE_IN_PAYMENT}`);
+      }
+      throw error;
+    }
+  }
+
+  /** The property of the unit chosen in the overview step, for checking a payment destination. */
+  private async overviewPropertyId(stepsState: StepsState): Promise<string> {
+    const overview = stepsState.overview?.data as OverviewStepDTO | undefined;
+    if (!overview?.unitId) throw new ConflictException('Choose a unit before the move-in payment.');
+    const unit = await this.tenantPrisma.client.unit.findFirst({
+      where: { id: overview.unitId, isArchived: false },
+      select: { propertyId: true },
+    });
+    if (!unit) throw new NotFoundException('Unit not found');
+    return unit.propertyId;
   }
 
   private openingAmounts(stepsState: StepsState): { advanceDue: Prisma.Decimal; depositDue: Prisma.Decimal } | null {

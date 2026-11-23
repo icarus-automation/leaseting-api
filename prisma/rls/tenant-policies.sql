@@ -133,6 +133,15 @@ CREATE POLICY "tenant_isolation" ON "payments"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
+-- Only an online payment names a destination, and only a check payment carries
+-- check details. The API also requires the destination on every new online
+-- payment; ones recorded before destinations were linked have none.
+ALTER TABLE "payments" DROP CONSTRAINT IF EXISTS "payments_method_details";
+ALTER TABLE "payments" ADD CONSTRAINT "payments_method_details" CHECK (
+  ("destination_id" IS NULL OR "method" = 'ONLINE')
+  AND ("method" = 'CHECK' OR num_nonnulls("check_number", "check_bank", "check_date") = 0)
+);
+
 ALTER TABLE "soa_statements" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "soa_statements" FORCE ROW LEVEL SECURITY;
 
@@ -228,6 +237,18 @@ DROP POLICY IF EXISTS "tenant_isolation" ON "payment_destinations";
 CREATE POLICY "tenant_isolation" ON "payment_destinations"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+-- Bank and e-wallet destinations carry an account name and number, crypto a
+-- network and wallet address, never both.
+ALTER TABLE "payment_destinations" DROP CONSTRAINT IF EXISTS "payment_destinations_type_fields";
+ALTER TABLE "payment_destinations" ADD CONSTRAINT "payment_destinations_type_fields" CHECK (
+  ("type" = 'CRYPTO'
+    AND "network" IS NOT NULL AND "wallet_address" IS NOT NULL
+    AND "account_name" IS NULL AND "account_number" IS NULL)
+  OR ("type" <> 'CRYPTO'
+    AND "account_name" IS NOT NULL AND "account_number" IS NOT NULL
+    AND "network" IS NULL AND "wallet_address" IS NULL)
+);
 
 ALTER TABLE "payment_submissions" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "payment_submissions" FORCE ROW LEVEL SECURITY;
@@ -456,14 +477,14 @@ CREATE POLICY "tenant_isolation" ON "parking_pass_payments"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
--- Cash has no destination. Any other collection names the destination it used,
--- unless the month was paid through its PARKING_PASS bill: that bill's payment
--- holds the method and reference, and a payment staff record names no destination.
+-- As for payments, and an online pass payment names its destination unless the
+-- month was paid through its PARKING_PASS bill, whose payment holds the destination.
 ALTER TABLE "parking_pass_payments" DROP CONSTRAINT IF EXISTS "parking_pass_payments_cash_or_destination";
-ALTER TABLE "parking_pass_payments" ADD CONSTRAINT "parking_pass_payments_cash_or_destination" CHECK (
-  ("destination_id" IS NULL AND "method" = 'CASH')
-  OR "destination_id" IS NOT NULL
-  OR "bill_id" IS NOT NULL
+ALTER TABLE "parking_pass_payments" DROP CONSTRAINT IF EXISTS "parking_pass_payments_method_details";
+ALTER TABLE "parking_pass_payments" ADD CONSTRAINT "parking_pass_payments_method_details" CHECK (
+  ("destination_id" IS NULL OR "method" = 'ONLINE')
+  AND ("method" <> 'ONLINE' OR "destination_id" IS NOT NULL OR "bill_id" IS NOT NULL)
+  AND ("method" = 'CHECK' OR num_nonnulls("check_number", "check_bank", "check_date") = 0)
 );
 
 ALTER TABLE "parking_pass_payments" DROP CONSTRAINT IF EXISTS "parking_pass_payments_amount_positive";

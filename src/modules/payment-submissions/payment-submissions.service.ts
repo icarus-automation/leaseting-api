@@ -6,7 +6,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
-  Payment,
+  PaymentMethod,
   PaymentSource,
   PaymentSubmission,
   PaymentSubmissionStatus,
@@ -22,11 +22,14 @@ import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
 import {
   lockBill,
+  PAYMENT_DESTINATION_INCLUDE,
   recomputeBillSettlement,
   sumConfirmedPayments,
   toPaymentResponse,
   type PaymentResponse,
+  type PaymentWithDestination,
 } from '../bills/payments.service';
+import { destinationPayee } from '../payment-destinations/payment-destinations.service';
 import { CreatePaymentSubmissionDTO } from './dto/create-payment-submission.dto';
 import { FilterPaymentSubmissionsDTO } from './dto/filter-payment-submissions.dto';
 
@@ -70,7 +73,7 @@ interface SubmissionBill {
 type SubmissionWithRelations = PaymentSubmission & {
   resident?: { id: string; firstName: string; lastName: string };
   bill?: SubmissionBill;
-  payment?: Payment | null;
+  payment?: PaymentWithDestination | null;
 };
 
 const reviewInclude = {
@@ -85,7 +88,7 @@ const reviewInclude = {
       ...billSourceUnitSelect({ unitNo: true, property: { select: { id: true, name: true } } }),
     },
   },
-  payment: true,
+  payment: { include: PAYMENT_DESTINATION_INCLUDE },
 } as const;
 
 export function toSubmissionResponse(row: SubmissionWithRelations): PaymentSubmissionResponse {
@@ -230,8 +233,7 @@ export class PaymentSubmissionsService {
               proofMime: proof.mimetype,
               proofBytes: proof.size,
               destinationName: destination.displayName,
-              accountName: destination.accountName,
-              accountNumber: destination.accountNumber,
+              ...destinationPayee(destination),
               idempotencyKey: idempotencyKey || null,
             },
             include: reviewInclude,
@@ -298,17 +300,16 @@ export class PaymentSubmissionsService {
         );
       }
 
-      const destination = current.destinationId
-        ? await tx.paymentDestination.findFirst({ where: { id: current.destinationId } })
-        : null;
-
       const payment = await tx.payment.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
           billId: current.billId,
           amount: current.amount,
           paidOn: current.paidOn,
-          method: destination?.method ?? 'OTHER',
+          // A resident paid online to the destination they chose; it stays linked even if
+          // staff disabled it since. Only a submission older than destination links has none.
+          method: PaymentMethod.ONLINE,
+          destinationId: current.destinationId,
           referenceNo: current.referenceNo,
           notes: current.residentNote,
           receiptKey: current.proofKey,
@@ -316,6 +317,7 @@ export class PaymentSubmissionsService {
           createdByUserId: reviewerUserId,
           submissionId: current.id,
         },
+        include: PAYMENT_DESTINATION_INCLUDE,
       });
 
       const approved = await tx.paymentSubmission.update({

@@ -8,7 +8,8 @@ import { collectRoutes } from '../../core/auth/route-inventory';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { AuditEventsService } from '../audit-events/audit-events.service';
-import { PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
+import { destinationResponse, paymentDestinationsServiceFor } from '../payment-destinations/payment-destinations.fixture';
+import { PAYMENT_METHOD_ERRORS } from '../payment-destinations/payment-method.rules';
 import { ParkingPassPaymentsController, ParkingPassesController } from './parking-passes.controller';
 import { ParkingPassesService, PassActor } from './parking-passes.service';
 
@@ -115,20 +116,20 @@ function passRow(overrides: Record<string, unknown> = {}) {
 }
 
 describe('ParkingPassesService', () => {
-  const destinations = { getEffectiveDestinations: jest.fn() };
+  const effectiveDestinations = jest.fn();
   const audit = { record: jest.fn() };
   const service = new ParkingPassesService(
     {} as PrismaService,
     { client: db, organizationId: 'org-1' } as unknown as TenantPrismaService,
     propertyScopeServiceFor(),
-    destinations as unknown as PaymentDestinationsService,
+    paymentDestinationsServiceFor(effectiveDestinations),
     audit as unknown as AuditEventsService,
   );
 
   beforeEach(() => {
     jest.clearAllMocks();
     db.property.findFirst.mockResolvedValue({ id: propertyId });
-    destinations.getEffectiveDestinations.mockResolvedValue([]);
+    effectiveDestinations.mockResolvedValue([destinationResponse({ id: 'dest-1', displayName: 'GCash Main' })]);
     // These passes are unlinked, so billing finds no bills to keep or raise.
     db.parkingPass.findUniqueOrThrow.mockResolvedValue(passRow());
     db.bill.findMany.mockResolvedValue([]);
@@ -220,6 +221,9 @@ describe('ParkingPassesService', () => {
               method: PaymentMethod.CASH,
               destinationId: null,
               destinationName: null,
+              checkNumber: null,
+              checkBank: null,
+              checkDate: null,
               takenById: admin.id,
               shiftId: null,
               billId: null,
@@ -287,6 +291,61 @@ describe('ParkingPassesService', () => {
       });
     });
 
+    describe('how a month is paid', () => {
+      const renewWith = async (body: Record<string, unknown>) => {
+        db.parkingPass.findFirst.mockResolvedValue(passRow());
+        db.parkingPassPayment.create.mockResolvedValue({ id: 'pay-2' });
+        db.parkingPass.update.mockResolvedValue(passRow());
+        await service.renewParkingPass(admin, 'pass-1', body, today);
+        return (asRecord(callArg(db.parkingPassPayment.create, 0)) as { data: Record<string, unknown> }).data;
+      };
+
+      it('records an online renewal with the destination and its name', async () => {
+        await expect(renewWith({ method: PaymentMethod.ONLINE, destinationId: 'dest-1' })).resolves.toMatchObject({
+          method: PaymentMethod.ONLINE,
+          destinationId: 'dest-1',
+          destinationName: 'GCash Main',
+          checkNumber: null,
+        });
+        expect(effectiveDestinations).toHaveBeenCalledWith(propertyId);
+      });
+
+      it('records a check renewal with its details', async () => {
+        await expect(
+          renewWith({ method: PaymentMethod.CHECK, checkNumber: '0099', checkBank: 'Metrobank', checkDate: '2026-03-01' }),
+        ).resolves.toMatchObject({
+          method: PaymentMethod.CHECK,
+          destinationId: null,
+          checkNumber: '0099',
+          checkBank: 'Metrobank',
+          checkDate: new Date('2026-03-01'),
+        });
+      });
+
+      it('reads a request without a method as an older terminal sends it', async () => {
+        await expect(renewWith({})).resolves.toMatchObject({ method: PaymentMethod.CASH, destinationId: null });
+        db.parkingPassPayment.create.mockClear();
+        await expect(renewWith({ destinationId: 'dest-1' })).resolves.toMatchObject({
+          method: PaymentMethod.ONLINE,
+          destinationId: 'dest-1',
+        });
+      });
+
+      it('rejects online without a destination, a destination on cash, and one the property does not offer', async () => {
+        db.parkingPass.findFirst.mockResolvedValue(passRow());
+        await expect(service.renewParkingPass(admin, 'pass-1', { method: PaymentMethod.ONLINE }, today)).rejects.toThrow(
+          PAYMENT_METHOD_ERRORS.onlineNeedsDestination,
+        );
+        await expect(
+          service.renewParkingPass(admin, 'pass-1', { method: PaymentMethod.CASH, destinationId: 'dest-1' }, today),
+        ).rejects.toThrow(PAYMENT_METHOD_ERRORS.destinationOnlyOnline);
+        await expect(
+          service.renewParkingPass(admin, 'pass-1', { method: PaymentMethod.ONLINE, destinationId: 'dest-9' }, today),
+        ).rejects.toThrow(PAYMENT_METHOD_ERRORS.destinationUnavailable);
+        expect(db.parkingPassPayment.create).not.toHaveBeenCalled();
+      });
+    });
+
     it('lets an attendant sell on an open shift and refuses a staff member', async () => {
       db.parkingShift.findFirst.mockResolvedValue({
         id: 'shift-1',
@@ -330,6 +389,9 @@ describe('ParkingPassesService', () => {
         method: PaymentMethod.CASH,
         destinationId: null,
         destinationName: null,
+        checkNumber: null,
+        checkBank: null,
+        checkDate: null,
         takenById: admin.id,
         shiftId: null,
         billId: null,

@@ -100,8 +100,9 @@ describe('Parking Pass Payments', () => {
   const entries = [
     entry({ id: 'cash-sale' }),
     entry({
-      id: 'gcash-bill',
-      method: PaymentMethod.GCASH,
+      id: 'online-bill',
+      method: PaymentMethod.ONLINE,
+      destinationName: 'GCash Main',
       source: 'bill',
       billId: 'bill-1',
       at: new Date('2026-03-05T04:00:00.000Z'),
@@ -143,7 +144,7 @@ describe('Parking Pass Payments', () => {
       expect.objectContaining({ key: '2026-03', payments: 2, refunds: 1, net: '2500.00' }),
     ]);
     expect(report.breakdowns.method.map((row) => [row.label, row.net])).toEqual([
-      ['GCash', '1500.00'],
+      ['Online', '1500.00'],
       ['Cash', '1000.00'],
     ]);
     expect(report.breakdowns.property.map((row) => [row.label, row.net])).toEqual([
@@ -161,7 +162,7 @@ describe('Parking Pass Payments', () => {
 
     expect(report.rows.map((row) => [row.id, row.kind, row.amount])).toEqual([
       ['refund-1', 'refund', '-500.00'],
-      ['gcash-bill', 'payment', '1500.00'],
+      ['online-bill', 'payment', '1500.00'],
       ['cash-sale', 'payment', '1500.00'],
     ]);
   });

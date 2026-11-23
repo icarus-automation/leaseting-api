@@ -1,14 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
-import { BillStatus, PaymentSource, Prisma } from '@prisma/client';
+import { BadRequestException, ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BillStatus, PaymentMethod, PaymentSource, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { PaymentsService } from './payments.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
+import { destinationResponse, paymentDestinationsServiceFor } from '../payment-destinations/payment-destinations.fixture';
+import { PAYMENT_METHOD_ERRORS } from '../payment-destinations/payment-method.rules';
 
 describe('PaymentsService', () => {
   const tx = {
@@ -26,12 +28,14 @@ describe('PaymentsService', () => {
     uploadObject: jest.fn(),
     deleteObject: jest.fn(),
   };
+  const effectiveDestinations = jest.fn();
 
   const service = new PaymentsService(
     prisma as unknown as PrismaService,
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
     propertyScopeServiceFor(),
+    paymentDestinationsServiceFor(effectiveDestinations),
   );
 
   const bill = () => ({
@@ -62,7 +66,10 @@ describe('PaymentsService', () => {
 
   const sumOf = (value: number) => ({ _sum: { amount: new Prisma.Decimal(value) } });
 
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    effectiveDestinations.mockResolvedValue([destinationResponse({ id: 'dest-1' })]);
+  });
 
   it('locks bills by text id, not uuid', () => {
     const source = readFileSync(join(__dirname, 'payments.service.ts'), 'utf8');
@@ -145,6 +152,77 @@ describe('PaymentsService', () => {
       expect(tx.kitEvent.updateMany).not.toHaveBeenCalled();
     });
 
+    describe('method and destination', () => {
+      const settleable = () => {
+        client.bill.findFirst.mockResolvedValue(bill());
+        tx.payment.aggregate.mockResolvedValueOnce(sumOf(0)).mockResolvedValueOnce(sumOf(60));
+        tx.payment.create.mockResolvedValue(payment);
+        tx.bill.findFirstOrThrow.mockResolvedValue(bill());
+      };
+      const createdData = () => (tx.payment.create.mock.calls as [{ data: Record<string, unknown> }][])[0][0].data;
+      const withMethod = (fields: Record<string, unknown>) => ({ ...(body as object), ...fields }) as never;
+
+      it('records an online payment with the destination the property offers', async () => {
+        settleable();
+
+        await service.recordPayment('bill-1', withMethod({ method: PaymentMethod.ONLINE, destinationId: 'dest-1' }), 'user-1');
+
+        expect(effectiveDestinations).toHaveBeenCalledWith('property-1');
+        expect(createdData()).toMatchObject({ method: PaymentMethod.ONLINE, destinationId: 'dest-1', checkNumber: null });
+      });
+
+      it('records a check with its number, bank, and date and no destination', async () => {
+        settleable();
+
+        await service.recordPayment(
+          'bill-1',
+          withMethod({ method: PaymentMethod.CHECK, checkNumber: '000123', checkBank: 'BPI', checkDate: '2026-06-30' }),
+          'user-1',
+        );
+
+        expect(createdData()).toMatchObject({
+          method: PaymentMethod.CHECK,
+          destinationId: null,
+          checkNumber: '000123',
+          checkBank: 'BPI',
+          checkDate: new Date('2026-06-30'),
+        });
+      });
+
+      it('rejects online without a destination before storing the receipt', async () => {
+        client.bill.findFirst.mockResolvedValue(bill());
+        const receipt = { originalname: 'receipt.png' } as Express.Multer.File;
+
+        await expect(
+          service.recordPayment('bill-1', withMethod({ method: PaymentMethod.ONLINE }), 'user-1', receipt),
+        ).rejects.toThrow(new BadRequestException(PAYMENT_METHOD_ERRORS.onlineNeedsDestination));
+        expect(storage.uploadObject).not.toHaveBeenCalled();
+        expect(tx.payment.create).not.toHaveBeenCalled();
+      });
+
+      it('rejects a destination on a cash payment', async () => {
+        client.bill.findFirst.mockResolvedValue(bill());
+
+        await expect(service.recordPayment('bill-1', withMethod({ destinationId: 'dest-1' }), 'user-1')).rejects.toThrow(
+          PAYMENT_METHOD_ERRORS.destinationOnlyOnline,
+        );
+        expect(tx.payment.create).not.toHaveBeenCalled();
+      });
+
+      it("rejects a destination the bill's property does not offer", async () => {
+        client.bill.findFirst.mockResolvedValue(bill());
+
+        await expect(
+          service.recordPayment(
+            'bill-1',
+            withMethod({ method: PaymentMethod.ONLINE, destinationId: 'dest-elsewhere' }),
+            'user-1',
+          ),
+        ).rejects.toThrow(PAYMENT_METHOD_ERRORS.destinationUnavailable);
+        expect(tx.payment.create).not.toHaveBeenCalled();
+      });
+    });
+
     it('keeps the bill open on a partial payment', async () => {
       client.bill.findFirst.mockResolvedValue(bill());
       tx.payment.aggregate.mockResolvedValueOnce(sumOf(0)).mockResolvedValueOnce(sumOf(30));
@@ -197,10 +275,12 @@ describe('PaymentsService', () => {
 
       await service.voidPayment('pay-1', { reason: 'Wrong bill' }, 'user-1');
 
-      expect(tx.payment.update).toHaveBeenCalledWith({
-        where: { id: 'pay-1' },
-        data: expect.objectContaining({ voidReason: 'Wrong bill', voidedByUserId: 'user-1' }) as object,
-      });
+      expect(tx.payment.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'pay-1' },
+          data: expect.objectContaining({ voidReason: 'Wrong bill', voidedByUserId: 'user-1' }) as object,
+        }),
+      );
       expect(tx.bill.update).toHaveBeenCalledWith({
         where: { id: 'bill-1' },
         data: { status: BillStatus.UNPAID, paidAt: null },

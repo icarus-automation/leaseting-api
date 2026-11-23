@@ -52,6 +52,12 @@ export function paymentMethodLabel(method: PaymentMethod): string {
   return PAYMENT_METHOD_LABELS[method];
 }
 
+/** The method with the destination an online payment went to, such as "Online · GCash Main". */
+export function paymentMethodWithDestination(method: PaymentMethod, destinationName: string | null | undefined): string {
+  const label = paymentMethodLabel(method);
+  return destinationName ? `${label} · ${destinationName}` : label;
+}
+
 export function unitLabel(unitNo: string, propertyName: string): string {
   return `Unit ${unitNo} · ${propertyName}`;
 }

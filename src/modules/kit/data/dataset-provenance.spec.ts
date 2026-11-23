@@ -131,7 +131,7 @@ describe('describeFilters', () => {
     });
 
     it('names a method filter it applied', () => {
-      expect(paymentsDataset.describeFilters({ method: 'GCASH' })).toContain('GCash only');
+      expect(paymentsDataset.describeFilters({ method: 'ONLINE' })).toContain('Online only');
     });
   });
 });

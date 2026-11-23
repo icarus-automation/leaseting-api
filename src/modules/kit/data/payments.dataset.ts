@@ -2,7 +2,12 @@ import { PaymentMethod, Prisma } from '@prisma/client';
 import { z } from 'zod';
 
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../../bills/bill-source';
-import { billTypeLabel, fullName, paymentMethodLabel } from '../../reports/report-format.util';
+import {
+  billTypeLabel,
+  fullName,
+  paymentMethodLabel,
+  paymentMethodWithDestination,
+} from '../../reports/report-format.util';
 import { formatValue, toNumber } from './dataset-format.util';
 import { addDays, dateSchema, defineDataset, idSchema, resolveAsOf, resolveDate } from './dataset.types';
 
@@ -21,6 +26,7 @@ export const paymentsDataset = defineDataset({
   title: 'Payments Received',
   summary:
     'Payments actually collected, with the date, tenant, unit, bill settled, amount, method ' +
+    '(with the destination an online payment went to) ' +
     'and reference number. Use for collection summaries, receipt logs, remittance reports, ' +
     '"what did we collect", "who paid".',
   paramsDoc:
@@ -75,6 +81,7 @@ export const paymentsDataset = defineDataset({
         amount: true,
         paidOn: true,
         method: true,
+        destination: { select: { displayName: true } },
         referenceNo: true,
         notes: true,
         bill: {
@@ -96,7 +103,7 @@ export const paymentsDataset = defineDataset({
         unitNo: unit.unitNo,
         billType: billTypeLabel(payment.bill.type),
         amount: toNumber(payment.amount),
-        method: paymentMethodLabel(payment.method),
+        method: paymentMethodWithDestination(payment.method, payment.destination?.displayName),
         referenceNo: payment.referenceNo,
         notes: payment.notes,
       };

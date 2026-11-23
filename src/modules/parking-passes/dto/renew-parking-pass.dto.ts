@@ -1,11 +1,3 @@
-import { IsOptional, IsUUID } from 'class-validator';
+import { PassPaymentFieldsDTO } from './pass-payment-fields.dto';
 
-export class RenewParkingPassDTO {
-  @IsOptional()
-  @IsUUID()
-  destinationId?: string;
-
-  @IsOptional()
-  @IsUUID()
-  shiftId?: string;
-}
+export class RenewParkingPassDTO extends PassPaymentFieldsDTO {}

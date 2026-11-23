@@ -98,11 +98,24 @@ export interface RentLease {
   endDate: Date;
 }
 
-export interface RentBillOptions {
-  paidOn?: Date;
+/**
+ * How a seeded rent payment was received: cash by default, a check from `check.bank`
+ * numbered per period, or online to `destinationId`.
+ */
+export interface SeedPaymentMethod {
   method?: PaymentMethod;
+  destinationId?: string;
   referenceNo?: string;
+  check?: { bank: string; numberPrefix: string };
+}
+
+export interface RentBillOptions extends SeedPaymentMethod {
+  paidOn?: Date;
   partialAmount?: number;
+}
+
+function seedCheckNumber(prefix: string, period: Date): string {
+  return `${prefix}${period.getUTCFullYear()}${String(period.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
 export async function billRent(
@@ -144,6 +157,14 @@ export async function billRent(
         amount: paidAmount,
         paidOn: dateOnly(options.paidOn),
         method: options.method ?? PaymentMethod.CASH,
+        destinationId: options.method === PaymentMethod.ONLINE ? options.destinationId : null,
+        ...(options.method === PaymentMethod.CHECK && options.check
+          ? {
+              checkNumber: seedCheckNumber(options.check.numberPrefix, period),
+              checkBank: options.check.bank,
+              checkDate: dateOnly(options.paidOn),
+            }
+          : {}),
         referenceNo: options.referenceNo,
         createdAt: options.paidOn,
       },
@@ -174,7 +195,7 @@ export async function billMonths(
   periods: Date[],
   today: Date,
   states: RentState[],
-  payment: { method?: PaymentMethod; referenceNo?: string } = {},
+  payment: SeedPaymentMethod = {},
 ): Promise<void> {
   for (const [index, period] of periods.entries()) {
     const state = states[index] ?? 'auto';

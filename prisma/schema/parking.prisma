@@ -367,6 +367,9 @@ model ParkingPassPayment {
   periodEnd       DateTime      @map("period_end") @db.Date
   method          PaymentMethod
   destinationName String?       @map("destination_name")
+  checkNumber     String?       @map("check_number")
+  checkBank       String?       @map("check_bank")
+  checkDate       DateTime?     @map("check_date") @db.Date
 
   createdAt DateTime @default(now()) @map("created_at")
 

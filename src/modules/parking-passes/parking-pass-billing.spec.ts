@@ -13,7 +13,7 @@ import { CreateBillDTO } from '../bills/dto/create-bill.dto';
 import { UpdateBillDTO } from '../bills/dto/update-bill.dto';
 import { PaymentsService, recomputeBillSettlement } from '../bills/payments.service';
 import { CreateChargeItemDTO } from '../charge-items/dto/create-charge-item.dto';
-import { PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
+import { destinationResponse, paymentDestinationsServiceFor } from '../payment-destinations/payment-destinations.fixture';
 import { PaymentSubmissionsService } from '../payment-submissions/payment-submissions.service';
 import { settleParkingPassBill, syncParkingPassBills } from './parking-pass-billing';
 import { CAR_ID, ORG_ID, PROPERTY_ID, ParkingPassLedger, day } from './parking-pass-ledger.fixture';
@@ -37,7 +37,9 @@ const SOLD_ON = day('2026-02-10');
 
 describe('parking pass billing', () => {
   const audit = { record: jest.fn() };
-  const destinations = { getEffectiveDestinations: jest.fn().mockResolvedValue([]) };
+  const destinations = paymentDestinationsServiceFor(() =>
+    Promise.resolve([destinationResponse({ id: 'dest-gcash', displayName: 'GCash' })]),
+  );
   const storage = { uploadObject: jest.fn(), deleteObject: jest.fn() };
 
   const tenant = () => ({ client: mockLedger.client, organizationId: ORG_ID }) as unknown as TenantPrismaService;
@@ -47,11 +49,17 @@ describe('parking pass billing', () => {
       {} as PrismaService,
       tenant(),
       propertyScopeServiceFor(),
-      destinations as unknown as PaymentDestinationsService,
+      destinations,
       audit as unknown as AuditEventsService,
     );
   const payments = () =>
-    new PaymentsService({} as PrismaService, tenant(), storage as unknown as R2StorageService, propertyScopeServiceFor());
+    new PaymentsService(
+      {} as PrismaService,
+      tenant(),
+      storage as unknown as R2StorageService,
+      propertyScopeServiceFor(),
+      destinations,
+    );
 
   const sellLinked = (plate = 'ABC-123', link: { leaseId?: string; ownershipId?: string } = { leaseId: 'lease-1' }) =>
     passes().sellParkingPass(admin, { propertyId: PROPERTY_ID, vehicleTypeId: CAR_ID, plate, ...link }, SOLD_ON);
@@ -59,7 +67,7 @@ describe('parking pass billing', () => {
   const payBill = (billId: string, paidOn: string, amount = 1500) =>
     payments().recordPayment(
       billId,
-      { amount, paidOn, method: PaymentMethod.GCASH, notes: 'Paid at the office' },
+      { amount, paidOn, method: PaymentMethod.ONLINE, destinationId: 'dest-gcash', notes: 'Paid at the office' },
       'user-1',
     );
 
@@ -155,7 +163,9 @@ describe('parking pass billing', () => {
           passId: sold.id,
           periodStart: day('2026-03-11'),
           periodEnd: day('2026-04-10'),
-          method: PaymentMethod.GCASH,
+          method: PaymentMethod.ONLINE,
+          destinationId: 'dest-gcash',
+          destinationName: 'GCash',
           takenById: 'user-1',
           shiftId: null,
         }),

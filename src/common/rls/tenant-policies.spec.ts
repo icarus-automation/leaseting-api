@@ -72,7 +72,42 @@ describe('tenant RLS policies', () => {
     expect(sql).toContain('ON "parking_passes" ("property_id", "plate_key")');
     expect(sql).toContain('WHERE "ended_at" IS NULL');
     expect(sql).toContain('num_nonnulls("lease_id", "ownership_id") <= 1');
-    expect(sql).toContain('("destination_id" IS NULL AND "method" = \'CASH\')');
+  });
+
+  describe('payment methods and destinations', () => {
+    const rule = (table: string, name: string) =>
+      block(sql, `ALTER TABLE "${table}" ADD CONSTRAINT "${name}"`, ');');
+    /** The latest migration that adds the check is the one in force, and it must match this file. */
+    const latestApplying = (table: string, name: string) => {
+      const start = `ALTER TABLE "${table}" ADD CONSTRAINT "${name}"`;
+      const applying = migrationsSql().filter((migration) => migration.includes(start));
+      return block(applying[applying.length - 1], start, ');');
+    };
+
+    it('gives bank and e-wallet destinations an account pair and crypto a network and wallet', () => {
+      const check = rule('payment_destinations', 'payment_destinations_type_fields');
+
+      expect(check).toContain('"type" = \'CRYPTO\'');
+      expect(check).toContain('"network" IS NOT NULL AND "wallet_address" IS NOT NULL');
+      expect(check).toContain('"account_name" IS NOT NULL AND "account_number" IS NOT NULL');
+      expect(latestApplying('payment_destinations', 'payment_destinations_type_fields')).toBe(check);
+    });
+
+    it('lets only an online payment name a destination and only a check carry check details', () => {
+      const check = rule('payments', 'payments_method_details');
+
+      expect(check).toContain('("destination_id" IS NULL OR "method" = \'ONLINE\')');
+      expect(check).toContain('("method" = \'CHECK\' OR num_nonnulls("check_number", "check_bank", "check_date") = 0)');
+      expect(latestApplying('payments', 'payments_method_details')).toBe(check);
+    });
+
+    it('lets a pass month paid through its bill be online without naming the destination itself', () => {
+      const check = rule('parking_pass_payments', 'parking_pass_payments_method_details');
+
+      expect(check).toContain('("method" <> \'ONLINE\' OR "destination_id" IS NOT NULL OR "bill_id" IS NOT NULL)');
+      expect(latestApplying('parking_pass_payments', 'parking_pass_payments_method_details')).toBe(check);
+      expect(sql).toContain('DROP CONSTRAINT IF EXISTS "parking_pass_payments_cash_or_destination"');
+    });
   });
 
   it('ships the open-pass index in the migration that creates the table', () => {
@@ -119,16 +154,6 @@ describe('tenant RLS policies', () => {
       );
       expect(sourceGuard()).toContain('WHERE "billing_period" IS NOT NULL');
       expect(sql).toContain('DROP INDEX IF EXISTS "bills_one_per_source_type_period";');
-    });
-
-    it('lets a month paid through its bill carry a non-cash method without a destination', () => {
-      const START = 'ALTER TABLE "parking_pass_payments" ADD CONSTRAINT "parking_pass_payments_cash_or_destination"';
-      const rule = block(sql, START, ');');
-      const applying = migrationsSql().filter((migration) => migration.includes(START));
-
-      expect(rule).toContain('OR "bill_id" IS NOT NULL');
-      // The latest migration that sets the check is the one in force.
-      expect(block(applying[applying.length - 1], START, ');')).toBe(rule);
     });
 
     it('leaves parking pass bills to the one-per-pass-and-period unique', () => {

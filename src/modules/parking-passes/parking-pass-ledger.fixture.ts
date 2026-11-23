@@ -61,6 +61,10 @@ export interface LedgerPayment {
   amount: Decimal;
   paidOn: Date;
   method: PaymentMethod;
+  destinationId: string | null;
+  checkNumber: string | null;
+  checkBank: string | null;
+  checkDate: Date | null;
   referenceNo: string | null;
   notes: string | null;
   receiptKey: string | null;
@@ -84,6 +88,9 @@ export interface LedgerPassPayment {
   method: PaymentMethod;
   destinationId: string | null;
   destinationName: string | null;
+  checkNumber: string | null;
+  checkBank: string | null;
+  checkDate: Date | null;
   takenById: string;
   shiftId: string | null;
   createdAt: Date;
@@ -156,6 +163,8 @@ export class ParkingPassLedger {
   leases = new Map<string, LedgerLease>();
   ownerships = new Map<string, LedgerOwnership>();
   prices = new Map<string, Decimal>();
+  /** Payment destinations by id, as the payment.destination relation reads them. */
+  destinations = new Map<string, { id: string; displayName: string }>([['dest-gcash', { id: 'dest-gcash', displayName: 'GCash' }]]);
   graceDays = 0;
   private seq = 0;
   private clock = Date.parse('2026-02-01T00:00:00.000Z');
@@ -198,14 +207,18 @@ export class ParkingPassLedger {
   }
 
   /** Records a confirmed bill payment the way the staff and submission paths do, before settlement runs. */
-  addBillPayment(billId: string, amount: string, paidOn: Date, recordedBy = 'user-1', method: PaymentMethod = PaymentMethod.GCASH): LedgerPayment {
+  addBillPayment(billId: string, amount: string, paidOn: Date, recordedBy = 'user-1'): LedgerPayment {
     const payment: LedgerPayment = {
       id: this.id('payment'),
       organizationId: ORG_ID,
       billId,
       amount: money(amount),
       paidOn,
-      method,
+      method: PaymentMethod.ONLINE,
+      destinationId: 'dest-gcash',
+      checkNumber: null,
+      checkBank: null,
+      checkDate: null,
       referenceNo: null,
       notes: 'Collected',
       receiptKey: null,
@@ -471,8 +484,8 @@ export class ParkingPassLedger {
           .filter((payment) => payment.billId === where.billId && payment.voidedAt === null)
           .sort((a, b) => b.paidOn.getTime() - a.paidOn.getTime() || b.createdAt.getTime() - a.createdAt.getTime())[0];
         if (!latest) return null;
-        const submission = this.submissions.find((row) => row.id === latest.submissionId) ?? null;
-        return { ...latest, submission };
+        const destination = latest.destinationId ? (this.destinations.get(latest.destinationId) ?? null) : null;
+        return { ...latest, destination };
       }),
       aggregate: later(({ where }: { where: Where }) => {
         const confirmed = this.payments.filter((payment) => payment.billId === where.billId && payment.voidedAt === null);
@@ -485,6 +498,10 @@ export class ParkingPassLedger {
           voidReason: null,
           voidedByUserId: null,
           submissionId: null,
+          destinationId: null,
+          checkNumber: null,
+          checkBank: null,
+          checkDate: null,
           referenceNo: null,
           receiptKey: null,
           ...data,
@@ -521,13 +538,6 @@ export class ParkingPassLedger {
         return { ...submission, resident: undefined, bill: undefined, payment: null };
       }),
     },
-    paymentDestination: {
-      findFirst: later(({ where }: { where: { id: string } }) => ({
-        id: where.id,
-        method: PaymentMethod.GCASH,
-        displayName: 'GCash',
-      })),
-    },
     kitEvent: { updateMany: later(() => ({ count: 0 })) },
   };
 
@@ -536,14 +546,23 @@ export class ParkingPassLedger {
       billId: null,
       destinationId: null,
       destinationName: null,
+      checkNumber: null,
+      checkBank: null,
+      checkDate: null,
       shiftId: null,
       ...data,
       id: this.id('pass-payment'),
       createdAt: this.now(),
     } as LedgerPassPayment;
-    // parking_pass_payments_cash_or_destination in prisma/rls/tenant-policies.sql.
-    if (row.method !== PaymentMethod.CASH && row.destinationId === null && row.billId === null) {
-      throw new Error('violates check constraint "parking_pass_payments_cash_or_destination"');
+    // parking_pass_payments_method_details in prisma/rls/tenant-policies.sql.
+    const online = row.method === PaymentMethod.ONLINE;
+    const hasCheckDetails = [row.checkNumber, row.checkBank, row.checkDate].some((value) => value !== null);
+    if (
+      (row.destinationId !== null && !online) ||
+      (online && row.destinationId === null && row.billId === null) ||
+      (hasCheckDetails && row.method !== PaymentMethod.CHECK)
+    ) {
+      throw new Error('violates check constraint "parking_pass_payments_method_details"');
     }
     this.passPayments.push(row);
     return row;

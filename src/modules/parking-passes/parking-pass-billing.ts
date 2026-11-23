@@ -216,7 +216,7 @@ export async function settleParkingPassBill(
       paidOn: true,
       method: true,
       createdByUserId: true,
-      submission: { select: { destinationId: true, destinationName: true } },
+      destination: { select: { id: true, displayName: true } },
     },
   });
   if (!settling?.createdByUserId) {
@@ -246,9 +246,10 @@ export async function settleParkingPassBill(
       amount: bill.amount,
       periodStart: period.periodStart,
       periodEnd: period.periodEnd,
+      // Method and destination follow the bill payment; its check details stay on it.
       method: settling.method,
-      destinationId: settling.submission?.destinationId ?? null,
-      destinationName: settling.submission?.destinationName ?? null,
+      destinationId: settling.destination?.id ?? null,
+      destinationName: settling.destination?.displayName ?? null,
       takenById: settling.createdByUserId,
       shiftId: null,
     },
