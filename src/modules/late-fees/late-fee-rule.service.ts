@@ -1,7 +1,8 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
-import { BillType, LateFeeBasis, Prisma } from '@prisma/client';
+import { Injectable } from '@nestjs/common';
+import { BillType, ChargeItemSystemKey, LateFeeBasis, Prisma } from '@prisma/client';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { ensureSystemChargeItem } from '../charge-items/charge-item.defaults';
 import { UpdateLateFeeRuleDTO } from './dto/update-late-fee-rule.dto';
 
 export interface ChargeItemRef {
@@ -66,7 +67,12 @@ export class LateFeeRuleService {
       return this.toLateFeeRuleResponse(row);
     }
 
-    const chargeItem = await this.assertPostableChargeItem(body.chargeItemId);
+    // Late fees always post as the system Late fee item; a chargeItemId in the body is ignored.
+    const chargeItem = await ensureSystemChargeItem(
+      this.tenantPrisma.client,
+      this.tenantPrisma.organizationId,
+      ChargeItemSystemKey.LATE_FEE,
+    );
     const feeColumns =
       body.fee.kind === 'FIXED'
         ? {
@@ -98,23 +104,6 @@ export class LateFeeRuleService {
       include: { chargeItem: true },
     });
     return this.toLateFeeRuleResponse(row);
-  }
-
-  private async assertPostableChargeItem(id: string): Promise<ChargeItemRef> {
-    const item = await this.tenantPrisma.client.chargeItem.findFirst({
-      where: { id },
-      select: { id: true, name: true, billType: true, isArchived: true },
-    });
-    if (!item) throw new BadRequestException('Charge item not found');
-    if (item.isArchived) {
-      throw new BadRequestException('Pick a live charge item for late fees');
-    }
-    if (item.billType === BillType.RENT) {
-      throw new BadRequestException(
-        'Late fees cannot post as a Rent charge item. Rent generation would skip the month.',
-      );
-    }
-    return item;
   }
 
   private toLateFeeRuleResponse(row: RuleRow): LateFeeRuleResponse {

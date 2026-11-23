@@ -6,6 +6,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
   MaxLength,
   Min,
   ValidateNested,
@@ -17,6 +18,11 @@ import { UtilityDetailDTO } from './utility-detail.dto';
 export class CreateBillDTO {
   @IsIn(MANUAL_BILL_TYPES, { message: manualBillTypeMessage })
   type!: BillType;
+
+  /** Names the bill after this charge item, such as Key Replacement, and takes its type. */
+  @IsOptional()
+  @IsUUID()
+  chargeItemId?: string;
 
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })

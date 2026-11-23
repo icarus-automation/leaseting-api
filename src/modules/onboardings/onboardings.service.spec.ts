@@ -18,6 +18,7 @@ describe('OnboardingsService', () => {
     payment: { create: jest.fn() },
     residentDocument: { findFirst: jest.fn() },
     residentOnboarding: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn() },
+    chargeItem: { findMany: jest.fn(), findFirst: jest.fn(), upsert: jest.fn() },
   };
   const prisma = {
     $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
@@ -38,6 +39,15 @@ describe('OnboardingsService', () => {
   const DESTINATION_ID = 'd1d5d111-1111-4111-8111-111111111111';
 
   const overviewData = { unitId: UNIT_ID, startDate: '2026-08-01', endDate: '2027-08-01' };
+  const KEY_DEPOSIT_ID = 'c1c5c111-1111-4111-8111-111111111111';
+  /** What assertMonthlyChargeLines reads: the one-time and system items it refuses. */
+  const LATE_FEE_ID = 'c1c5c111-2222-4111-8111-111111111111';
+  const NON_MONTHLY_ITEMS = [
+    { id: KEY_DEPOSIT_ID, name: 'Key Deposit', billType: 'OTHER', frequency: 'ONE_TIME', systemKey: null, isArchived: false },
+    { id: LATE_FEE_ID, name: 'Late fee', billType: 'OTHER', frequency: 'ONE_TIME', systemKey: 'LATE_FEE', isArchived: false },
+  ];
+  const keyDepositLine = { chargeItemId: KEY_DEPOSIT_ID, name: 'Key Deposit', billType: 'OTHER', amount: 1000 };
+
   const termsData = {
     dueDay: 5,
     charges: [
@@ -111,6 +121,8 @@ describe('OnboardingsService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     effectiveDestinations.mockResolvedValue([destinationResponse({ id: DESTINATION_ID })]);
+    client.chargeItem.findMany.mockResolvedValue(NON_MONTHLY_ITEMS);
+    client.chargeItem.findFirst.mockResolvedValue({ id: 'deposit-item', name: 'Security Deposit', billType: 'OTHER' });
   });
 
   describe('updateOnboardingStep', () => {
@@ -175,6 +187,67 @@ describe('OnboardingsService', () => {
       await expect(
         service.updateOnboardingStep('ob-1', 'lease-terms', { dueDay: 5, charges: [] }),
       ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('refuses a one-time charge item in lease terms, which are billed every month', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
+
+      await expect(
+        service.updateOnboardingStep('ob-1', 'lease-terms', { ...termsData, charges: [...termsData.charges, keyDepositLine] }),
+      ).rejects.toThrow('Key Deposit is a one-time charge. Lease terms are billed every month, so bill it on its own.');
+      expect(client.residentOnboarding.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses the Late fee typed in as a lease line', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
+
+      await expect(
+        service.updateOnboardingStep('ob-1', 'lease-terms', {
+          ...termsData,
+          charges: [...termsData.charges, { name: 'late fee', billType: 'OTHER', amount: 500 }],
+        }),
+      ).rejects.toThrow("Late fee is added by late fees when rent is overdue. It can't be part of a lease's monthly charges.");
+    });
+
+    it('saves one-time move-in charges with the name and type of their item', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.update.mockResolvedValue({ ...inProgressRow, resident: null, unit: null });
+
+      await service.updateOnboardingStep('ob-1', 'deposit', {
+        ...depositData,
+        oneTimeCharges: [{ chargeItemId: KEY_DEPOSIT_ID, name: 'typed', billType: 'RENT', description: '2 keys', amount: 1000 }],
+      });
+
+      const [[update]] = client.residentOnboarding.update.mock.calls as [
+        [{ data: { stepsState: Record<string, { data: { oneTimeCharges: unknown[] } }> } }],
+      ];
+      expect(update.data.stepsState.deposit.data.oneTimeCharges).toEqual([
+        { chargeItemId: KEY_DEPOSIT_ID, name: 'Key Deposit', billType: 'OTHER', description: '2 keys', amount: 1000 },
+      ]);
+    });
+
+    it('refuses the Late fee as a one-time move-in charge', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
+
+      await expect(
+        service.updateOnboardingStep('ob-1', 'deposit', {
+          ...depositData,
+          oneTimeCharges: [{ chargeItemId: LATE_FEE_ID, name: 'Late fee', billType: 'OTHER', amount: 500 }],
+        }),
+      ).rejects.toThrow('Late fee is added by late fees when rent is overdue. Pick another charge.');
+    });
+
+    it('refuses receiving more for a one-time charge than it bills', async () => {
+      const withKey = {
+        ...completedState,
+        deposit: { completedAt: at, data: { ...depositData, oneTimeCharges: [keyDepositLine] } },
+      };
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: withKey });
+      client.unit.findFirst.mockResolvedValue({ propertyId: 'property-1' });
+
+      await expect(
+        service.updateOnboardingStep('ob-1', 'move-in-payment', { ...moveInData, oneTimeAmounts: [1000.01] }),
+      ).rejects.toThrow('Key Deposit payment exceeds the billed amount of 1000.00');
     });
 
     it('rejects lease terms whose charges add up to zero', async () => {
@@ -581,6 +654,55 @@ describe('OnboardingsService', () => {
 
       await expect(service.completeOnboarding('ob-1')).rejects.toThrow('Redo the move-in payment step.');
       expect(client.payment.create).not.toHaveBeenCalled();
+    });
+
+    it('asks to redo lease terms when one of their items became one-time since', async () => {
+      const stale = {
+        ...completedState,
+        'lease-terms': { completedAt: at, data: { ...termsData, charges: [...termsData.charges, keyDepositLine] } },
+      };
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: stale });
+      mockCompletionLookups();
+
+      await expect(service.completeOnboarding('ob-1')).rejects.toThrow(
+        new ConflictException('Key Deposit is a one-time charge. Lease terms are billed every month, so bill it on its own. Redo lease terms.'),
+      );
+      expect(client.lease.create).not.toHaveBeenCalled();
+    });
+
+    it('bills each one-time charge on its own, named after its item, with what was received', async () => {
+      const withKey = {
+        ...completedState,
+        deposit: { completedAt: at, data: { ...depositData, oneTimeCharges: [{ ...keyDepositLine, description: '2 keys' }] } },
+        'move-in-payment': { completedAt: at, data: { ...moveInData, oneTimeAmounts: [1000] } },
+      };
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: withKey });
+      mockCompletionLookups();
+
+      await service.completeOnboarding('ob-1');
+
+      const bills = client.bill.create.mock.calls.map(([{ data }]: [{ data: Record<string, unknown> }]) => data);
+      expect(bills).toHaveLength(3);
+      expect(bills[1]).toMatchObject({ chargeName: 'Security Deposit', notes: 'Security deposit (2 months rent)' });
+      expect(bills[2]).toMatchObject({ type: 'OTHER', chargeName: 'Key Deposit', notes: '2 keys', status: BillStatus.PAID });
+      expect(Number(bills[2].amount)).toBe(1000);
+      expect(client.payment.create).toHaveBeenCalledTimes(3);
+    });
+
+    it('asks to redo the move-in payment when the one-time charges changed since', async () => {
+      const changed = {
+        ...completedState,
+        'move-in-payment': { completedAt: at, data: { ...moveInData, oneTimeAmounts: [1000] } },
+      };
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: changed });
+      mockCompletionLookups();
+
+      await expect(service.completeOnboarding('ob-1')).rejects.toThrow(
+        new ConflictException(
+          'The one-time charges changed since this payment was entered. Enter it again. Redo the move-in payment step.',
+        ),
+      );
+      expect(client.lease.create).not.toHaveBeenCalled();
     });
 
     it('leaves a partially paid deposit bill UNPAID', async () => {

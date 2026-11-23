@@ -181,13 +181,6 @@ pass payments report's `method` breakdown groups by `CASH`, `CHECK`, and
 
 ## Existing data
 
-The migration maps existing rows in place:
-
-- Destinations: `GCASH` and `OTHER` become `E_WALLET`. `BANK_TRANSFER`, `CASH`,
-  and `CHECK` become `BANK_TRANSFER`. The provider is the display name, except
-  `GCash` for GCash.
-- Payments: `CASH` and `CHECK` stay. Every other method becomes `ONLINE`. A
-  payment approved from a submission becomes `ONLINE` with that submission's
-  destination. Other old online payments have no destination.
-- Pass payments: one that named a destination becomes `ONLINE`. Otherwise
-  `CASH` and `CHECK` stay and the rest become `ONLINE`.
+The migration changes the schema only and does not map existing rows. Reset the
+database and reseed: the prod seed has a bank, an e-wallet, and a crypto destination,
+with Cash, Check, and Online payments.

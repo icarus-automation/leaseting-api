@@ -1,46 +1,100 @@
-import { BillType } from '@prisma/client';
+import { ConflictException } from '@nestjs/common';
+import { BillType, ChargeFrequency, ChargeItemSystemKey } from '@prisma/client';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { ChargeItemsService } from './charge-items.service';
 
-describe('ChargeItemsService.updateChargeItem', () => {
+describe('ChargeItemsService', () => {
   const client = {
-    chargeItem: { findFirst: jest.fn(), update: jest.fn() },
-    lateFeeRule: { findFirst: jest.fn() },
+    chargeItem: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
   };
   const service = new ChargeItemsService({
     client,
     organizationId: 'org-1',
   } as unknown as TenantPrismaService);
 
+  const row = (overrides: Record<string, unknown> = {}) => ({
+    id: 'item-1',
+    organizationId: 'org-1',
+    name: 'Key Deposit',
+    billType: BillType.OTHER,
+    defaultAmount: null,
+    isArchived: false,
+    frequency: ChargeFrequency.ONE_TIME,
+    systemKey: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  });
+  const lateFee = { name: 'Late fee', systemKey: ChargeItemSystemKey.LATE_FEE };
+  const lockedMessage = "Late fee is a system charge item: late fees post as it, so it can't be changed, archived, or created again.";
+
   beforeEach(() => jest.clearAllMocks());
 
-  it('refuses flipping an armed late-fee Post as to RENT', async () => {
-    client.chargeItem.findFirst.mockResolvedValue({ id: 'item-1' });
-    client.lateFeeRule.findFirst.mockResolvedValue({ id: 'rule-1' });
+  describe('createChargeItem', () => {
+    it('adds a monthly item unless told otherwise, and says how often it is billed', async () => {
+      client.chargeItem.findFirst.mockResolvedValue(null);
+      client.chargeItem.create.mockImplementation(({ data }: { data: Record<string, unknown> }) => row(data));
 
-    await expect(service.updateChargeItem('item-1', { billType: BillType.RENT })).rejects.toThrow(
-      'Late fees cannot post as a Rent charge item. Rent generation would skip the month.',
-    );
-    expect(client.chargeItem.update).not.toHaveBeenCalled();
-  });
+      const monthly = await service.createChargeItem({ name: 'Laundry' });
+      const once = await service.createChargeItem({ name: 'Gate card', frequency: ChargeFrequency.ONE_TIME });
 
-  it('allows flipping to RENT when no enabled rule points at the item', async () => {
-    client.chargeItem.findFirst.mockResolvedValue({ id: 'item-1' });
-    client.lateFeeRule.findFirst.mockResolvedValue(null);
-    client.chargeItem.update.mockResolvedValue({
-      id: 'item-1',
-      name: 'Late fee',
-      billType: BillType.RENT,
-      defaultAmount: null,
-      isArchived: false,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      expect(monthly).toMatchObject({ name: 'Laundry', frequency: ChargeFrequency.MONTHLY, isSystem: false });
+      expect(once.frequency).toBe(ChargeFrequency.ONE_TIME);
     });
 
-    const result = await service.updateChargeItem('item-1', { billType: BillType.RENT });
+    it('refuses a second Late fee, whatever its letter case', async () => {
+      client.chargeItem.findFirst.mockResolvedValue({ name: 'Late fee', systemKey: ChargeItemSystemKey.LATE_FEE });
 
-    expect(result.billType).toBe(BillType.RENT);
-    expect(client.chargeItem.update).toHaveBeenCalled();
+      await expect(service.createChargeItem({ name: ' late FEE ' })).rejects.toThrow(new ConflictException(lockedMessage));
+      expect(client.chargeItem.findFirst).toHaveBeenCalledWith({
+        where: { systemKey: { not: null }, name: { equals: 'late FEE', mode: 'insensitive' } },
+        select: { name: true, systemKey: true },
+      });
+      expect(client.chargeItem.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('the system Late fee item', () => {
+    beforeEach(() => client.chargeItem.findFirst.mockResolvedValue(lateFee));
+
+    it('cannot be renamed, retyped, or made monthly', async () => {
+      await expect(service.updateChargeItem('item-1', { billType: BillType.RENT })).rejects.toThrow(lockedMessage);
+      await expect(service.updateChargeItem('item-1', { frequency: ChargeFrequency.MONTHLY })).rejects.toThrow(lockedMessage);
+      expect(client.chargeItem.update).not.toHaveBeenCalled();
+    });
+
+    it('cannot be archived or restored', async () => {
+      await expect(service.archiveChargeItem('item-1')).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.restoreChargeItem('item-1')).rejects.toBeInstanceOf(ConflictException);
+      expect(client.chargeItem.update).not.toHaveBeenCalled();
+    });
+
+    it('is listed as a system item', async () => {
+      const listed = { chargeItem: { findMany: jest.fn().mockResolvedValue([row({ name: 'Late fee', systemKey: ChargeItemSystemKey.LATE_FEE })]) } };
+      const lister = new ChargeItemsService({ client: listed, organizationId: 'org-1' } as unknown as TenantPrismaService);
+
+      expect(await lister.getAllChargeItems()).toEqual([expect.objectContaining({ name: 'Late fee', isSystem: true })]);
+    });
+  });
+
+  describe('updateChargeItem', () => {
+    it('switches an ordinary item between monthly and one-time', async () => {
+      client.chargeItem.findFirst.mockResolvedValueOnce({ name: 'Key Deposit', systemKey: null });
+      client.chargeItem.update.mockImplementation(({ data }: { data: Record<string, unknown> }) => row(data));
+
+      const result = await service.updateChargeItem('item-1', { frequency: ChargeFrequency.MONTHLY });
+
+      expect(result.frequency).toBe(ChargeFrequency.MONTHLY);
+    });
+
+    it('refuses renaming an item to the Late fee', async () => {
+      client.chargeItem.findFirst
+        .mockResolvedValueOnce({ name: 'Penalty', systemKey: null })
+        .mockResolvedValueOnce({ name: 'Late fee', systemKey: ChargeItemSystemKey.LATE_FEE });
+
+      await expect(service.updateChargeItem('item-1', { name: 'Late fee' })).rejects.toThrow(lockedMessage);
+      expect(client.chargeItem.update).not.toHaveBeenCalled();
+    });
   });
 });

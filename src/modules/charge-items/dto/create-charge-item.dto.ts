@@ -1,6 +1,6 @@
-import { BillType } from '@prisma/client';
+import { BillType, ChargeFrequency } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsIn, IsNumber, IsOptional, IsString, MaxLength, Min, MinLength } from 'class-validator';
+import { IsEnum, IsIn, IsNumber, IsOptional, IsString, MaxLength, Min, MinLength } from 'class-validator';
 
 import { MANUAL_BILL_TYPES, manualBillTypeMessage } from '../../bills/bill-type-labels.const';
 
@@ -19,4 +19,9 @@ export class CreateChargeItemDTO {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   defaultAmount?: number | null;
+
+  /** MONTHLY (the default) can be a lease line; ONE_TIME is billed once, on its own. */
+  @IsOptional()
+  @IsEnum(ChargeFrequency)
+  frequency?: ChargeFrequency;
 }

@@ -17,7 +17,8 @@ import {
   leaseBillSource,
   ownershipBillSource,
 } from './bill-source';
-import { MANUAL_BILL_TYPE_MESSAGE, billLabel } from './bill-type-labels.const';
+import { MANUAL_BILL_TYPE_MESSAGE, MANUAL_BILL_TYPES, billLabel } from './bill-type-labels.const';
+import { manualBillChargeRefusal } from '../charge-items/charge-item.rules';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from './confirmed-payment.const';
 import { PAYMENT_DESTINATION_INCLUDE, PaymentResponse, toPaymentResponse } from './payments.service';
 import {
@@ -230,16 +231,18 @@ export class BillsService {
     });
     if (!lease) throw new NotFoundException('Lease not found');
     await this.propertyScope.assertProperty(lease.unit.propertyId);
-    assertLeaseBillsType(lease, body.type);
+    const charge = await this.resolveCharge(body);
+    assertLeaseBillsType(lease, charge.type);
 
-    if (body.utilityDetail) assertUtilityBillType(body.type);
+    if (body.utilityDetail) assertUtilityBillType(charge.type);
     const amount = body.utilityDetail ? computeUtilityBreakdown(body.utilityDetail).netDue : body.amount;
 
     const bill = await this.tenantPrisma.client.bill.create({
       data: {
         organizationId: this.tenantPrisma.organizationId,
         ...leaseBillSource(lease),
-        type: body.type,
+        type: charge.type,
+        chargeName: charge.chargeName,
         amount,
         dueDate: new Date(body.dueDate),
         notes: body.notes,
@@ -263,15 +266,17 @@ export class BillsService {
     });
     if (!ownership) throw new NotFoundException('Ownership not found');
     await this.propertyScope.assertProperty(ownership.unit.propertyId);
-    assertOwnershipBillsType(ownership, body.type);
+    const charge = await this.resolveCharge(body);
+    assertOwnershipBillsType(ownership, charge.type);
 
-    if (body.utilityDetail) assertUtilityBillType(body.type);
+    if (body.utilityDetail) assertUtilityBillType(charge.type);
     const amount = body.utilityDetail ? computeUtilityBreakdown(body.utilityDetail).netDue : body.amount;
     const bill = await this.tenantPrisma.client.bill.create({
       data: {
         organizationId: this.tenantPrisma.organizationId,
         ...ownershipBillSource(ownership),
-        type: body.type,
+        type: charge.type,
+        chargeName: charge.chargeName,
         amount,
         dueDate: new Date(body.dueDate),
         notes: body.notes,
@@ -280,6 +285,20 @@ export class BillsService {
       include: billListInclude,
     });
     return withPaymentTotals(bill);
+  }
+
+  /** A bill picked from a charge item is named after it and takes its bill type. */
+  private async resolveCharge(body: CreateBillDTO): Promise<{ type: BillType; chargeName: string | null }> {
+    if (!body.chargeItemId) return { type: body.type, chargeName: null };
+    const item = await this.tenantPrisma.client.chargeItem.findFirst({
+      where: { id: body.chargeItemId },
+      select: { name: true, billType: true, isArchived: true, systemKey: true },
+    });
+    if (!item) throw new NotFoundException('Charge item not found');
+    const refusal = manualBillChargeRefusal(item);
+    if (refusal) throw new BadRequestException(refusal);
+    if (!MANUAL_BILL_TYPES.includes(item.billType)) throw new BadRequestException(MANUAL_BILL_TYPE_MESSAGE);
+    return { type: item.billType, chargeName: item.name };
   }
 
   async getAllBills(query: FilterBillsDTO): Promise<PaginatedResponse<BillListItem>> {

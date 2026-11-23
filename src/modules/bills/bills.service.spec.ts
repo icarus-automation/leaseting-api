@@ -12,6 +12,7 @@ describe('BillsService', () => {
     unitOwnership: { findFirst: jest.fn() },
     bill: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn(), update: jest.fn(), delete: jest.fn() },
     payment: { count: jest.fn() },
+    chargeItem: { findFirst: jest.fn() },
   };
   const storage = { publicUrl: jest.fn((key: string) => `/media/${key}`) };
 
@@ -139,6 +140,38 @@ describe('BillsService', () => {
       expect(client.bill.create).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ residentId: 'resident-1', leaseId: 'lease-1' }) as object }),
       );
+    });
+
+    it("names a bill picked from a charge item after it and takes the item's type", async () => {
+      client.lease.findFirst.mockResolvedValue(leaseWith({ billsElectricity: true, billsWater: true }));
+      client.chargeItem.findFirst.mockResolvedValue({ name: 'Key Deposit', billType: BillType.OTHER, isArchived: false, systemKey: null });
+      client.bill.create.mockResolvedValue(listRow);
+
+      await service.createBill('lease-1', {
+        type: BillType.INTERNET,
+        chargeItemId: 'item-1',
+        amount: 1000,
+        dueDate: '2026-11-05',
+      });
+
+      expect(client.bill.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ type: BillType.OTHER, chargeName: 'Key Deposit' }) as object }),
+      );
+    });
+
+    it('refuses a system charge item on a bill raised by hand', async () => {
+      client.lease.findFirst.mockResolvedValue(leaseWith({ billsElectricity: true, billsWater: true }));
+      client.chargeItem.findFirst.mockResolvedValue({
+        name: 'Late fee',
+        billType: BillType.OTHER,
+        isArchived: false,
+        systemKey: 'LATE_FEE',
+      });
+
+      await expect(
+        service.createBill('lease-1', { type: BillType.OTHER, chargeItemId: 'item-1', amount: 500, dueDate: '2026-11-05' }),
+      ).rejects.toThrow('Late fee is added by late fees when rent is overdue. Pick another charge.');
+      expect(client.bill.create).not.toHaveBeenCalled();
     });
   });
 

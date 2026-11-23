@@ -6,7 +6,7 @@ import { IsEnum, IsOptional, ValidateIf, ValidateNested } from 'class-validator'
 import { CreateBillDTO } from './create-bill.dto';
 import { UtilityDetailDTO } from './utility-detail.dto';
 
-export class UpdateBillDTO extends PartialType(OmitType(CreateBillDTO, ['utilityDetail', 'type'] as const)) {
+export class UpdateBillDTO extends PartialType(OmitType(CreateBillDTO, ['utilityDetail', 'type', 'chargeItemId'] as const)) {
   /** Any type, so an edit can resend a parking pass bill's own type. The service refuses a change to or from it. */
   @IsOptional()
   @IsEnum(BillType)

@@ -223,7 +223,7 @@ export class LeasesService {
         ...leaseRelationsSelect,
         bills: {
           orderBy: { dueDate: 'desc' },
-          select: { id: true, type: true, amount: true, dueDate: true, status: true, paidAt: true },
+          select: { id: true, type: true, chargeName: true, amount: true, dueDate: true, status: true, paidAt: true },
         },
       },
     });

@@ -6,6 +6,7 @@ import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import {
   BillStatus,
   BillType,
+  ChargeItemSystemKey,
   LateFeeBasis,
   PaymentDestinationType,
   PaymentMethod,
@@ -16,7 +17,7 @@ import {
 } from '@prisma/client';
 import sharp from 'sharp';
 
-import { billSourceOf, billSourceUnitWhere, ownershipBillSource } from '../../src/modules/bills/bill-source';
+import { billSourceOf, billSourceUnitWhere } from '../../src/modules/bills/bill-source';
 import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.util';
 import { createCredentialUser } from '../../src/core/auth/provisioning';
 import { env } from '../../src/core/config/env.config';
@@ -746,7 +747,7 @@ async function seedLateFeeDemoForOrg(organizationId: string): Promise<void> {
 
 async function seedLateFeeDemo(ctx: SeedContext, today: Date): Promise<void> {
   const chargeItem = await ctx.tx.chargeItem.findFirst({
-    where: { name: 'Late fee', isArchived: false },
+    where: { systemKey: ChargeItemSystemKey.LATE_FEE },
     select: { id: true, name: true, billType: true },
   });
   if (!chargeItem) return;
@@ -811,199 +812,4 @@ async function seedParkingFloor(organizationId: string): Promise<void> {
     },
     { timeout: 180_000, maxWait: 30_000 },
   );
-}
-
-export const MARIPOSA = 'Mariposa Residences';
-
-/** Condo fixture for icarus-automation. Runs even when Brickstone was seeded earlier. */
-export async function seedCondoProperty(): Promise<void> {
-  const organization = await prisma.organization.findUnique({ where: { slug: ORG_SLUG } });
-  if (!organization) {
-    throw new Error(`Organization "${ORG_SLUG}" not found. Run prisma/seeds/index.ts first.`);
-  }
-
-  const existing = await prisma.property.findFirst({
-    where: { organizationId: organization.id, name: MARIPOSA },
-    select: { id: true },
-  });
-  if (existing) {
-    console.log(`"${MARIPOSA}" is already seeded for "${ORG_SLUG}".`);
-    return;
-  }
-
-  const today = dateOnly(new Date());
-  const purchased = addDaysUtc(today, -400);
-  const transfer = today;
-
-  await prisma.$transaction(async (tx) => {
-    const ctx: SeedContext = { tx, organizationId: organization.id };
-    await useOrganizationContext(ctx);
-    const condoTypeId = await ensurePropertyType(tx, organization.id, 'Condo', today);
-
-    const property = await tx.property.create({
-      data: {
-        organizationId: organization.id,
-        name: MARIPOSA,
-        propertyTypeId: condoTypeId,
-        addressLine: '48 Mariposa Street',
-        city: 'Makati',
-        mode: PropertyMode.CONDO,
-        duesPricingBasis: PricingBasis.FIXED,
-        duesAmount: 2500,
-        duesDueDay: 10,
-        billsElectricityByDefault: true,
-        billsWaterByDefault: true,
-        createdAt: today,
-      },
-    });
-    const floor = await tx.floor.create({
-      data: {
-        organizationId: organization.id,
-        propertyId: property.id,
-        level: 3,
-        name: 'Third Floor',
-        createdAt: today,
-      },
-    });
-
-    const unitIds: Record<string, string> = {};
-    for (const unitNo of ['301', '302', '303', '304', '305']) {
-      const unit = await tx.unit.create({
-        data: {
-          organizationId: organization.id,
-          propertyId: property.id,
-          floorId: floor.id,
-          unitNo,
-          floorAreaSqm: unitNo === '305' ? 62 : 48,
-          createdAt: today,
-        },
-      });
-      unitIds[unitNo] = unit.id;
-    }
-
-    const elena = await tx.resident.create({
-      data: {
-        organizationId: organization.id,
-        firstName: 'Elena',
-        lastName: 'Cruz',
-        contactNo: '09170003001',
-        createdAt: purchased,
-      },
-    });
-    const paolo = await tx.resident.create({
-      data: {
-        organizationId: organization.id,
-        firstName: 'Paolo',
-        lastName: 'Ramos',
-        contactNo: '09170003002',
-        createdAt: purchased,
-      },
-    });
-    const liza = await tx.resident.create({
-      data: {
-        organizationId: organization.id,
-        firstName: 'Liza',
-        lastName: 'Navarro',
-        contactNo: '09170003003',
-        createdAt: purchased,
-      },
-    });
-    const miguel = await tx.resident.create({
-      data: {
-        organizationId: organization.id,
-        firstName: 'Miguel',
-        lastName: 'Santos',
-        contactNo: '09170003004',
-        createdAt: transfer,
-      },
-    });
-
-    const sell = (
-      unitNo: string,
-      residentId: string,
-      startDate: Date,
-      endDate: Date | null,
-      price: number,
-      utilities: Partial<LeaseUtilityBilling> = {},
-    ) =>
-      tx.unitOwnership.create({
-        data: {
-          organizationId: organization.id,
-          unitId: unitIds[unitNo],
-          residentId,
-          startDate,
-          endDate,
-          price,
-          billsElectricity: utilities.billsElectricity,
-          billsWater: utilities.billsWater,
-          createdAt: startDate,
-        },
-      });
-
-    const elenaOwnership = await sell('301', elena.id, purchased, null, 4200000);
-    const paoloOwnership = await sell('303', paolo.id, purchased, null, 3900000, {
-      billsElectricity: false,
-      billsWater: false,
-    });
-    const lizaOwnership = await sell('302', liza.id, purchased, transfer, 4500000);
-    await sell('302', miguel.id, transfer, null, 5100000);
-
-    const billDues = async (
-      ownership: { id: string; residentId: string },
-      period: Date,
-      paidOn?: Date,
-    ): Promise<void> => {
-      const dueDate = rentDueDate(period, property.duesDueDay);
-      const paid = paidOn !== undefined;
-      const bill = await tx.bill.create({
-        data: {
-          organizationId: organization.id,
-          ...ownershipBillSource(ownership),
-          type: BillType.ASSOCIATION_DUES,
-          amount: property.duesAmount!,
-          dueDate,
-          billingPeriod: period,
-          status: paid ? BillStatus.PAID : BillStatus.UNPAID,
-          paidAt: paidOn ?? null,
-          createdAt: addDaysUtc(dueDate, -7),
-        },
-      });
-      if (paidOn) {
-        await tx.payment.create({
-          data: {
-            organizationId: organization.id,
-            billId: bill.id,
-            amount: property.duesAmount!,
-            paidOn,
-            method: PaymentMethod.CASH,
-            notes: 'Seeded condo association dues payment',
-          },
-        });
-      }
-    };
-
-    const twoMonthsAgo = periodOf(monthsBefore(today, 2));
-    const previousMonth = periodOf(monthsBefore(today, 1));
-    const currentMonth = periodOf(today);
-    await billDues(elenaOwnership, twoMonthsAgo, addDaysUtc(rentDueDate(twoMonthsAgo, property.duesDueDay), 2));
-    await billDues(elenaOwnership, previousMonth, addDaysUtc(rentDueDate(previousMonth, property.duesDueDay), 1));
-    await billDues(elenaOwnership, currentMonth);
-    await billDues(paoloOwnership, twoMonthsAgo, addDaysUtc(rentDueDate(twoMonthsAgo, property.duesDueDay), 3));
-    await billDues(paoloOwnership, previousMonth); // overdue owner: sold unit renders red
-    await billDues(lizaOwnership, previousMonth); // remains with the seller after resale
-
-    await billUtility(
-      ctx,
-      { id: elenaOwnership.id, residentId: elena.id, dueDay: property.duesDueDay, sourceKind: 'ownership' },
-      BillType.WATER,
-      previousMonth,
-      water(...usagePeriod(previousMonth), 108, 114),
-      addDaysUtc(rentDueDate(previousMonth, property.duesDueDay), 2),
-    );
-
-    await provisionResidenceCare(tx, organization.id, elena, 'elena.cruz@gmail.com', 'elena301owner');
-    await provisionResidenceCare(tx, organization.id, paolo, 'paolo.ramos@gmail.com', 'paolo303owner');
-  });
-
-  console.log(`Seeded "${MARIPOSA}" for "${ORG_SLUG}".`);
 }

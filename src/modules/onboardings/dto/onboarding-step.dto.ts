@@ -39,6 +39,7 @@ export const ONBOARDING_STEP_KEYS = [
 export type OnboardingStepKey = (typeof ONBOARDING_STEP_KEYS)[number];
 
 const MAX_CHARGE_LINES = 20;
+const MAX_ONE_TIME_CHARGES = 20;
 
 export class UpdateOnboardingStepDTO {
   @IsDefined()
@@ -67,6 +68,30 @@ export class ChargeLineDTO {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
+  amount!: number;
+}
+
+/** A one-time charge billed at move-in. The item's name and bill type are copied on save. */
+export class OneTimeChargeDTO {
+  @IsUUID()
+  chargeItemId!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(60)
+  name!: string;
+
+  @IsIn(MANUAL_BILL_TYPES, { message: manualBillTypeMessage })
+  billType!: BillType;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  description?: string;
+
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
   amount!: number;
 }
 
@@ -146,6 +171,14 @@ export class DepositStepDTO {
   @Min(0)
   @Max(12)
   depositMonths!: number;
+
+  /** Billed once at move-in, each as its own bill, such as a key deposit. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_ONE_TIME_CHARGES)
+  @ValidateNested({ each: true })
+  @Type(() => OneTimeChargeDTO)
+  oneTimeCharges?: OneTimeChargeDTO[];
 }
 
 export class ContractStepDTO {
@@ -168,6 +201,15 @@ export class MoveInPaymentStepDTO extends PaymentMethodFieldsDTO {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   depositAmount!: number;
+
+  /** Received for each one-time charge, in the deposit step's order. Left out means none. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_ONE_TIME_CHARGES)
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 }, { each: true })
+  @Min(0, { each: true })
+  oneTimeAmounts?: number[];
 
   @IsDateString()
   paidOn!: string;

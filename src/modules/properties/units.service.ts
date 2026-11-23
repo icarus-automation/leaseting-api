@@ -33,6 +33,8 @@ export interface UnitResponse {
 export interface UnitOutstandingBill {
   id: string;
   type: BillType;
+  /** Names the charge when it is not the bill type alone, such as Key Deposit or Late fee. */
+  chargeName: string | null;
   amount: Prisma.Decimal;
   dueDate: Date;
 }
@@ -208,7 +210,7 @@ export class UnitsService {
             bills: {
               where: { status: BillStatus.UNPAID },
               orderBy: { dueDate: 'asc' },
-              select: { id: true, type: true, amount: true, dueDate: true },
+              select: { id: true, type: true, chargeName: true, amount: true, dueDate: true },
             },
           },
         },
@@ -220,7 +222,7 @@ export class UnitsService {
             bills: {
               where: { status: BillStatus.UNPAID },
               orderBy: { dueDate: 'asc' },
-              select: { id: true, type: true, amount: true, dueDate: true },
+              select: { id: true, type: true, chargeName: true, amount: true, dueDate: true },
             },
           },
         },

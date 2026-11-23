@@ -1,4 +1,4 @@
-import { Allow, Equals, IsInt, IsNumber, IsUUID, Max, Min } from 'class-validator';
+import { Allow, Equals, IsInt, IsNumber, IsOptional, IsUUID, Max, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class FixedLateFeeDTO {
@@ -38,8 +38,13 @@ export class EnableLateFeesDTO {
   @Max(60)
   graceDays!: number;
 
+  /**
+   * Ignored: late fees always post as the organization's system Late fee item. Still
+   * accepted so a client released before that keeps saving.
+   */
+  @IsOptional()
   @IsUUID()
-  chargeItemId!: string;
+  chargeItemId?: string;
 
   @Allow()
   fee!: FixedLateFeeDTO | PercentLateFeeDTO;

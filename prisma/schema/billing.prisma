@@ -63,12 +63,33 @@ enum SmsLogOrigin {
   MANUAL
 }
 
+// How often a charge item is billed. Lease terms list MONTHLY items only: every lease
+// line is added into the monthly rent bill. ONE_TIME items (deposits, fees) are billed
+// once, on their own.
+enum ChargeFrequency {
+  MONTHLY
+  ONE_TIME
+}
+
+// Charge items Leaseting bills by itself. Each organization has exactly one of each:
+// LATE_FEE posts on overdue bills, SECURITY_DEPOSIT is billed by the onboarding
+// deposit step.
+enum ChargeItemSystemKey {
+  LATE_FEE
+  SECURITY_DEPOSIT
+}
+
 model ChargeItem {
-  id            String   @id @default(uuid())
+  id            String               @id @default(uuid())
   name          String
-  billType      BillType @default(OTHER) @map("bill_type")
-  defaultAmount Decimal? @map("default_amount") @db.Decimal(12, 2)
-  isArchived    Boolean  @default(false) @map("is_archived")
+  billType      BillType             @default(OTHER) @map("bill_type")
+  defaultAmount Decimal?             @map("default_amount") @db.Decimal(12, 2)
+  isArchived    Boolean              @default(false) @map("is_archived")
+  frequency     ChargeFrequency      @default(MONTHLY)
+  // Set on a system item, such as the late fee. It is created with the organization,
+  // cannot be renamed, retyped, archived, or created again, and never appears where
+  // staff pick charges.
+  systemKey     ChargeItemSystemKey? @map("system_key")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -79,6 +100,7 @@ model ChargeItem {
   lateFeeRules LateFeeRule[] @relation("LateFeeRuleChargeItem")
 
   @@unique([organizationId, name])
+  @@unique([organizationId, systemKey])
   @@index([organizationId])
   @@map("charge_items")
 }
@@ -178,14 +200,14 @@ model Payment {
 
   createdAt DateTime @default(now()) @map("created_at")
 
-  organizationId  String             @map("organization_id")
-  organization    Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  billId          String             @map("bill_id")
-  bill            Bill               @relation(fields: [billId], references: [id], onDelete: Cascade)
-  createdByUserId String?            @map("created_by_user_id")
-  createdBy       User?              @relation("PaymentRecordedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
-  voidedByUserId  String?            @map("voided_by_user_id")
-  voidedBy        User?              @relation("PaymentVoidedBy", fields: [voidedByUserId], references: [id], onDelete: SetNull)
+  organizationId  String              @map("organization_id")
+  organization    Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  billId          String              @map("bill_id")
+  bill            Bill                @relation(fields: [billId], references: [id], onDelete: Cascade)
+  createdByUserId String?             @map("created_by_user_id")
+  createdBy       User?               @relation("PaymentRecordedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  voidedByUserId  String?             @map("voided_by_user_id")
+  voidedBy        User?               @relation("PaymentVoidedBy", fields: [voidedByUserId], references: [id], onDelete: SetNull)
   submissionId    String?             @unique @map("submission_id")
   submission      PaymentSubmission?  @relation(fields: [submissionId], references: [id], onDelete: SetNull)
   destinationId   String?             @map("destination_id")

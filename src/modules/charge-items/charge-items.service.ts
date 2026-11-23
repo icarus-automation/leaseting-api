@@ -1,9 +1,10 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { BillType, ChargeItem, Prisma } from '@prisma/client';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BillType, ChargeFrequency, ChargeItem, ChargeItemSystemKey, Prisma } from '@prisma/client';
 
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { sortLookupRows } from '../../common/utils/lookup-order.util';
+import { systemItemLockedMessage } from './charge-item.rules';
 import { CreateChargeItemDTO } from './dto/create-charge-item.dto';
 import { UpdateChargeItemDTO } from './dto/update-charge-item.dto';
 
@@ -13,6 +14,12 @@ export interface ChargeItemResponse {
   billType: BillType;
   defaultAmount: string | null;
   isArchived: boolean;
+  /** MONTHLY items make up a lease's rent; ONE_TIME items are billed once. */
+  frequency: ChargeFrequency;
+  /** A system item (Late fee, Security Deposit) is locked and never offered where staff pick charges. */
+  isSystem: boolean;
+  /** Which system item it is, or null. */
+  systemKey: ChargeItemSystemKey | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -22,13 +29,16 @@ export class ChargeItemsService {
   constructor(private readonly tenantPrisma: TenantPrismaService) {}
 
   async createChargeItem(body: CreateChargeItemDTO): Promise<ChargeItemResponse> {
+    const name = body.name.trim();
+    await this.assertNotSystemName(name);
     try {
       const chargeItem = await this.tenantPrisma.client.chargeItem.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
-          name: body.name.trim(),
+          name,
           billType: body.billType ?? BillType.OTHER,
           defaultAmount: this.toDecimal(body.defaultAmount),
+          frequency: body.frequency ?? ChargeFrequency.MONTHLY,
         },
       });
       return this.toChargeItemResponse(chargeItem);
@@ -43,18 +53,18 @@ export class ChargeItemsService {
   }
 
   async updateChargeItem(id: string, body: UpdateChargeItemDTO): Promise<ChargeItemResponse> {
-    await this.assertChargeItemExists(id);
-    if (body.billType === BillType.RENT) {
-      await this.assertNotArmedLateFeePostAs(id);
-    }
+    await this.requireEditable(id);
+    const name = body.name?.trim();
+    if (name !== undefined) await this.assertNotSystemName(name);
 
     try {
       const chargeItem = await this.tenantPrisma.client.chargeItem.update({
         where: { id },
         data: {
-          ...(body.name !== undefined && { name: body.name.trim() }),
+          ...(name !== undefined && { name }),
           ...(body.billType !== undefined && { billType: body.billType }),
           ...(body.defaultAmount !== undefined && { defaultAmount: this.toDecimal(body.defaultAmount) }),
+          ...(body.frequency !== undefined && { frequency: body.frequency }),
         },
       });
       return this.toChargeItemResponse(chargeItem);
@@ -72,7 +82,7 @@ export class ChargeItemsService {
   }
 
   private async setArchived(id: string, isArchived: boolean): Promise<ChargeItemResponse> {
-    await this.assertChargeItemExists(id);
+    await this.requireEditable(id);
 
     const chargeItem = await this.tenantPrisma.client.chargeItem.update({
       where: { id },
@@ -81,24 +91,25 @@ export class ChargeItemsService {
     return this.toChargeItemResponse(chargeItem);
   }
 
-  private async assertNotArmedLateFeePostAs(id: string): Promise<void> {
-    const armed = await this.tenantPrisma.client.lateFeeRule.findFirst({
-      where: { chargeItemId: id, isEnabled: true },
-      select: { id: true },
-    });
-    if (armed) {
-      throw new BadRequestException(
-        'Late fees cannot post as a Rent charge item. Rent generation would skip the month.',
-      );
-    }
-  }
-
-  private async assertChargeItemExists(id: string): Promise<void> {
+  /** Refuses a missing item and a system item, which nobody edits, archives, or restores. */
+  private async requireEditable(id: string): Promise<void> {
     const existing = await this.tenantPrisma.client.chargeItem.findFirst({
       where: { id },
-      select: { id: true },
+      select: { name: true, systemKey: true },
     });
     if (!existing) throw new NotFoundException('Charge item not found');
+    if (existing.systemKey) throw new ConflictException(systemItemLockedMessage({ name: existing.name, systemKey: existing.systemKey }));
+  }
+
+  /** A system item's name, in any letter case, cannot be taken by a second item. */
+  private async assertNotSystemName(name: string): Promise<void> {
+    const systemItem = await this.tenantPrisma.client.chargeItem.findFirst({
+      where: { systemKey: { not: null }, name: { equals: name, mode: 'insensitive' } },
+      select: { name: true, systemKey: true },
+    });
+    if (systemItem?.systemKey) {
+      throw new ConflictException(systemItemLockedMessage({ name: systemItem.name, systemKey: systemItem.systemKey }));
+    }
   }
 
   private toDecimal(amount: number | null | undefined): Prisma.Decimal | null {
@@ -112,6 +123,9 @@ export class ChargeItemsService {
       billType: chargeItem.billType,
       defaultAmount: chargeItem.defaultAmount?.toFixed(2) ?? null,
       isArchived: chargeItem.isArchived,
+      frequency: chargeItem.frequency,
+      isSystem: chargeItem.systemKey !== null,
+      systemKey: chargeItem.systemKey,
       createdAt: chargeItem.createdAt,
       updatedAt: chargeItem.updatedAt,
     };

@@ -4,6 +4,7 @@ import { validate } from 'class-validator';
 import {
   BillStatus,
   BillType,
+  ChargeItemSystemKey,
   OnboardingStatus,
   PaymentMethod,
   PricingBasis,
@@ -35,6 +36,12 @@ import { priceOnboardingCharges, type UnitPricingInput } from '../properties/ren
 import { leaseBillSource } from '../bills/bill-source';
 import { PROPERTY_UTILITY_DEFAULTS_SELECT, resolveLeaseUtilityBilling } from '../leases/lease-utility-billing.util';
 import { assertLeaseAllowed } from '../properties/property-mode.util';
+import { ensureSystemChargeItem } from '../charge-items/charge-item.defaults';
+import {
+  assertMonthlyChargeLines,
+  resolveOneTimeChargeLines,
+  type OneTimeChargeLine,
+} from '../charge-items/charge-item.rules';
 import {
   PaymentDestinationsService,
   type ResolvedPaymentMethod,
@@ -46,6 +53,13 @@ interface StepEntry {
 }
 
 type StepsState = Partial<Record<OnboardingStepKey, StepEntry>>;
+
+/** What is billed at move-in: the advance, the security deposit, and each one-time charge. */
+interface OpeningAmounts {
+  advanceDue: Prisma.Decimal;
+  depositDue: Prisma.Decimal;
+  oneTimeCharges: OneTimeChargeLine[];
+}
 
 interface NestedValidationError {
   constraints?: Record<string, string>;
@@ -229,6 +243,7 @@ export class OnboardingsService {
       const endDate = new Date(overview.endDate);
       await this.assertNoOverlappingLease(tx, overview.unitId, startDate, endDate);
 
+      await this.assertStillMonthly(tx, terms);
       const pricedAgain = priceOnboardingCharges(this.pricingInput(unit), terms.charges);
       const rentChanged = pricedAgain.charges.some(
         (line, index) =>
@@ -240,6 +255,7 @@ export class OnboardingsService {
         );
       }
 
+      this.assertMoveInStillFits(moveIn, stepsState);
       const collected = await this.resolveMoveInMethod(unit.propertyId, moveIn);
       const monthlyRent = pricedAgain.snapshot.monthlyRent;
       const lease = await tx.lease.create({
@@ -272,15 +288,35 @@ export class OnboardingsService {
         moveIn,
         collected,
       });
+      const securityDeposit =
+        depositMonths > 0
+          ? await ensureSystemChargeItem(tx, this.tenantPrisma.organizationId, ChargeItemSystemKey.SECURITY_DEPOSIT)
+          : null;
       await this.postOpeningBill(tx, lease, {
-        type: BillType.OTHER,
+        type: securityDeposit?.billType ?? BillType.OTHER,
         total: monthlyRent.times(depositMonths),
         label: `Security deposit (${this.monthsLabel(depositMonths)} rent)`,
+        chargeName: securityDeposit?.name,
         paidAmount: new Prisma.Decimal(moveIn.depositAmount),
         startDate,
         moveIn,
         collected,
       });
+
+      // Each one-time charge is its own bill, named after its charge item.
+      const oneTimeReceived = moveIn.oneTimeAmounts ?? [];
+      for (const [index, charge] of (deposit.oneTimeCharges ?? []).entries()) {
+        await this.postOpeningBill(tx, lease, {
+          type: charge.billType,
+          total: new Prisma.Decimal(charge.amount),
+          label: charge.description ?? null,
+          chargeName: charge.name,
+          paidAmount: new Prisma.Decimal(oneTimeReceived[index] ?? 0),
+          startDate,
+          moveIn,
+          collected,
+        });
+      }
 
       return tx.residentOnboarding.update({
         where: { id },
@@ -387,6 +423,7 @@ export class OnboardingsService {
       const terms = stepData as LeaseTermsStepDTO;
       const overview = stepsState.overview?.data as OverviewStepDTO | undefined;
       if (!overview?.unitId) throw new ConflictException('Choose a unit before lease terms.');
+      await assertMonthlyChargeLines(this.tenantPrisma.client, terms.charges);
 
       const unit = await this.tenantPrisma.client.unit.findFirst({
         where: { id: overview.unitId, isArchived: false },
@@ -417,6 +454,7 @@ export class OnboardingsService {
       if ((deposit.collectsAdvance || deposit.holdsDeposit) && !stepsState['lease-terms']) {
         throw new ConflictException('Complete the lease terms step first');
       }
+      deposit.oneTimeCharges = await resolveOneTimeChargeLines(this.tenantPrisma.client, deposit.oneTimeCharges ?? []);
     }
 
     if (stepKey === 'move-in-payment') {
@@ -424,8 +462,7 @@ export class OnboardingsService {
       if (!due) throw new ConflictException('Complete the lease terms and deposit steps first');
       const moveIn = stepData as MoveInPaymentStepDTO;
 
-      this.assertWithinBill('Advance', new Prisma.Decimal(moveIn.advanceAmount), due.advanceDue);
-      this.assertWithinBill('Deposit', new Prisma.Decimal(moveIn.depositAmount), due.depositDue);
+      this.assertMoveInWithinBills(moveIn, due);
       await this.destinations.resolvePaymentMethod(await this.overviewPropertyId(stepsState), moveIn);
     }
 
@@ -438,7 +475,9 @@ export class OnboardingsService {
     posting: {
       type: BillType;
       total: Prisma.Decimal;
-      label: string;
+      label: string | null;
+      /** The charge item the bill is named after, such as Security Deposit or Key Deposit. */
+      chargeName?: string | null;
       paidAmount: Prisma.Decimal;
       startDate: Date;
       moveIn: MoveInPaymentStepDTO;
@@ -453,6 +492,7 @@ export class OnboardingsService {
         organizationId: this.tenantPrisma.organizationId,
         ...leaseBillSource(lease),
         type: posting.type,
+        chargeName: posting.chargeName ?? null,
         amount: posting.total,
         dueDate: posting.startDate,
         notes: posting.label,
@@ -480,6 +520,28 @@ export class OnboardingsService {
     }
   }
 
+  /** The deposit step may have changed after the move-in payment was entered. */
+  private assertMoveInStillFits(moveIn: MoveInPaymentStepDTO, stepsState: StepsState): void {
+    const due = this.openingAmounts(stepsState);
+    if (!due) return;
+    try {
+      this.assertMoveInWithinBills(moveIn, due);
+    } catch (error) {
+      if (error instanceof BadRequestException) throw new ConflictException(`${error.message} ${REDO_MOVE_IN_PAYMENT}`);
+      throw error;
+    }
+  }
+
+  /** A charge item made one-time after lease terms were saved cannot become monthly rent. */
+  private async assertStillMonthly(tx: Prisma.TransactionClient, terms: LeaseTermsStepDTO): Promise<void> {
+    try {
+      await assertMonthlyChargeLines(tx, terms.charges ?? []);
+    } catch (error) {
+      if (error instanceof BadRequestException) throw new ConflictException(`${error.message} Redo lease terms.`);
+      throw error;
+    }
+  }
+
   /**
    * Checks the move-in payment again at completion, against the unit's property: the
    * destination may have been disabled since, and drafts saved before payment methods
@@ -489,7 +551,8 @@ export class OnboardingsService {
     propertyId: string,
     moveIn: MoveInPaymentStepDTO,
   ): Promise<ResolvedPaymentMethod | null> {
-    if (moveIn.advanceAmount <= 0 && moveIn.depositAmount <= 0) return null;
+    const oneTimeReceived = (moveIn.oneTimeAmounts ?? []).reduce((total, amount) => total + amount, 0);
+    if (moveIn.advanceAmount <= 0 && moveIn.depositAmount <= 0 && oneTimeReceived <= 0) return null;
     if (!Object.values(PaymentMethod).includes(moveIn.method)) {
       throw new ConflictException(`${REDO_MOVE_IN_PAYMENT} Payment methods are now Cash, Check, or Online.`);
     }
@@ -515,7 +578,7 @@ export class OnboardingsService {
     return unit.propertyId;
   }
 
-  private openingAmounts(stepsState: StepsState): { advanceDue: Prisma.Decimal; depositDue: Prisma.Decimal } | null {
+  private openingAmounts(stepsState: StepsState): OpeningAmounts | null {
     const termsEntry = stepsState['lease-terms'];
     const depositEntry = stepsState.deposit;
     if (!termsEntry || !depositEntry) return null;
@@ -526,7 +589,24 @@ export class OnboardingsService {
     return {
       advanceDue: monthlyRent.times(this.advanceMonths(deposit)),
       depositDue: monthlyRent.times(this.depositMonths(deposit)),
+      oneTimeCharges: deposit.oneTimeCharges ?? [],
     };
+  }
+
+  /**
+   * What was received can't exceed what is billed, for the advance, the deposit, and each
+   * one-time charge. The one-time amounts follow the deposit step's charges in order.
+   */
+  private assertMoveInWithinBills(moveIn: MoveInPaymentStepDTO, due: OpeningAmounts): void {
+    this.assertWithinBill('Advance', new Prisma.Decimal(moveIn.advanceAmount), due.advanceDue);
+    this.assertWithinBill('Deposit', new Prisma.Decimal(moveIn.depositAmount), due.depositDue);
+    const received = moveIn.oneTimeAmounts ?? [];
+    if (received.length > due.oneTimeCharges.length) {
+      throw new BadRequestException('The one-time charges changed since this payment was entered. Enter it again.');
+    }
+    due.oneTimeCharges.forEach((charge, index) => {
+      this.assertWithinBill(charge.name, new Prisma.Decimal(received[index] ?? 0), new Prisma.Decimal(charge.amount));
+    });
   }
 
   private advanceMonths(deposit: DepositStepDTO): number {

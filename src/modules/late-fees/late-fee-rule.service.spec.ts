@@ -6,7 +6,7 @@ import { LateFeeRuleService } from './late-fee-rule.service';
 describe('LateFeeRuleService', () => {
   const client = {
     lateFeeRule: { findUnique: jest.fn(), upsert: jest.fn() },
-    chargeItem: { findFirst: jest.fn() },
+    chargeItem: { findFirst: jest.fn(), upsert: jest.fn() },
   };
   const service = new LateFeeRuleService({
     client,
@@ -30,23 +30,23 @@ describe('LateFeeRuleService', () => {
     expect(client.lateFeeRule.upsert).not.toHaveBeenCalled();
   });
 
-  it('refuses a RENT-typed Post as', async () => {
-    client.chargeItem.findFirst.mockResolvedValue({
-      id: 'item-1',
-      name: 'Monthly Rent',
-      billType: BillType.RENT,
-      isArchived: false,
+  it('always posts as the system Late fee item, whatever chargeItemId says', async () => {
+    client.chargeItem.findFirst.mockResolvedValue({ id: 'late-fee', name: 'Late fee', billType: BillType.OTHER, isArchived: false });
+    client.lateFeeRule.upsert.mockResolvedValue({
+      isEnabled: true,
+      graceDays: 5,
+      basis: LateFeeBasis.FIXED,
+      fixedAmount: new Prisma.Decimal(500),
+      percentRate: null,
+      updatedAt: new Date('2026-07-15'),
+      chargeItem: { id: 'late-fee', name: 'Late fee', billType: BillType.OTHER, isArchived: false },
     });
 
-    await expect(
-      service.updateLateFeeRule({
-        mode: 'ON',
-        graceDays: 5,
-        chargeItemId: 'item-1',
-        fee: { kind: 'FIXED', amount: 500 },
-      }),
-    ).rejects.toThrow('Late fees cannot post as a Rent charge item. Rent generation would skip the month.');
-    expect(client.lateFeeRule.upsert).not.toHaveBeenCalled();
+    await service.updateLateFeeRule({ mode: 'ON', graceDays: 5, chargeItemId: 'monthly-rent', fee: { kind: 'FIXED', amount: 500 } });
+
+    expect(client.chargeItem.findFirst).toHaveBeenCalledWith({ where: { organizationId: 'org-1', systemKey: 'LATE_FEE' } });
+    const [[upserted]] = client.lateFeeRule.upsert.mock.calls as [[{ create: { chargeItemId: string } }]];
+    expect(upserted.create.chargeItemId).toBe('late-fee');
   });
 
   it('stores percent as a fraction and reads it back as whole percent', async () => {

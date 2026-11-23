@@ -220,6 +220,7 @@ export class ResidentsService {
               select: {
                 id: true,
                 type: true,
+                chargeName: true,
                 amount: true,
                 dueDate: true,
                 status: true,
@@ -249,6 +250,7 @@ export class ResidentsService {
               select: {
                 id: true,
                 type: true,
+                chargeName: true,
                 amount: true,
                 dueDate: true,
                 status: true,
