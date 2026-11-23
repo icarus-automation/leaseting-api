@@ -43,6 +43,7 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'POST /invitations/preview': EVERY_SIGNED_IN_ROLE,
   'POST /invitations/accept': EVERY_SIGNED_IN_ROLE,
   'GET /audit-events': ['owner', 'admin'],
+  'GET /audit-events/actors': ['owner', 'admin'],
   'GET /resident-documents/:id/file': ['owner', 'admin'],
   'GET /roles': ['owner', 'admin', 'member'],
   'GET /roles/:roleId': ['owner', 'admin', 'member'],

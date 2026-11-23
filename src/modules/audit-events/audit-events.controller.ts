@@ -3,7 +3,7 @@ import { Controller, Get, Query } from '@nestjs/common';
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
-import { AuditEventResponse, AuditEventsService } from './audit-events.service';
+import { AuditActorOption, AuditEventResponse, AuditEventsService } from './audit-events.service';
 import { FilterAuditEventsDTO } from './dto/filter-audit-events.dto';
 
 /**
@@ -16,6 +16,12 @@ export class AuditEventsController {
     private readonly auditEventsService: AuditEventsService,
     private readonly propertyScope: PropertyScopeService,
   ) {}
+
+  @Get('actors')
+  @RequirePermission('audit_log:view')
+  async listActors(): Promise<AuditActorOption[]> {
+    return this.auditEventsService.listActors(await this.propertyScope.resolve());
+  }
 
   @Get()
   @RequirePermission('audit_log:view')

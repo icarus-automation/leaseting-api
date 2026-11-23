@@ -14,6 +14,13 @@ export interface AuditActor {
   email: string;
 }
 
+/** A person who appears on an event the viewer can see. */
+export interface AuditActorOption {
+  id: string;
+  name: string;
+  email: string;
+}
+
 export interface AuditEventInput {
   organizationId: string;
   action: AuditAction;
@@ -91,7 +98,7 @@ export class AuditEventsService {
     }
 
     const where: Prisma.AuditEventWhereInput = {
-      organizationId: this.tenantPrisma.organizationId,
+      ...visibleTo(this.tenantPrisma.organizationId, viewerScope),
       ...(query.actorId && { actorUserId: query.actorId }),
       ...(query.action
         ? { action: query.action }
@@ -103,9 +110,6 @@ export class AuditEventsService {
           ...(query.from && { gte: manilaDayRange(query.from, query.from).start }),
           ...(query.to && { lt: manilaDayRange(query.to, query.to).end }),
         },
-      }),
-      ...(viewerScope.isLimited && {
-        OR: [{ propertyId: null }, { propertyId: { in: [...(viewerScope.propertyIds ?? [])] } }],
       }),
     };
 
@@ -126,6 +130,31 @@ export class AuditEventsService {
       query,
     );
   }
+
+  /** People on events this viewer can see, alphabetical by the stored name. */
+  async listActors(viewerScope: PropertyScope = PropertyScope.ALL): Promise<AuditActorOption[]> {
+    const rows = await this.tenantPrisma.client.auditEvent.findMany({
+      where: { ...visibleTo(this.tenantPrisma.organizationId, viewerScope), actorUserId: { not: null } },
+      distinct: ['actorUserId'],
+      select: { actorUserId: true, actorName: true, actorEmail: true },
+      orderBy: { actorName: 'asc' },
+    });
+
+    return rows.flatMap((row) =>
+      row.actorUserId
+        ? [{ id: row.actorUserId, name: row.actorName ?? row.actorEmail ?? 'Unknown', email: row.actorEmail ?? '' }]
+        : [],
+    );
+  }
+}
+
+function visibleTo(organizationId: string, viewerScope: PropertyScope): Prisma.AuditEventWhereInput {
+  return {
+    organizationId,
+    ...(viewerScope.isLimited && {
+      OR: [{ propertyId: null }, { propertyId: { in: [...(viewerScope.propertyIds ?? [])] } }],
+    }),
+  };
 }
 
 function toAuditEventResponse(event: AuditEventRow, viewerScope: PropertyScope): AuditEventResponse {

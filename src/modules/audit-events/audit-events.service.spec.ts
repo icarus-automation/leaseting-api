@@ -284,12 +284,36 @@ describe('AuditEventsService', () => {
       expect(client.auditEvent.findMany).not.toHaveBeenCalled();
     });
   });
+
+  it('lists the people on events the viewer can see', async () => {
+    client.auditEvent.findMany.mockResolvedValue([
+      { actorUserId: 'user-1', actorName: 'Olive Owner', actorEmail: 'olive@example.com' },
+      { actorUserId: null, actorName: null, actorEmail: null },
+    ]);
+
+    await expect(service.listActors(limitedTo('p-harbor'))).resolves.toEqual([
+      { id: 'user-1', name: 'Olive Owner', email: 'olive@example.com' },
+    ]);
+    expect(client.auditEvent.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        actorUserId: { not: null },
+        OR: [{ propertyId: null }, { propertyId: { in: ['p-harbor'] } }],
+      },
+      distinct: ['actorUserId'],
+      select: { actorUserId: true, actorName: true, actorEmail: true },
+      orderBy: { actorName: 'asc' },
+    });
+  });
 });
 
 describe('AuditEventsController', () => {
   it('only reads: no route edits or deletes an event', () => {
     const routes = collectRoutes([AuditEventsController]);
 
-    expect(routes.map((route) => route.key)).toEqual([`${RequestMethod[RequestMethod.GET]} /audit-events`]);
+    expect(routes.map((route) => route.key)).toEqual([
+      `${RequestMethod[RequestMethod.GET]} /audit-events/actors`,
+      `${RequestMethod[RequestMethod.GET]} /audit-events`,
+    ]);
   });
 });
