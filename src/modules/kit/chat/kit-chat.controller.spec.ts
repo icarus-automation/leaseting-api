@@ -104,7 +104,7 @@ describe('KitChatController streaming transport', () => {
     expect(response.writableEnded).toBe(true);
     expect(kitChat.startConversationStream).toHaveBeenCalledWith(
       { id: 'user-1', name: 'Pat Manager' },
-      'How do I record a partial payment?',
+      { content: 'How do I record a partial payment?' },
       expect.any(Function),
       expect.any(AbortSignal),
     );

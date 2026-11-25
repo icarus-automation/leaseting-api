@@ -1,5 +1,7 @@
 import { KitDocumentFormat } from '@prisma/client';
 
+import { mentionsAsText } from '../residents/resident-mention.util';
+
 const COMMAND_PATTERN = /^\/document\b:?\s*/i;
 
 const PDF_PATTERN = /\bpdf\b/i;
@@ -17,7 +19,7 @@ export function parseDocumentCommand(content: string): DocumentCommand | null {
   if (!COMMAND_PATTERN.test(trimmed)) return null;
 
   const instruction = trimmed.replace(COMMAND_PATTERN, '').trim();
-  return { instruction, explicitFormat: detectExplicitFormat(instruction) };
+  return { instruction, explicitFormat: detectExplicitFormat(mentionsAsText(instruction)) };
 }
 
 export function detectExplicitFormat(instruction: string): KitDocumentFormat | null {

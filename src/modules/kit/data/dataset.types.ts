@@ -28,6 +28,11 @@ export interface KitDataset {
   readonly title: string;
   readonly summary: string;
   readonly paramsDoc: string;
+  /**
+   * True when the dataset narrows to the tenants a request is about. Kit hands
+   * it their ids as `residentIds`: the router never names a tenant to it.
+   */
+  readonly byResident: boolean;
   readonly columns: readonly DatasetColumn[];
   readonly defaultColumns: readonly string[];
   describeFilters(rawParams: unknown): string[];
@@ -51,6 +56,7 @@ export interface DatasetConfig<P> {
   title: string;
   summary: string;
   paramsDoc: string;
+  byResident?: boolean;
   params: z.ZodType<P>;
   columns: DatasetColumn[];
   defaultColumns: string[];
@@ -64,6 +70,7 @@ export function defineDataset<P>(config: DatasetConfig<P>): KitDataset {
     title: config.title,
     summary: config.summary,
     paramsDoc: config.paramsDoc,
+    byResident: config.byResident ?? false,
     columns: config.columns,
     defaultColumns: config.defaultColumns,
     describeFilters: (rawParams) => config.describe(resolve(config, rawParams)),
@@ -94,6 +101,15 @@ export function archivedFilter(scope: Scope): { isArchived?: boolean } {
 }
 
 export const idSchema = z.uuid().optional().catch(undefined);
+
+/** Set by Kit from a mention or a resolved name, never by the router. */
+export const residentIdsSchema = z.array(z.uuid()).min(1).max(200).optional().catch(undefined);
+
+/** How a dataset says which tenants it was narrowed to. */
+export function residentsPhrase(residentIds: readonly string[] | undefined): string | null {
+  if (!residentIds) return null;
+  return residentIds.length === 1 ? 'one tenant' : `${residentIds.length} tenants`;
+}
 
 export const flagSchema = z
   .preprocess(

@@ -4,14 +4,20 @@ import { daysBetweenUtc } from '../../../common/utils/date.util';
 import { fetchOutstandingBills } from '../../reports/receivables.query';
 import { billTypeLabel } from '../../reports/report-format.util';
 import { formatValue, toNumber } from './dataset-format.util';
-import { matchesName, searchSchema } from './dataset-search.util';
-import { dateSchema, defineDataset, flagSchema, idSchema, resolveAsOf } from './dataset.types';
+import {
+  dateSchema,
+  defineDataset,
+  flagSchema,
+  idSchema,
+  residentIdsSchema,
+  residentsPhrase,
+  resolveAsOf,
+} from './dataset.types';
 
 const params = z.object({
   asOf: dateSchema,
   propertyId: idSchema,
-  residentId: idSchema,
-  search: searchSchema,
+  residentIds: residentIdsSchema,
   minDaysOverdue: z.coerce.number().int().min(0).optional().catch(undefined),
   overdueOnly: flagSchema,
 });
@@ -25,9 +31,10 @@ export const unpaidBillsDataset = defineDataset({
     'overdue reports, "who owes us money", "who is late", and for the balance that goes ' +
     'into a demand letter or notice addressed to one named tenant.',
   paramsDoc:
-    'asOf (yyyy-mm-dd, defaults to today), propertyId, residentId, ' +
+    'asOf (yyyy-mm-dd, defaults to today), propertyId, ' +
     'search (tenant name, e.g. "Maria Santos"), minDaysOverdue (integer), ' +
     'overdueOnly (true to drop bills not yet due)',
+  byResident: true,
   params,
   columns: [
     { id: 'residentName', header: 'Tenant', kind: 'text' },
@@ -48,13 +55,12 @@ export const unpaidBillsDataset = defineDataset({
     [
       'bills with a balance outstanding',
       `as of ${formatValue(resolveAsOf(filters.asOf), 'date')}`,
-      filters.search ? `tenant matching "${filters.search}"` : null,
       filters.overdueOnly ? 'past their due date only' : null,
       filters.minDaysOverdue !== undefined
         ? `at least ${filters.minDaysOverdue} days overdue`
         : null,
       filters.propertyId ? 'one property' : null,
-      filters.residentId ? 'one tenant' : null,
+      residentsPhrase(filters.residentIds),
     ].filter((phrase) => phrase !== null),
 
   async fetch({ client, organizationId, propertyScope }, filters, limit) {
@@ -63,7 +69,7 @@ export const unpaidBillsDataset = defineDataset({
       organizationId,
       asOf,
       propertyId: filters.propertyId,
-      residentId: filters.residentId,
+      residentIds: filters.residentIds,
       propertyScope,
     });
 
@@ -84,8 +90,7 @@ export const unpaidBillsDataset = defineDataset({
       .filter(
         (row) =>
           row.daysOverdue >= (filters.minDaysOverdue ?? Number.NEGATIVE_INFINITY) &&
-          (!filters.overdueOnly || row.daysOverdue > 0) &&
-          matchesName(row.residentName, filters.search),
+          (!filters.overdueOnly || row.daysOverdue > 0),
       )
       .sort((a, b) => b.daysOverdue - a.daysOverdue)
       .slice(0, limit);

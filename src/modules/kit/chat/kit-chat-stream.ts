@@ -15,7 +15,10 @@ export type KitStreamDelta = {
 export type KitStreamDone = {
   status: 'complete';
   conversation?: KitConversationDetail;
+  /** The first reply of this turn, for clients that read one. */
   message?: KitChatMessageResponse;
+  /** Every reply of this turn: a letter to several tenants answers with one file each. */
+  messages?: KitChatMessageResponse[];
 };
 
 export type KitStreamError = {

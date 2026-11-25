@@ -1,3 +1,6 @@
+import { residentLines } from '../residents/resident-label.util';
+import type { KitResident } from '../residents/resident-lookup';
+
 export const CHAT_SYSTEM_PROMPT = [
   'You are Kit, the assistant inside Leaseting — a property management platform used by',
   'landlords and property managers in the Philippines to run properties, units, tenants,',
@@ -81,5 +84,16 @@ export function recordsContext(digest: string): string {
     'answer the question, say so. If it says rows were left out, say the real list is longer.',
     '',
     digest,
+  ].join('\n');
+}
+
+/** The tenants this message is about, found by id: picked with @, or the one a typed name matched. */
+export function residentsContext(residents: readonly KitResident[]): string {
+  return [
+    'TENANTS IN THIS MESSAGE',
+    'The user means exactly these tenants. Each line is one person, read by id. Use each name',
+    'with its unit, and never swap in another tenant who shares the name.',
+    '',
+    residentLines(residents),
   ].join('\n');
 }

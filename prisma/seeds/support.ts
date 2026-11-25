@@ -189,6 +189,41 @@ export const DEMO_RENT_PATTERNS = {
   late: [1, 3, 8, 15],
 } as const;
 
+function settledLate(pattern: readonly number[]): RentState[] {
+  return pattern.map((lateBy) => ({ lateBy }));
+}
+
+/** Every billing period from `firstPeriod` through the one `dueDate` falls in. */
+export function billingPeriodsThrough(firstPeriod: Date, dueDate: Date): Date[] {
+  const lastPeriod = periodOf(dueDate);
+  const monthCount =
+    (lastPeriod.getUTCFullYear() - firstPeriod.getUTCFullYear()) * 12 +
+    lastPeriod.getUTCMonth() -
+    firstPeriod.getUTCMonth();
+  if (monthCount < 0) throw new Error('The final billing period cannot be before the first period');
+  return Array.from({ length: monthCount + 1 }, (_, month) => periodAfter(firstPeriod, month));
+}
+
+/**
+ * One state per period: the latest is `latestState`, the ones before it settle
+ * `historyPattern` days late, and anything older is paid on time.
+ */
+export function rentStatesEndingWith(
+  periods: Date[],
+  historyPattern: readonly number[],
+  latestState: RentState,
+): RentState[] {
+  const history = settledLate(historyPattern);
+  const historicalPeriodCount = periods.length - 1;
+  const patternOffset = historicalPeriodCount - history.length;
+
+  return periods.map((_, index) => {
+    if (index === periods.length - 1) return latestState;
+    const patternIndex = index - patternOffset;
+    return patternIndex >= 0 ? history[patternIndex] : 'auto';
+  });
+}
+
 export async function billMonths(
   ctx: SeedContext,
   lease: RentLease,

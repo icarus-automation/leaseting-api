@@ -4,8 +4,7 @@ import { z } from 'zod';
 import { dateOnlyToday, daysBetweenUtc } from '../../../common/utils/date.util';
 import { fullName } from '../../reports/report-format.util';
 import { toNumber } from './dataset-format.util';
-import { nameWhere, searchSchema } from './dataset-search.util';
-import { addDays, defineDataset, idSchema } from './dataset.types';
+import { addDays, defineDataset, idSchema, residentIdsSchema, residentsPhrase } from './dataset.types';
 
 const DEFAULT_HORIZON_DAYS = 90;
 
@@ -21,8 +20,7 @@ const params = z.object({
   status: statusSchema,
   withinDays: z.coerce.number().int().min(0).max(3650).optional().catch(undefined),
   propertyId: idSchema,
-  residentId: idSchema,
-  search: searchSchema,
+  residentIds: residentIdsSchema,
 });
 
 export const leasesDataset = defineDataset({
@@ -34,7 +32,8 @@ export const leasesDataset = defineDataset({
     '"which leases end soon", "who is up for renewal".',
   paramsDoc:
     'status (active | ended | all), withinDays (integer, default 90 for active — omit with ' +
-    'status "all" to get every lease), propertyId, residentId, search (tenant name)',
+    'status "all" to get every lease), propertyId, search (tenant name)',
+  byResident: true,
   params,
   columns: [
     { id: 'residentName', header: 'Tenant', kind: 'text' },
@@ -59,9 +58,8 @@ export const leasesDataset = defineDataset({
     return [
       STATUS_PHRASE[filters.status],
       horizon !== null ? `ending within ${horizon} days` : null,
-      filters.search ? `tenant matching "${filters.search}"` : null,
       filters.propertyId ? 'one property' : null,
-      filters.residentId ? 'one tenant' : null,
+      residentsPhrase(filters.residentIds),
     ].filter((phrase) => phrase !== null);
   },
 
@@ -80,8 +78,7 @@ export const leasesDataset = defineDataset({
         ...statusWhere(filters.status, today),
         ...(horizon ? { endDate: { gte: today, lte: horizon } } : {}),
         ...(filters.propertyId ? { unit: { propertyId: filters.propertyId } } : {}),
-        ...(filters.residentId ? { residentId: filters.residentId } : {}),
-        ...(filters.search ? { resident: nameWhere(filters.search) } : {}),
+        ...(filters.residentIds ? { residentId: { in: filters.residentIds } } : {}),
       }),
       orderBy: { endDate: 'asc' },
       take: limit,

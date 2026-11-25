@@ -3,6 +3,8 @@ import { KitDocumentFormat } from '@prisma/client';
 import { columnsPrompt } from '../data/dataset-catalog';
 import type { DatasetResult } from '../data/dataset.types';
 import { buildDigest } from '../data/dataset-digest.util';
+import { residentLines } from '../residents/resident-label.util';
+import type { KitResident } from '../residents/resident-lookup';
 import { scopeLine } from './render-table';
 
 export const DOCUMENT_SYSTEM_PROMPT = [
@@ -212,4 +214,32 @@ export function emptyDatasetDirective(result: DatasetResult): string {
     'reads as a list somebody is meant to complete, which is the opposite of what happened. ' +
     'Do not use a "dataset" block.'
   );
+}
+
+/**
+ * Names the tenants a document is about, as found by id. Two tenants can share
+ * a name, so the unit is what tells the reader which one this is.
+ */
+export function residentsDirective(residents: readonly KitResident[], perResident: boolean): string {
+  const lead = perResident
+    ? [
+        'The user named several tenants and gets one file per tenant. This file is for this',
+        'tenant alone. Address it to them, by this name and unit, and leave the others out:',
+      ]
+    : ['This document is about exactly these tenants. Use each name with its unit as written:'];
+  return [
+    '',
+    '',
+    '## TENANTS',
+    '',
+    ...lead,
+    residentLines(residents),
+    '',
+    'Another tenant may share a name with one of them. Never take a figure, unit or detail',
+    'from anyone else, and do not print the tenant id in the document.',
+    '',
+    'These tenants receive the document. They never issue, prepare or sign it, so a tenant',
+    'name never goes on an "Issued by", "Prepared by" or signatory line. Leave that name',
+    'empty for the person who signs; a "Received by" line may carry the tenant.',
+  ].join('\n');
 }

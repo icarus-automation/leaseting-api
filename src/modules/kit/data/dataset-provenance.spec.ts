@@ -49,10 +49,20 @@ describe('describeFilters', () => {
       expect(residentsDataset.describeFilters({ hasBalance: 'false' })).toContain('all tenants');
     });
 
-    it('quotes the name it actually searched on', () => {
-      expect(residentsDataset.describeFilters({ search: 'Maria Santos' })).toContain(
-        'name matching "Maria Santos"',
-      );
+    it('says how many tenants it was narrowed to by id', () => {
+      expect(
+        residentsDataset.describeFilters({ residentIds: ['c3a9d7e1-8b42-4f6c-a0d5-2e7b9c1f4a86'] }),
+      ).toContain('one tenant');
+    });
+
+    it('claims no name filter: a typed name is settled to ids before any dataset runs', () => {
+      const applied = residentsDataset.describeFilters({ search: 'Maria Santos' });
+      expect(applied.join(' ')).not.toContain('Maria Santos');
+      expect(applied).toContain('all tenants');
+    });
+
+    it('claims no tenant filter when the planner sent ids that are not ids', () => {
+      expect(residentsDataset.describeFilters({ residentIds: ['maria'] })).not.toContain('one tenant');
     });
 
     it('says nothing about a property when the id was invented', () => {

@@ -31,7 +31,7 @@ export class KitChatController {
     @Body() body: KitMessageDTO,
     @Session() session: UserSession,
   ): Promise<KitConversationDetail> {
-    return this.kitChat.startConversation(toAuthor(session), body.content);
+    return this.kitChat.startConversation(toAuthor(session), body);
   }
 
   @Post('kit/conversations/stream')
@@ -44,7 +44,7 @@ export class KitChatController {
   ): Promise<void> {
     await this.kitChat.startConversationStream(
       toAuthor(session),
-      body.content,
+      body,
       (event) => writeKitStream(response, event),
       abortOnClose(request),
     );
@@ -67,7 +67,7 @@ export class KitChatController {
     @Body() body: KitMessageDTO,
     @Session() session: UserSession,
   ): Promise<KitChatMessageResponse> {
-    return this.kitChat.sendMessage(id, toAuthor(session), body.content);
+    return this.kitChat.sendMessage(id, toAuthor(session), body);
   }
 
   @Post('kit/conversations/:id/messages/stream')
@@ -82,7 +82,7 @@ export class KitChatController {
     await this.kitChat.sendMessageStream(
       id,
       toAuthor(session),
-      body.content,
+      body,
       (event) => writeKitStream(response, event),
       abortOnClose(request),
     );

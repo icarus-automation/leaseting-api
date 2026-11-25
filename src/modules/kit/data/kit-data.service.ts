@@ -6,29 +6,55 @@ import type { PropertyScope } from '../../../core/auth/property-scope';
 import { PrismaService } from '../../../core/database/prisma.service';
 import { withTenantContext } from '../../../core/database/tenant-context';
 import { toDateOnly } from '../../reports/report-format.util';
-import { DataPlan, DocumentShape, dataPlanSchema, describePlan, planPrompt } from './data-plan';
+import { type KitResident, findResidentsNamed } from '../residents/resident-lookup';
+import { pickNamedResidents } from '../residents/resident-match.util';
+import { DataPlan, DocumentShape, dataPlanSchema, describePlan, pickedResidentsPrompt, planPrompt } from './data-plan';
 import { findDataset } from './dataset-catalog';
-import type { DatasetResult } from './dataset.types';
+import type { DatasetContext, DatasetResult, KitDataset } from './dataset.types';
 
 const PLAN_MAX_TOKENS = 400;
 const PLAN_TIMEOUT_MS = 30_000;
+
+/** Params only Kit may set: the router names tenants in `search`, never by id. */
+const RESIDENT_PARAMS = ['search', 'residentId', 'residentIds'] as const;
 
 export interface PlanRequest {
   organizationId: string;
   instruction: string;
   history: ChatMessage[];
+  /** The tenants the user picked with @, so the router knows the request names them. */
+  residents?: readonly KitResident[];
 }
 
-export interface ReadRequest extends PlanRequest {
-  limit: number;
-  plan?: DataPlan;
+export interface ResidentTargetRequest {
+  organizationId: string;
   /** The asker's property limits; records outside them are never read. */
   propertyScope: PropertyScope;
+  /**
+   * Tenants already checked against the asker's scope, picked with @ or settled
+   * earlier in this turn. They replace any name the router put in the plan.
+   */
+  residents?: readonly KitResident[];
+  /** Tenants mentioned earlier in the conversation, which settle a tie between same-name tenants. */
+  recentResidentIds?: readonly string[];
 }
 
-export type KitReadOutcome =
-  | { kind: 'records'; result: DatasetResult; shape: DocumentShape | null }
+export interface ReadRequest extends PlanRequest, ResidentTargetRequest {
+  limit: number;
+  plan?: DataPlan;
+}
+
+/** Who a request is about. An empty list means it names nobody. */
+export type ResidentTarget =
+  | { kind: 'residents'; residents: KitResident[] }
   | { kind: 'no_match'; search: string }
+  | { kind: 'ambiguous'; search: string; candidates: KitResident[] }
+  | { kind: 'unavailable'; reason: string };
+
+export type KitReadOutcome =
+  | { kind: 'records'; result: DatasetResult; shape: DocumentShape | null; residents: KitResident[] }
+  | { kind: 'no_match'; search: string }
+  | { kind: 'ambiguous'; search: string; candidates: KitResident[] }
   | { kind: 'no_records_needed'; shape: DocumentShape | null }
   | { kind: 'off_topic' }
   | { kind: 'unavailable'; reason: string };
@@ -60,16 +86,16 @@ export class KitDataService {
     const dataset = findDataset(plan.dataset);
     if (!dataset) return { kind: 'no_records_needed', shape };
 
-    try {
-      const context = {
-        client: withTenantContext(this.prisma, request.organizationId),
-        organizationId: request.organizationId,
-        propertyScope: request.propertyScope,
-      };
-      const { rows, applied } = await dataset.run(context, plan.params ?? {}, request.limit + 1);
+    const target = await this.targetResidents(plan, request);
+    if (target.kind !== 'residents') return target;
+    const residents = dataset.byResident ? target.residents : [];
 
-      const search = searchOf(plan.params);
-      if (rows.length === 0 && search) return { kind: 'no_match', search };
+    try {
+      const { rows, applied } = await dataset.run(
+        this.datasetContext(request),
+        datasetParams(plan.params, residents),
+        request.limit + 1,
+      );
 
       const truncated = rows.length > request.limit;
 
@@ -82,11 +108,38 @@ export class KitDataService {
           applied,
         },
         shape,
+        residents,
       };
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`Kit dataset "${dataset.id}" failed: ${reason}`);
-      return { kind: 'unavailable', reason };
+      return this.unavailable(`Kit dataset "${dataset.id}"`, error);
+    }
+  }
+
+  /**
+   * Settles which tenants a planned request is about, by id. Picked tenants
+   * win outright. Otherwise a name the router copied into `search` is looked up
+   * within the asker's scope: no match, one tenant, or several to ask about.
+   */
+  async targetResidents(plan: DataPlan, request: ResidentTargetRequest): Promise<ResidentTarget> {
+    if (request.residents && request.residents.length > 0) {
+      return { kind: 'residents', residents: [...request.residents] };
+    }
+
+    const dataset = findDataset(plan.dataset);
+    const search = searchOf(plan.params);
+    if (!dataset?.byResident || !search) return { kind: 'residents', residents: [] };
+
+    try {
+      const candidates = await findResidentsNamed(this.datasetContext(request), search);
+      const pick = pickNamedResidents(candidates, search, {
+        single: isAboutOneResident(plan, dataset),
+        recentResidentIds: request.recentResidentIds ?? [],
+      });
+      if (pick.kind === 'found') return { kind: 'residents', residents: pick.residents };
+      if (pick.kind === 'ambiguous') return { kind: 'ambiguous', search, candidates: pick.candidates };
+      return { kind: 'no_match', search };
+    } catch (error) {
+      return this.unavailable('Kit tenant lookup', error);
     }
   }
 
@@ -95,11 +148,12 @@ export class KitDataService {
       return { ok: false, reason: 'router not configured' };
     }
 
+    const picked = request.residents ?? [];
     try {
       const plan = await this.ai.object({
         role: 'router',
         organizationId: request.organizationId,
-        system: planPrompt(toDateOnly(new Date())),
+        system: planPrompt(toDateOnly(new Date())) + (picked.length > 0 ? pickedResidentsPrompt(picked) : ''),
         messages: [...request.history, { role: 'user', content: request.instruction }],
         schema: dataPlanSchema,
         maxOutputTokens: PLAN_MAX_TOKENS,
@@ -114,6 +168,35 @@ export class KitDataService {
       return { ok: false, reason };
     }
   }
+
+  private datasetContext(request: ResidentTargetRequest): DatasetContext {
+    return {
+      client: withTenantContext(this.prisma, request.organizationId),
+      organizationId: request.organizationId,
+      propertyScope: request.propertyScope,
+    };
+  }
+
+  private unavailable(what: string, error: unknown): { kind: 'unavailable'; reason: string } {
+    const reason = error instanceof Error ? error.message : String(error);
+    this.logger.warn(`${what} failed: ${reason}`);
+    return { kind: 'unavailable', reason };
+  }
+}
+
+/** A letter to someone, or one tenant's account: the request needs exactly one person. */
+function isAboutOneResident(plan: DataPlan, dataset: KitDataset): boolean {
+  return plan.shape === 'letter' || dataset.id === 'resident_account';
+}
+
+function datasetParams(
+  params: Record<string, unknown> | null | undefined,
+  residents: readonly KitResident[],
+): Record<string, unknown> {
+  const kept = Object.fromEntries(
+    Object.entries(params ?? {}).filter(([key]) => !(RESIDENT_PARAMS as readonly string[]).includes(key)),
+  );
+  return residents.length > 0 ? { ...kept, residentIds: residents.map((resident) => resident.id) } : kept;
 }
 
 function searchOf(params: Record<string, unknown> | null | undefined): string | null {

@@ -158,6 +158,7 @@ const SCOPABLE_ROUTES: Record<string, Handling> = {
   'GET /kit/documents/:id/download': 'not-bound',
   'GET /kit/events': 'filtered',
   'GET /kit/events/set-aside': 'filtered',
+  'GET /kit/residents': 'filtered',
   'PATCH /kit/events/:id/dismiss': 'checked',
   'PATCH /kit/events/:id/restore': 'checked',
   'POST /kit/grid-query': 'filtered',

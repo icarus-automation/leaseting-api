@@ -6,20 +6,21 @@ import type { TenantClient } from '../../../core/database/tenant-context';
 import { fetchOutstandingBills } from '../../reports/receivables.query';
 import { fullName } from '../../reports/report-format.util';
 import { toNumber } from './dataset-format.util';
-import { nameWhere, searchSchema } from './dataset-search.util';
 import {
   SCOPE_PHRASE,
   archivedFilter,
   defineDataset,
   flagSchema,
   idSchema,
+  residentIdsSchema,
+  residentsPhrase,
   scopeSchema,
 } from './dataset.types';
 
 const params = z.object({
   scope: scopeSchema,
   propertyId: idSchema,
-  search: searchSchema,
+  residentIds: residentIdsSchema,
   hasBalance: flagSchema,
 });
 
@@ -35,6 +36,7 @@ export const residentsDataset = defineDataset({
   paramsDoc:
     'scope (active | archived | all), propertyId, search (part of a name), ' +
     'hasBalance (true to keep only tenants who currently owe something)',
+  byResident: true,
   params,
   columns: [
     { id: 'residentName', header: 'Tenant', kind: 'text' },
@@ -55,7 +57,7 @@ export const residentsDataset = defineDataset({
     [
       filters.hasBalance ? 'tenants carrying a balance' : 'all tenants',
       SCOPE_PHRASE[filters.scope],
-      filters.search ? `name matching "${filters.search}"` : null,
+      residentsPhrase(filters.residentIds),
       filters.propertyId ? 'one property' : null,
     ].filter((phrase) => phrase !== null),
 
@@ -69,8 +71,10 @@ export const residentsDataset = defineDataset({
         organizationId,
         ...archivedFilter(filters.scope),
         ...(filters.propertyId ? { leases: { some: { unit: { propertyId: filters.propertyId } } } } : {}),
-        ...nameWhere(filters.search),
-        ...(filters.hasBalance ? { id: { in: [...balances.keys()] } } : {}),
+        AND: [
+          filters.residentIds ? { id: { in: filters.residentIds } } : {},
+          filters.hasBalance ? { id: { in: [...balances.keys()] } } : {},
+        ],
       }),
       orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
       take: limit,

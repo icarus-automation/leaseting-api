@@ -13,6 +13,8 @@ import { KitQueryController } from './query/kit-query.controller';
 import { GridReferenceCacheService } from './query/grid-reference-cache.service';
 import { KitQueryService } from './query/kit-query.service';
 import { KitRulesController } from './rules/kit-rules.controller';
+import { KitResidentsController } from './residents/kit-residents.controller';
+import { KitResidentsService } from './residents/kit-residents.service';
 import { KitRulesService } from './rules/kit-rules.service';
 import { KitUsageController } from './usage/kit-usage.controller';
 import { KitUsageService } from './usage/kit-usage.service';
@@ -26,6 +28,7 @@ import { KitUsageService } from './usage/kit-usage.service';
     KitQueryController,
     KitUsageController,
     KitRulesController,
+    KitResidentsController,
   ],
   providers: [
     KitService,
@@ -37,6 +40,7 @@ import { KitUsageService } from './usage/kit-usage.service';
     KitDataService,
     KitQueryService,
     GridReferenceCacheService,
+    KitResidentsService,
   ],
 })
 export class KitModule {}

@@ -12,6 +12,7 @@ import { ReportsService } from '../../modules/reports/reports.service';
 import { ResidentsService } from '../../modules/residents/residents.service';
 import { PROPERTY_SCOPE_ERROR_CODES, PropertyScope } from './property-scope';
 import { limitedTo, propertyScopeServiceFor } from './property-scope.fixture';
+import { delegate } from '../database/in-memory-where.fixture';
 
 /**
  * Property limits across the property-bound services, on a two-property
@@ -27,64 +28,6 @@ const longAgo = new Date('2020-01-01');
 const later = new Date('2099-01-01');
 
 type Row = Record<string, unknown>;
-
-const SCALAR_OPERATORS = new Set(['in', 'notIn', 'equals', 'not', 'lt', 'lte', 'gt', 'gte', 'contains', 'mode', 'hasSome']);
-
-const toArray = (value: unknown): Row[] => (Array.isArray(value) ? value : [value]) as Row[];
-
-const comparable = (value: unknown) => (value instanceof Date ? value.getTime() : value);
-
-function matchesScalar(value: unknown, filter: Row): boolean {
-  const left = comparable(value);
-  if ('in' in filter && !(filter.in as unknown[]).includes(value)) return false;
-  if ('notIn' in filter && (filter.notIn as unknown[]).includes(value)) return false;
-  if ('equals' in filter && left !== comparable(filter.equals)) return false;
-  if ('not' in filter && left === comparable(filter.not)) return false;
-  if ('lt' in filter && !((left as number) < (comparable(filter.lt) as number))) return false;
-  if ('lte' in filter && !((left as number) <= (comparable(filter.lte) as number))) return false;
-  if ('gt' in filter && !((left as number) > (comparable(filter.gt) as number))) return false;
-  if ('gte' in filter && !((left as number) >= (comparable(filter.gte) as number))) return false;
-  if ('contains' in filter && !String(value).toLowerCase().includes(String(filter.contains).toLowerCase())) return false;
-  if ('hasSome' in filter && !(value as unknown[]).some((item) => (filter.hasSome as unknown[]).includes(item))) {
-    return false;
-  }
-  return true;
-}
-
-/** Prisma `where` semantics for the operators these services use. */
-function matchesWhere(row: Row, where: Row | undefined): boolean {
-  if (!where) return true;
-  return Object.entries(where).every(([key, condition]) => {
-    if (condition === undefined) return true;
-    if (key === 'AND') return toArray(condition).every((part) => matchesWhere(row, part));
-    if (key === 'OR') return toArray(condition).some((part) => matchesWhere(row, part));
-    if (key === 'NOT') return !toArray(condition).some((part) => matchesWhere(row, part));
-
-    const value = row[key];
-    const isFilter = condition !== null && typeof condition === 'object' && !(condition instanceof Date);
-    if (!isFilter) return comparable(value) === comparable(condition);
-
-    const filter = condition as Row;
-    if (Object.keys(filter).every((operator) => SCALAR_OPERATORS.has(operator)) && Object.keys(filter).length > 0) {
-      return matchesScalar(value, filter);
-    }
-    if (Array.isArray(value)) {
-      if (filter.some) return value.some((item: Row) => matchesWhere(item, filter.some as Row));
-      if (filter.none) return !value.some((item: Row) => matchesWhere(item, filter.none as Row));
-      throw new Error(`Unsupported list filter on "${key}"`);
-    }
-    return value !== null && value !== undefined && matchesWhere(value as Row, filter);
-  });
-}
-
-function delegate(rows: () => Row[]) {
-  const find = (args?: { where?: Row }) => rows().filter((row) => matchesWhere(row, args?.where));
-  return {
-    findMany: jest.fn((args?: { where?: Row }) => Promise.resolve(find(args))),
-    findFirst: jest.fn((args?: { where?: Row }) => Promise.resolve(find(args)[0] ?? null)),
-    count: jest.fn((args?: { where?: Row }) => Promise.resolve(find(args).length)),
-  };
-}
 
 /** Two properties, a resident at each, one resident not placed anywhere yet, and their records. */
 function portfolio() {

@@ -76,6 +76,8 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'GET /reports/parking/passes': ['owner', 'admin', 'member'],
   'GET /reports/parking/pass-payments': ['owner', 'admin', 'member'],
   'GET /reports/parking/pass-bills': ['owner', 'admin', 'member'],
+  // The Kit chat @ picker: anyone who may use Kit.
+  'GET /kit/residents': ['owner', 'admin', 'member'],
   // Like every portal route: the guard lets staff through, and the portal session
   // service answers only a resident account.
   'GET /portal/parking-passes': ['owner', 'admin', 'member', 'resident'],

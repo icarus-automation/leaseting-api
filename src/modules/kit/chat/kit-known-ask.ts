@@ -3,6 +3,8 @@ import type { DataPlan } from '../data/data-plan';
 import { formatValue } from '../data/dataset-format.util';
 import type { DatasetResult, DatasetRow } from '../data/dataset.types';
 import { readHorizonDays } from '../query/date-phrase.util';
+import { residentPlace } from '../residents/resident-label.util';
+import type { KitResident } from '../residents/resident-lookup';
 
 const DEFAULT_EXPIRY_DAYS = 90;
 const MAX_EXPIRY_DAYS = 3_650;
@@ -105,6 +107,31 @@ export function noMatchReply(search: string, language: ReplyLanguage): string {
   return language === 'taglish'
     ? `Wala akong nakitang tenant na tumutugma sa “${search}” sa records mo. Pakicheck ang exact name sa Tenants screen, tapos hahanapin ko ulit.`
     : `I couldn't find a tenant matching “${search}” in your records. Check the exact name on the Tenants screen and I'll look again.`;
+}
+
+/** Kit's answer when a typed name fits more than one tenant: it lists them and asks. */
+export function ambiguousReply(
+  search: string,
+  candidates: readonly KitResident[],
+  language: ReplyLanguage,
+): string {
+  const shown = candidates
+    .slice(0, INLINE_RECORD_LIMIT)
+    .map((candidate) => `- **${candidate.name}**, ${residentPlace(candidate)}`);
+  const hidden = candidates.length - shown.length;
+  if (hidden > 0) shown.push(language === 'taglish' ? `- at ${hidden} pa` : `- and ${hidden} more`);
+
+  return language === 'taglish'
+    ? [
+        `${candidates.length} tenant ang tumutugma sa “${search}”:`,
+        shown.join('\n'),
+        'Sino rito ang tinutukoy mo? I-type ang @ at piliin siya sa listahan para tamang record ang gamitin ko.',
+      ].join('\n\n')
+    : [
+        `${candidates.length} tenants match “${search}”:`,
+        shown.join('\n'),
+        'Which one do you mean? Type @ and pick them from the list, so I use the right record.',
+      ].join('\n\n');
 }
 
 export function openingGreeting(name: string): string {

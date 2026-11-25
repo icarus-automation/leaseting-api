@@ -9,7 +9,16 @@ import {
   paymentMethodWithDestination,
 } from '../../reports/report-format.util';
 import { formatValue, toNumber } from './dataset-format.util';
-import { addDays, dateSchema, defineDataset, idSchema, resolveAsOf, resolveDate } from './dataset.types';
+import {
+  addDays,
+  dateSchema,
+  defineDataset,
+  idSchema,
+  residentIdsSchema,
+  residentsPhrase,
+  resolveAsOf,
+  resolveDate,
+} from './dataset.types';
 
 const DEFAULT_WINDOW_DAYS = 90;
 
@@ -17,7 +26,7 @@ const params = z.object({
   from: dateSchema,
   to: dateSchema,
   propertyId: idSchema,
-  residentId: idSchema,
+  residentIds: residentIdsSchema,
   method: z.enum(PaymentMethod).optional().catch(undefined),
 });
 
@@ -30,8 +39,9 @@ export const paymentsDataset = defineDataset({
     'and reference number. Use for collection summaries, receipt logs, remittance reports, ' +
     '"what did we collect", "who paid".',
   paramsDoc:
-    'from and to (yyyy-mm-dd, defaults to the last 90 days), propertyId, residentId, ' +
+    'from and to (yyyy-mm-dd, defaults to the last 90 days), propertyId, search (tenant name), ' +
     `method (${Object.values(PaymentMethod).join(' | ')})`,
+  byResident: true,
   params,
   columns: [
     { id: 'paidOn', header: 'Paid On', kind: 'date' },
@@ -54,7 +64,7 @@ export const paymentsDataset = defineDataset({
       `${formatValue(from, 'date')} to ${formatValue(to, 'date')}`,
       filters.method ? `${paymentMethodLabel(filters.method)} only` : null,
       filters.propertyId ? 'one property' : null,
-      filters.residentId ? 'one tenant' : null,
+      residentsPhrase(filters.residentIds),
     ].filter((phrase) => phrase !== null);
   },
 
@@ -64,7 +74,7 @@ export const paymentsDataset = defineDataset({
 
     const billWhere: Prisma.BillWhereInput = {
       ...(filters.propertyId ? billSourceUnitWhere({ propertyId: filters.propertyId }) : {}),
-      ...(filters.residentId ? { residentId: filters.residentId } : {}),
+      ...(filters.residentIds ? { residentId: { in: filters.residentIds } } : {}),
     };
 
     const payments = await client.payment.findMany({

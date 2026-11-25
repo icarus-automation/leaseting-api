@@ -37,9 +37,9 @@ import {
   DEMO_RENT_DUE_OFFSET_DAYS,
   DEMO_RENT_PATTERNS,
   ProviderCycle,
-  RentState,
   SeedContext,
   billMonths,
+  billingPeriodsThrough,
   billUtility,
   dateOnly,
   electricity,
@@ -48,16 +48,13 @@ import {
   monthsBefore,
   periodAfter,
   periodOf,
+  rentStatesEndingWith,
   seedReminderLadder,
   singleRentCharge,
   useOrganizationContext,
   water,
   yearsAfter,
 } from './support';
-
-function settledLate(pattern: readonly number[]): RentState[] {
-  return pattern.map((lateBy) => ({ lateBy }));
-}
 
 /**
  * The meter usage a utility bill for `billingPeriod` covers: the month before
@@ -66,32 +63,6 @@ function settledLate(pattern: readonly number[]): RentState[] {
  */
 function usagePeriod(billingPeriod: Date): [Date, Date] {
   return [periodAfter(billingPeriod, -1), billingPeriod];
-}
-
-function billingPeriodsThrough(firstPeriod: Date, dueDate: Date): Date[] {
-  const lastPeriod = periodOf(dueDate);
-  const monthCount =
-    (lastPeriod.getUTCFullYear() - firstPeriod.getUTCFullYear()) * 12 +
-    lastPeriod.getUTCMonth() -
-    firstPeriod.getUTCMonth();
-  if (monthCount < 0) throw new Error('The final billing period cannot be before the first period');
-  return Array.from({ length: monthCount + 1 }, (_, month) => periodAfter(firstPeriod, month));
-}
-
-function rentStatesEndingWith(
-  periods: Date[],
-  historyPattern: readonly number[],
-  latestState: RentState,
-): RentState[] {
-  const history = settledLate(historyPattern);
-  const historicalPeriodCount = periods.length - 1;
-  const patternOffset = historicalPeriodCount - history.length;
-
-  return periods.map((_, index) => {
-    if (index === periods.length - 1) return latestState;
-    const patternIndex = index - patternOffset;
-    return patternIndex >= 0 ? history[patternIndex] : 'auto';
-  });
 }
 
 export const ORG_SLUG = 'icarus-automation';

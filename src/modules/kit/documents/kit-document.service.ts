@@ -24,6 +24,7 @@ import {
   datasetDirective,
   emptyDatasetDirective,
   formatDirective,
+  residentsDirective,
 } from './document-prompt.const';
 import { DocumentSpec, documentSpecSchema, normalizeSpec } from './document-spec';
 import {
@@ -35,6 +36,9 @@ import { renderPdf } from './pdf-renderer.util';
 import { type RenderTable } from './render-table';
 import { capRows, resolveDocument, resolveFormat } from './resolve-document';
 import { renderXlsx } from './xlsx-renderer.util';
+import { residentLabel } from '../residents/resident-label.util';
+import type { KitResident } from '../residents/resident-lookup';
+import { mentionsAsText } from '../residents/resident-mention.util';
 
 const GENERATION_TIMEOUT_MS = 3 * 60 * 1000;
 
@@ -46,6 +50,8 @@ const DOCUMENT_TIMEOUT_MS = 120_000;
 
 const PROVISIONAL_TITLE_MAX = 60;
 
+const AMBIGUOUS_NAMED_LIMIT = 5;
+
 const OFF_TOPIC_DOCUMENT =
   'I only build documents about property management: notices, statements, rent rolls, ' +
   'checklists and the like, from your own records. That one is outside what I cover.';
@@ -53,6 +59,14 @@ const OFF_TOPIC_DOCUMENT =
 const RECORDS_UNAVAILABLE =
   'I could not reach your records just now, so I stopped rather than hand you a blank ' +
   'form that looks like a finished list. Try again in a moment.';
+
+function ambiguous(search: string, candidates: readonly KitResident[]): string {
+  const named = candidates.slice(0, AMBIGUOUS_NAMED_LIMIT).map(residentLabel).join('; ');
+  return (
+    `More than one tenant matches "${search}" (${named}), so I did not build this. Type @ ` +
+    'and pick the one you mean, then ask again.'
+  );
+}
 
 function noMatch(search: string): string {
   return (
@@ -85,7 +99,14 @@ export interface GenerateDocumentInput {
   propertyScope: PropertyScope;
   userId: string;
   messageId: string;
+  /** As stored: picked tenants appear as mention tokens. */
   instruction: string;
+  /** Who the document is about, settled by id before generation started. */
+  residents?: readonly KitResident[];
+  /** One file of a letter split per tenant: it is written to `residents[0]` alone. */
+  perResident?: boolean;
+  /** Tenants mentioned earlier in the conversation. */
+  recentResidentIds?: readonly string[];
   explicitFormat: KitDocumentFormat | null;
   history: ChatMessage[];
   plan?: DataPlan;
@@ -106,6 +127,7 @@ export const DOCUMENT_SELECT = {
 interface RetrievedRecords {
   result: DatasetResult | null;
   shape: DocumentShape | null;
+  residents: readonly KitResident[];
 }
 
 interface ComposedDocument {
@@ -133,7 +155,7 @@ export class KitDocumentService {
       data: {
         organizationId: input.organizationId,
         messageId: input.messageId,
-        title: provisionalTitle(input.instruction),
+        title: provisionalTitle(mentionsAsText(input.instruction)),
         instruction: input.instruction,
         expiresAt: new Date(Date.now() + DOCUMENT_TTL_MS),
       },
@@ -191,8 +213,8 @@ export class KitDocumentService {
       await this.ai.object({
         role: 'document',
         organizationId: input.organizationId,
-        system: buildPrompt(format, capped),
-        messages: [...input.history, { role: 'user', content: input.instruction }],
+        system: buildPrompt(format, capped, retrieved.residents, input.perResident ?? false),
+        messages: [...input.history, { role: 'user', content: mentionsAsText(input.instruction) }],
         schema: documentSpecSchema,
         maxOutputTokens: DOCUMENT_MAX_TOKENS,
         timeoutMs: DOCUMENT_TIMEOUT_MS,
@@ -207,18 +229,25 @@ export class KitDocumentService {
   private async readRecords(input: GenerateDocumentInput): Promise<RetrievedRecords> {
     const outcome = await this.data.read({
       organizationId: input.organizationId,
-      instruction: input.instruction,
+      instruction: mentionsAsText(input.instruction),
       history: input.history,
       limit: XLSX_ROW_LIMIT,
       plan: input.plan,
       propertyScope: input.propertyScope,
+      residents: input.residents,
+      recentResidentIds: input.recentResidentIds,
     });
 
     if (outcome.kind === 'off_topic') throw new BadRequestException(OFF_TOPIC_DOCUMENT);
     if (outcome.kind === 'unavailable') throw new ServiceUnavailableException(RECORDS_UNAVAILABLE);
     if (outcome.kind === 'no_match') throw new BadRequestException(noMatch(outcome.search));
+    if (outcome.kind === 'ambiguous') {
+      throw new BadRequestException(ambiguous(outcome.search, outcome.candidates));
+    }
 
-    return { result: outcome.kind === 'records' ? outcome.result : null, shape: outcome.shape };
+    const residents =
+      outcome.kind === 'records' && outcome.residents.length > 0 ? outcome.residents : (input.residents ?? []);
+    return { result: outcome.kind === 'records' ? outcome.result : null, shape: outcome.shape, residents };
   }
 
   private async renderDocument(
@@ -368,15 +397,19 @@ export class KitDocumentService {
   }
 }
 
-function buildPrompt(format: KitDocumentFormat, retrieved: DatasetResult | null): string {
-  const base = DOCUMENT_SYSTEM_PROMPT + formatDirective(format);
-  if (!retrieved) return base;
-  return (
-    base +
-    (retrieved.rows.length > 0
+function buildPrompt(
+  format: KitDocumentFormat,
+  retrieved: DatasetResult | null,
+  residents: readonly KitResident[],
+  perResident: boolean,
+): string {
+  const records = retrieved
+    ? retrieved.rows.length > 0
       ? datasetDirective(retrieved)
-      : emptyDatasetDirective(retrieved))
-  );
+      : emptyDatasetDirective(retrieved)
+    : '';
+  const named = residents.length > 0 ? residentsDirective(residents, perResident) : '';
+  return DOCUMENT_SYSTEM_PROMPT + formatDirective(format) + records + named;
 }
 
 function toResponse(document: KitDocumentResponse): KitDocumentResponse {

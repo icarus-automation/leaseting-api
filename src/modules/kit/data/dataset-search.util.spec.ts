@@ -1,37 +1,26 @@
-import { matchesName, nameWhere } from './dataset-search.util';
+import { nameTerms, nameWhere, sameName } from './dataset-search.util';
 
-describe('matchesName', () => {
-  it('matches a full name against separate first and last name fields', () => {
-    expect(matchesName('Felix Aguilar', 'Felix Aguilar')).toBe(true);
+describe('sameName', () => {
+  it('treats case and stray whitespace as the same name', () => {
+    expect(sameName('Maria Santos', '  maria   SANTOS ')).toBe(true);
   });
 
-  it('matches either half on its own', () => {
-    expect(matchesName('Felix Aguilar', 'Felix')).toBe(true);
-    expect(matchesName('Felix Aguilar', 'Aguilar')).toBe(true);
+  it('keeps a partial name apart from the full one', () => {
+    expect(sameName('Maria Santos', 'Maria')).toBe(false);
   });
 
-  it('ignores the order the terms were typed in', () => {
-    expect(matchesName('Felix Aguilar', 'Aguilar Felix')).toBe(true);
+  it('keeps word order: a reversed name is a different string', () => {
+    expect(sameName('Maria Santos', 'Santos Maria')).toBe(false);
+  });
+});
+
+describe('nameTerms', () => {
+  it('splits a typed name into words and drops the gaps', () => {
+    expect(nameTerms('  Mark   Anthony Bello ')).toEqual(['Mark', 'Anthony', 'Bello']);
   });
 
-  it('ignores case and stray whitespace', () => {
-    expect(matchesName('Felix Aguilar', '  felix   AGUILAR ')).toBe(true);
-  });
-
-  it('handles a middle or compound surname', () => {
-    expect(matchesName('Maria Clara de los Santos', 'Maria Santos')).toBe(true);
-  });
-
-  it('requires every term to land, so a wrong surname does not match', () => {
-    expect(matchesName('Felix Aguilar', 'Felix Santos')).toBe(false);
-  });
-
-  it('does not match a different person', () => {
-    expect(matchesName('Mark Anthony Bello', 'Felix Aguilar')).toBe(false);
-  });
-
-  it('matches everything when nothing was searched for', () => {
-    expect(matchesName('Anyone At All', undefined)).toBe(true);
+  it('is empty for a blank search', () => {
+    expect(nameTerms('   ')).toEqual([]);
   });
 });
 

@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import type { KitResident } from '../residents/resident-lookup';
+import { residentLines } from '../residents/resident-label.util';
 import { catalogPrompt } from './dataset-catalog';
 
 export const dataPlanSchema = z.object({
@@ -131,9 +133,10 @@ export function planPrompt(today: string): string {
     'Rules for params:',
     '- Only use filters listed for the dataset you picked. Omit anything you are unsure of.',
     '- When the request names a person, put that name in `search` exactly as the user wrote',
-    '  it. Do not correct spelling and do not guess at a different person.',
-    '- Never invent a propertyId or residentId. You have not been shown any; leave them out and',
-    '  the request stays unfiltered, which is recoverable. A wrong one silently returns nothing.',
+    '  it. Do not correct spelling and do not guess at a different person. The app looks the',
+    '  name up itself and asks the user when more than one tenant has it.',
+    '- Never invent a propertyId. You have not been shown any; leave it out and the request',
+    '  stays unfiltered, which is recoverable. A wrong one silently returns nothing.',
     '- Dates are yyyy-mm-dd.',
     '- The user asking for archived, former, past, terminated or expired records is a filter,',
     '  not a different dataset — set scope or status accordingly.',
@@ -143,5 +146,21 @@ export function planPrompt(today: string): string {
     '- "Late", "overdue" and "past due" are stricter than "unpaid": rent is raised before it',
     '  falls due, so unpaid_bills carries bills that are not late yet. Set overdueOnly: true',
     '  whenever the request is about lateness rather than about balances.',
+  ].join('\n');
+}
+
+/** Added to the router prompt when the user picked tenants with @. */
+export function pickedResidentsPrompt(residents: readonly KitResident[]): string {
+  return [
+    '',
+    '',
+    '## Tenants the user picked',
+    '',
+    'The user picked these tenants from a list, so the app already knows exactly who they are:',
+    residentLines(residents),
+    '',
+    'The app narrows the records to them itself. Leave `search` out. When the answer needs',
+    'records, choose a dataset that can be narrowed to tenants: resident_account, unpaid_bills,',
+    'payments, leases or residents.',
   ].join('\n');
 }

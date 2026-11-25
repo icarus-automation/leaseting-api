@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import type { PropertyScope } from '../../../core/auth/property-scope';
+import type { TenantClient } from '../../../core/database/tenant-context';
 import { CONFIRMED_PAYMENT_WHERE } from '../../bills/confirmed-payment.const';
 import { fetchOutstandingBills } from '../../reports/receivables.query';
 import {
@@ -8,13 +10,29 @@ import {
   paymentMethodWithDestination,
 } from '../../reports/report-format.util';
 import { formatValue } from './dataset-format.util';
-import { nameWhere, searchSchema } from './dataset-search.util';
-import { dateSchema, defineDataset, resolveAsOf } from './dataset.types';
+import {
+  type DatasetRow,
+  dateSchema,
+  defineDataset,
+  residentIdsSchema,
+  residentsPhrase,
+  resolveAsOf,
+} from './dataset.types';
 
 const params = z.object({
   asOf: dateSchema,
-  search: searchSchema,
+  residentIds: residentIdsSchema,
 });
+
+const LEASE_LOOKBACK = 10;
+
+interface AccountQuery {
+  client: TenantClient;
+  organizationId: string;
+  propertyScope: PropertyScope;
+  asOf: Date;
+  limit: number;
+}
 
 export const residentAccountDataset = defineDataset({
   id: 'resident_account',
@@ -23,6 +41,7 @@ export const residentAccountDataset = defineDataset({
     'One named tenant\'s exact current balance and recent confirmed payment history, including ' +
     'the unit, payment amounts, dates, bill due dates and methods. Use only when a tenant is named.',
   paramsDoc: 'search (tenant name, required), asOf (yyyy-mm-dd, defaults to today)',
+  byResident: true,
   params,
   columns: [
     { id: 'residentName', header: 'Tenant', kind: 'text' },
@@ -51,17 +70,14 @@ export const residentAccountDataset = defineDataset({
   describe: (filters) => [
     'current balance and confirmed payment history',
     `as of ${formatValue(resolveAsOf(filters.asOf), 'date')}`,
-    filters.search ? `tenant matching "${filters.search}"` : 'no tenant name supplied',
+    residentsPhrase(filters.residentIds) ?? 'no tenant named',
   ],
 
   async fetch({ client, organizationId, propertyScope }, filters, limit) {
-    if (!filters.search) return [];
+    if (!filters.residentIds) return [];
 
-    const asOf = resolveAsOf(filters.asOf);
-    const candidates = await client.resident.findMany({
-      where: propertyScope.residentWhere({ organizationId, ...nameWhere(filters.search) }),
-      orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
-      take: 10,
+    const residents = await client.resident.findMany({
+      where: propertyScope.residentWhere({ organizationId, id: { in: filters.residentIds } }),
       select: {
         id: true,
         firstName: true,
@@ -69,7 +85,7 @@ export const residentAccountDataset = defineDataset({
         leases: {
           where: propertyScope.leaseWhere(),
           orderBy: { startDate: 'desc' },
-          take: 10,
+          take: LEASE_LOOKBACK,
           select: {
             startDate: true,
             endDate: true,
@@ -79,88 +95,98 @@ export const residentAccountDataset = defineDataset({
         },
       },
     });
-    const resident = pickResident(candidates, filters.search);
-    if (!resident) return [];
 
-    const [outstanding, payments] = await Promise.all([
-      fetchOutstandingBills(client, { organizationId, asOf, residentId: resident.id, propertyScope }),
-      client.payment.findMany({
-        where: propertyScope.paymentWhere({
-          organizationId,
-          paidOn: { lte: asOf },
-          ...CONFIRMED_PAYMENT_WHERE,
-          bill: { residentId: resident.id },
-        }),
-        orderBy: [{ paidOn: 'desc' }, { createdAt: 'desc' }],
-        take: limit,
-        select: {
-          amount: true,
-          paidOn: true,
-          method: true,
-          destination: { select: { displayName: true } },
-          referenceNo: true,
-          bill: { select: { type: true, dueDate: true } },
-        },
-      }),
-    ]);
+    // Keep the order the tenants were named in.
+    const order = new Map(filters.residentIds.map((id, index) => [id, index]));
+    residents.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
 
-    const balance = outstanding.reduce(
-      (total, bill) => total + bill.amount.minus(bill.paid).toNumber(),
-      0,
-    );
-    const lease =
-      resident.leases.find(
-        (candidate) =>
-          candidate.terminatedAt === null &&
-          candidate.startDate <= asOf &&
-          candidate.endDate >= asOf,
-      ) ?? resident.leases[0];
-    const identity = {
-      residentName: fullName(resident),
-      propertyName: lease?.unit.property.name ?? null,
-      unitNo: lease?.unit.unitNo ?? null,
+    // Each tenant gets an even share of the rows, so the first one named cannot crowd out the rest.
+    const query: AccountQuery = {
+      client,
+      organizationId,
+      propertyScope,
+      asOf: resolveAsOf(filters.asOf),
+      limit: Math.max(1, Math.floor(limit / Math.max(1, residents.length))),
     };
-
-    if (payments.length === 0) {
-      return [
-        {
-          ...identity,
-          balanceAsOf: asOf,
-          currentBalance: balance,
-          paidOn: null,
-          paymentAmount: null,
-          billType: null,
-          billDueDate: null,
-          method: null,
-          referenceNo: null,
-        },
-      ];
-    }
-
-    return payments.map((payment, index) => ({
-      ...identity,
-      balanceAsOf: index === 0 ? asOf : null,
-      currentBalance: index === 0 ? balance : null,
-      paidOn: payment.paidOn,
-      paymentAmount: payment.amount.toNumber(),
-      billType: billTypeLabel(payment.bill.type),
-      billDueDate: payment.bill.dueDate,
-      method: paymentMethodWithDestination(payment.method, payment.destination?.displayName),
-      referenceNo: payment.referenceNo,
-    }));
+    const accounts = await Promise.all(residents.map((resident) => accountRows(query, resident)));
+    return accounts.flat().slice(0, limit);
   },
 });
 
-function pickResident<
-  T extends { firstName: string; lastName: string },
->(candidates: T[], search: string): T | null {
-  const wanted = normalizeName(search);
-  return (
-    candidates.find((candidate) => normalizeName(fullName(candidate)) === wanted) ??
-    (candidates.length === 1 ? candidates[0] : null)
-  );
-}
+type AccountResident = {
+  id: string;
+  firstName: string;
+  lastName: string;
+  leases: {
+    startDate: Date;
+    endDate: Date;
+    terminatedAt: Date | null;
+    unit: { unitNo: string; property: { name: string } };
+  }[];
+};
 
-function normalizeName(value: string): string {
-  return value.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+/** One tenant's balance on the first row, then their payments newest first. */
+async function accountRows(query: AccountQuery, resident: AccountResident): Promise<DatasetRow[]> {
+  const { client, organizationId, propertyScope, asOf, limit } = query;
+  const [outstanding, payments] = await Promise.all([
+    fetchOutstandingBills(client, { organizationId, asOf, residentId: resident.id, propertyScope }),
+    client.payment.findMany({
+      where: propertyScope.paymentWhere({
+        organizationId,
+        paidOn: { lte: asOf },
+        ...CONFIRMED_PAYMENT_WHERE,
+        bill: { residentId: resident.id },
+      }),
+      orderBy: [{ paidOn: 'desc' }, { createdAt: 'desc' }],
+      take: limit,
+      select: {
+        amount: true,
+        paidOn: true,
+        method: true,
+        destination: { select: { displayName: true } },
+        referenceNo: true,
+        bill: { select: { type: true, dueDate: true } },
+      },
+    }),
+  ]);
+
+  const balance = outstanding.reduce((total, bill) => total + bill.amount.minus(bill.paid).toNumber(), 0);
+  const lease =
+    resident.leases.find(
+      (candidate) =>
+        candidate.terminatedAt === null && candidate.startDate <= asOf && candidate.endDate >= asOf,
+    ) ?? resident.leases[0];
+  const identity = {
+    residentName: fullName(resident),
+    propertyName: lease?.unit.property.name ?? null,
+    unitNo: lease?.unit.unitNo ?? null,
+  };
+
+  if (payments.length === 0) {
+    return [
+      {
+        ...identity,
+        balanceAsOf: asOf,
+        currentBalance: balance,
+        paidOn: null,
+        paymentAmount: null,
+        billType: null,
+        billDueDate: null,
+        method: null,
+        referenceNo: null,
+      },
+    ];
+  }
+
+  return payments.map((payment, index) => ({
+    ...identity,
+    balanceAsOf: index === 0 ? asOf : null,
+    currentBalance: index === 0 ? balance : null,
+    paidOn: payment.paidOn,
+    paymentAmount: payment.amount.toNumber(),
+    billType: billTypeLabel(payment.bill.type),
+    billDueDate: payment.bill.dueDate,
+    method: paymentMethodWithDestination(payment.method, payment.destination?.displayName),
+    referenceNo: payment.referenceNo,
+  }));
 }

@@ -13,9 +13,51 @@ jest.mock('./dataset-catalog', () => ({
   ...jest.requireActual<typeof import('./dataset-catalog')>('./dataset-catalog'),
   findDataset: jest.fn(),
 }));
-jest.mock('../../../core/database/tenant-context', () => ({ withTenantContext: jest.fn(() => ({})) }));
+const residentFindMany = jest.fn();
+jest.mock('../../../core/database/tenant-context', () => ({
+  withTenantContext: jest.fn(() => ({ resident: { findMany: residentFindMany } })),
+}));
 
 const findDatasetMock = findDataset as jest.MockedFunction<typeof findDataset>;
+
+interface CandidateRow {
+  id: string;
+  firstName: string;
+  lastName: string;
+  isArchived: boolean;
+  leases: { startDate: Date; endDate: Date; terminatedAt: null; unit: { unitNo: string; property: { name: string } } }[];
+  ownerships: never[];
+}
+
+const BRICKSTONE_MARIA_ID = '5f0e8a52-3c1d-4b7a-9e21-6d4c8b0f1a23';
+const LAKEVIEW_MARIA_ID = 'c3a9d7e1-8b42-4f6c-a0d5-2e7b9c1f4a86';
+
+function candidate(id: string, firstName: string, lastName: string, unitNo: string, propertyName: string): CandidateRow {
+  return {
+    id,
+    firstName,
+    lastName,
+    isArchived: false,
+    leases: [
+      {
+        startDate: new Date('2020-01-01'),
+        endDate: new Date('2099-01-01'),
+        terminatedAt: null,
+        unit: { unitNo, property: { name: propertyName } },
+      },
+    ],
+    ownerships: [],
+  };
+}
+
+const brickstoneMaria = candidate(BRICKSTONE_MARIA_ID, 'Maria', 'Santos', '102', 'Brickstone Boarding House');
+const lakeviewMaria = candidate(LAKEVIEW_MARIA_ID, 'Maria', 'Santos', 'A1', 'Lakeview Residences');
+const LAKEVIEW_MARIA = {
+  id: LAKEVIEW_MARIA_ID,
+  name: 'Maria Santos',
+  unitNo: 'A1',
+  propertyName: 'Lakeview Residences',
+};
 const withTenantContextMock = jest.mocked(withTenantContext);
 
 const request = {
@@ -32,6 +74,7 @@ function build(options: {
   configured?: boolean;
   rows?: DatasetRow[];
   datasetError?: Error;
+  candidates?: CandidateRow[];
 }) {
   const object = jest.fn(() =>
     options.planError ? Promise.reject(options.planError) : Promise.resolve(options.plan),
@@ -45,9 +88,13 @@ function build(options: {
       : Promise.resolve({ rows: options.rows ?? [], applied: ['test rows'] }),
   );
 
-  findDatasetMock.mockImplementation((id) =>
-    id === 'unpaid_bills' ? ({ id: 'unpaid_bills', title: 'Unpaid bills', run } as unknown as KitDataset) : null,
-  );
+  const datasets: Record<string, KitDataset> = {
+    unpaid_bills: { id: 'unpaid_bills', title: 'Unpaid bills', byResident: true, run } as unknown as KitDataset,
+    resident_account: { id: 'resident_account', title: 'Account', byResident: true, run } as unknown as KitDataset,
+    outstanding_balance: { id: 'outstanding_balance', title: 'Totals', byResident: false, run } as unknown as KitDataset,
+  };
+  findDatasetMock.mockImplementation((id) => (id ? (datasets[id] ?? null) : null));
+  residentFindMany.mockResolvedValue(options.candidates ?? []);
 
   return { service: new KitDataService({} as PrismaService, ai), object, isConfigured, run };
 }
@@ -143,15 +190,16 @@ describe('KitDataService.read', () => {
     expect(outcome.result.truncated).toBe(true);
   });
 
-  it('reports no_match when a named lookup finds nobody', async () => {
-    const { service } = build({
+  it('reports no_match when a named lookup finds nobody, without reading the dataset', async () => {
+    const { service, run } = build({
       plan: { topic: 'in_scope', dataset: 'unpaid_bills', params: { search: 'Felix Angular' } },
-      rows: [],
+      candidates: [],
     });
 
     const outcome = await service.read(request);
     if (outcome.kind !== 'no_match') throw new Error(`expected no_match, got ${outcome.kind}`);
     expect(outcome.search).toBe('Felix Angular');
+    expect(run).not.toHaveBeenCalled();
   });
 
   it('keeps an empty result as records when nothing was named', async () => {
@@ -236,5 +284,124 @@ describe('KitDataService.read', () => {
     await service.read({ ...request, organizationId: 'org-2' });
 
     expect(withTenantContextMock).toHaveBeenCalledWith(expect.anything(), 'org-2');
+  });
+});
+
+describe('KitDataService tenant lookups', () => {
+  const letterPlan = (params: Record<string, unknown>): DataPlan => ({
+    topic: 'in_scope',
+    shape: 'letter',
+    dataset: 'unpaid_bills',
+    params,
+  });
+
+  it('reads picked tenants by id and ignores the name and ids the router wrote', async () => {
+    const { service, run } = build({ rows: [{ residentName: 'Maria Santos' }] });
+
+    const outcome = await service.read({
+      ...request,
+      residents: [LAKEVIEW_MARIA],
+      plan: letterPlan({
+        search: 'Maria Santos',
+        residentId: BRICKSTONE_MARIA_ID,
+        residentIds: [BRICKSTONE_MARIA_ID],
+        overdueOnly: true,
+      }),
+    });
+
+    expect(residentFindMany).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledWith(expect.anything(), { overdueOnly: true, residentIds: [LAKEVIEW_MARIA_ID] }, 26);
+    if (outcome.kind !== 'records') throw new Error(`expected records, got ${outcome.kind}`);
+    expect(outcome.residents).toEqual([LAKEVIEW_MARIA]);
+  });
+
+  it('drops a tenant id the router made up when nobody was named', async () => {
+    const { service, run } = build({});
+
+    await service.read({ ...request, plan: letterPlan({ residentIds: [BRICKSTONE_MARIA_ID], minDaysOverdue: 0 }) });
+
+    expect(run).toHaveBeenCalledWith(expect.anything(), { minDaysOverdue: 0 }, 26);
+  });
+
+  it('turns a typed name with one match into that tenant’s id', async () => {
+    const { service, run } = build({ candidates: [lakeviewMaria] });
+
+    const outcome = await service.read({ ...request, plan: letterPlan({ search: 'maria santos' }) });
+
+    expect(run).toHaveBeenCalledWith(expect.anything(), { residentIds: [LAKEVIEW_MARIA_ID] }, 26);
+    if (outcome.kind !== 'records') throw new Error(`expected records, got ${outcome.kind}`);
+    expect(outcome.residents).toEqual([LAKEVIEW_MARIA]);
+  });
+
+  it('looks the name up within the asker’s organization and property limits', async () => {
+    const { service } = build({ candidates: [lakeviewMaria] });
+    const propertyScope = PropertyScope.forMember('member', ['property-lakeview']);
+
+    await service.read({ ...request, organizationId: 'org-7', propertyScope, plan: letterPlan({ search: 'Maria' }) });
+
+    expect(withTenantContextMock).toHaveBeenCalledWith(expect.anything(), 'org-7');
+    const [[{ where }]] = residentFindMany.mock.calls as [[{ where: unknown }]];
+    expect(where).toEqual(propertyScope.residentWhere(expect.objectContaining({ organizationId: 'org-7' }) as never));
+  });
+
+  it('asks which one when two tenants share the typed name, and reads nothing', async () => {
+    const { service, run } = build({ candidates: [brickstoneMaria, lakeviewMaria] });
+
+    const outcome = await service.read({ ...request, plan: letterPlan({ search: 'Maria Santos' }) });
+
+    expect(run).not.toHaveBeenCalled();
+    if (outcome.kind !== 'ambiguous') throw new Error(`expected ambiguous, got ${outcome.kind}`);
+    expect(outcome.search).toBe('Maria Santos');
+    expect(outcome.candidates.map((tenant) => `${tenant.name} ${tenant.unitNo}`)).toEqual([
+      'Maria Santos 102',
+      'Maria Santos A1',
+    ]);
+  });
+
+  it('asks about a same-name pair on a plain question too, not only for letters', async () => {
+    const { service } = build({ candidates: [brickstoneMaria, lakeviewMaria] });
+
+    const outcome = await service.read({
+      ...request,
+      plan: { topic: 'in_scope', shape: null, dataset: 'resident_account', params: { search: 'Maria Santos' } },
+    });
+
+    expect(outcome.kind).toBe('ambiguous');
+  });
+
+  it('settles a same-name pair with the tenant mentioned earlier in the conversation', async () => {
+    const { service, run } = build({ candidates: [brickstoneMaria, lakeviewMaria] });
+
+    await service.read({
+      ...request,
+      recentResidentIds: [LAKEVIEW_MARIA_ID],
+      plan: letterPlan({ search: 'Maria Santos' }),
+    });
+
+    expect(run).toHaveBeenCalledWith(expect.anything(), { residentIds: [LAKEVIEW_MARIA_ID] }, 26);
+  });
+
+  it('leaves a dataset with no tenants in it unnarrowed', async () => {
+    const { service, run } = build({});
+
+    const outcome = await service.read({
+      ...request,
+      residents: [LAKEVIEW_MARIA],
+      plan: { topic: 'in_scope', shape: null, dataset: 'outstanding_balance', params: {} },
+    });
+
+    expect(run).toHaveBeenCalledWith(expect.anything(), {}, 26);
+    if (outcome.kind !== 'records') throw new Error(`expected records, got ${outcome.kind}`);
+    expect(outcome.residents).toEqual([]);
+  });
+
+  it('reports unavailable when the tenant lookup itself fails', async () => {
+    const { service, run } = build({});
+    residentFindMany.mockRejectedValueOnce(new Error('connection terminated'));
+
+    const outcome = await service.read({ ...request, plan: letterPlan({ search: 'Maria Santos' }) });
+
+    expect(outcome.kind).toBe('unavailable');
+    expect(run).not.toHaveBeenCalled();
   });
 });

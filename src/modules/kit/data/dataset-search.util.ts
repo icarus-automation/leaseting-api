@@ -5,14 +5,15 @@ export const searchSchema = z.string().trim().min(1).max(80).optional().catch(un
 
 const MAX_TERMS = 6;
 
-function terms(search: string): string[] {
+/** The words of a typed name, at most six of them. */
+export function nameTerms(search: string): string[] {
   return search.split(/\s+/).filter(Boolean).slice(0, MAX_TERMS);
 }
 
 export function nameWhere(search: string | undefined): Prisma.ResidentWhereInput {
   if (!search) return {};
   return {
-    AND: terms(search).map((term) => ({
+    AND: nameTerms(search).map((term) => ({
       OR: [
         { firstName: { contains: term, mode: 'insensitive' as const } },
         { lastName: { contains: term, mode: 'insensitive' as const } },
@@ -21,8 +22,11 @@ export function nameWhere(search: string | undefined): Prisma.ResidentWhereInput
   };
 }
 
-export function matchesName(name: string, search: string | undefined): boolean {
-  if (!search) return true;
-  const haystack = name.toLowerCase();
-  return terms(search).every((term) => haystack.includes(term.toLowerCase()));
+/** Case and spacing do not make two names different. */
+export function sameName(left: string, right: string): boolean {
+  return normalizeName(left) === normalizeName(right);
+}
+
+function normalizeName(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
 }

@@ -2,6 +2,7 @@ import 'dotenv/config';
 
 import { prisma } from '../../src/core/database/prisma.client';
 import { seedBaseAccounts } from './accounts';
+import { seedLakeviewDemo } from './lakeview';
 import { seedMaintenanceRequestDemo } from './maintenance-requests';
 import { BOARDING_HOUSE, ORG_SLUG, seedOpeningDay, seedProdData } from './prod-data';
 
@@ -10,6 +11,7 @@ async function main(): Promise<void> {
   await seedBaseAccounts({ privacyNoticeSince: seedOpeningDay() });
   await seedProdData();
   await seedMaintenanceRequestDemo(ORG_SLUG, BOARDING_HOUSE);
+  await seedLakeviewDemo(ORG_SLUG, BOARDING_HOUSE);
 }
 
 main()
