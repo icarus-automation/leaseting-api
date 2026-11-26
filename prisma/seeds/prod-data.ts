@@ -48,6 +48,7 @@ import {
   monthsBefore,
   periodAfter,
   periodOf,
+  readAsOrganization,
   rentStatesEndingWith,
   seedReminderLadder,
   singleRentCharge,
@@ -293,10 +294,9 @@ export async function seedProdData(): Promise<void> {
     throw new Error(`Organization "${ORG_SLUG}" not found. Run prisma/seeds/index.ts first.`);
   }
 
-  const existing = await prisma.property.findFirst({
-    where: { organizationId: organization.id, name: BOARDING_HOUSE },
-    select: { id: true },
-  });
+  const existing = await readAsOrganization(organization.id, (tx) =>
+    tx.property.findFirst({ where: { organizationId: organization.id, name: BOARDING_HOUSE }, select: { id: true } }),
+  );
 
   await prisma.$transaction(async (tx) => {
     await useOrganizationContext({ tx, organizationId: organization.id });

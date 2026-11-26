@@ -12,6 +12,7 @@ import {
   ensurePropertyType,
   monthsBefore,
   periodOf,
+  readAsOrganization,
   rentStatesEndingWith,
   singleRentCharge,
   useOrganizationContext,
@@ -53,18 +54,16 @@ export async function seedLakeviewDemo(organizationSlug: string, boardingHouse: 
     throw new Error(`Organization "${organizationSlug}" not found. Run prisma/seeds/index.ts first.`);
   }
 
-  const brickstone = await prisma.property.findFirst({
-    where: { organizationId: organization.id, name: boardingHouse },
-    select: { id: true },
-  });
+  const brickstone = await readAsOrganization(organization.id, (tx) =>
+    tx.property.findFirst({ where: { organizationId: organization.id, name: boardingHouse }, select: { id: true } }),
+  );
   if (!brickstone) throw new Error(`"${boardingHouse}" not found. Seed the boarding house first.`);
 
   await seedLimitedStaff(organization.id, brickstone.id);
 
-  const existing = await prisma.property.findFirst({
-    where: { organizationId: organization.id, name: LAKEVIEW },
-    select: { id: true },
-  });
+  const existing = await readAsOrganization(organization.id, (tx) =>
+    tx.property.findFirst({ where: { organizationId: organization.id, name: LAKEVIEW }, select: { id: true } }),
+  );
   if (existing) {
     console.log(`"${LAKEVIEW}" is already seeded for "${organizationSlug}". Skipping it.`);
     return;

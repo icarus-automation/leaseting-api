@@ -8,6 +8,7 @@ import {
   computeUtilityBreakdown,
   toUtilityDetailJson,
 } from '../../src/modules/bills/utility-detail.util';
+import { prisma } from '../../src/core/database/prisma.client';
 import { seedOrgParkingCatalog } from '../../src/modules/rate-plans/parking-catalog.seed';
 import { DEFAULT_PROPERTY_TYPE_NAMES } from '../../src/modules/property-types/property-type.defaults';
 
@@ -39,6 +40,18 @@ export function monthsBefore(date: Date, months: number): Date {
 
 export function yearsAfter(date: Date, years: number): Date {
   return new Date(Date.UTC(date.getUTCFullYear() + years, date.getUTCMonth(), date.getUTCDate()));
+}
+
+/**
+ * Reads tenant tables as the organization. Production seeds as a role that
+ * row-level security applies to, so a lookup without the context sees no rows:
+ * "is the house seeded yet?" would answer no and the seed would insert it twice.
+ */
+export function readAsOrganization<T>(organizationId: string, read: (tx: Tx) => Promise<T>): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    await useOrganizationContext({ tx, organizationId });
+    return read(tx);
+  });
 }
 
 export async function useOrganizationContext(ctx: SeedContext): Promise<void> {
