@@ -4,6 +4,7 @@ import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Request, Response } from 'express';
 
 import { openSse, writeSse } from '../../../common/http/sse';
+import { AccessContextService, type RequestWithSession } from '../../../core/auth/access-context.service';
 import { RequirePermission } from '../../../core/auth/require-permission.decorator';
 import { KitMessageDTO } from './kit-chat.dto';
 import type { KitStreamEvent } from './kit-chat-stream';
@@ -17,7 +18,10 @@ import {
 
 @Controller()
 export class KitChatController {
-  constructor(private readonly kitChat: KitChatService) {}
+  constructor(
+    private readonly kitChat: KitChatService,
+    private readonly accessContext: AccessContextService,
+  ) {}
 
   @Get('kit/conversations')
   @RequirePermission('kit:use')
@@ -30,8 +34,9 @@ export class KitChatController {
   async startConversation(
     @Body() body: KitMessageDTO,
     @Session() session: UserSession,
+    @Req() request: Request,
   ): Promise<KitConversationDetail> {
-    return this.kitChat.startConversation(toAuthor(session), body);
+    return this.kitChat.startConversation(await this.authorOf(session, request), body);
   }
 
   @Post('kit/conversations/stream')
@@ -43,7 +48,7 @@ export class KitChatController {
     @Res() response: Response,
   ): Promise<void> {
     await this.kitChat.startConversationStream(
-      toAuthor(session),
+      await this.authorOf(session, request),
       body,
       (event) => writeKitStream(response, event),
       abortOnClose(request),
@@ -66,8 +71,9 @@ export class KitChatController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: KitMessageDTO,
     @Session() session: UserSession,
+    @Req() request: Request,
   ): Promise<KitChatMessageResponse> {
-    return this.kitChat.sendMessage(id, toAuthor(session), body);
+    return this.kitChat.sendMessage(id, await this.authorOf(session, request), body);
   }
 
   @Post('kit/conversations/:id/messages/stream')
@@ -81,12 +87,18 @@ export class KitChatController {
   ): Promise<void> {
     await this.kitChat.sendMessageStream(
       id,
-      toAuthor(session),
+      await this.authorOf(session, request),
       body,
       (event) => writeKitStream(response, event),
       abortOnClose(request),
     );
     endIfOpen(response);
+  }
+
+  /** Who is asking, with the permissions that decide which app pages Kit may link. */
+  private async authorOf(session: UserSession, request: Request): Promise<KitChatAuthor> {
+    const { permissions } = await this.accessContext.resolve(request as RequestWithSession);
+    return { id: session.user.id, name: session.user.name, permissions };
   }
 
   @Delete('kit/conversations/:id')
@@ -98,10 +110,6 @@ export class KitChatController {
   ): Promise<void> {
     return this.kitChat.deleteConversation(id, session.user.id);
   }
-}
-
-function toAuthor(session: UserSession): KitChatAuthor {
-  return { id: session.user.id, name: session.user.name };
 }
 
 function writeKitStream(response: Response, event: KitStreamEvent): void {

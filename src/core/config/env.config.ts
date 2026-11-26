@@ -59,6 +59,10 @@ const schema = z.object({
 
   // The staff web app, which serves the invitation accept page.
   STAFF_APP_URL: z.url().default('http://localhost:4200'),
+
+  // The Leaseting help site. Kit reads /llms.txt and each article's .md from it
+  // to answer how-to questions, and links its answers to the sections it used.
+  DOCS_BASE_URL: z.url().default('https://docs.leaseting.com'),
 })
   .refine((config) => !config.RESEND_API_KEY || config.EMAIL_FROM, {
     message: 'EMAIL_FROM is required when RESEND_API_KEY is set, e.g. "Leaseting <no-reply@mail.leaseting.com>"',

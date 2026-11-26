@@ -85,6 +85,10 @@ model KitMessage {
   role    KitChatRole
   content String
 
+  // What an assistant reply cites, as [{ title, section, url }]. Its `[n]`
+  // markers in `content` point into this list, 1-based.
+  sources Json @default("[]")
+
   createdAt DateTime @default(now()) @map("created_at")
 
   organizationId String          @map("organization_id")

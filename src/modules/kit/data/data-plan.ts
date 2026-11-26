@@ -5,7 +5,7 @@ import { residentLines } from '../residents/resident-label.util';
 import { catalogPrompt } from './dataset-catalog';
 
 export const dataPlanSchema = z.object({
-  topic: z.enum(['in_scope', 'off_topic']).catch('in_scope'),
+  topic: z.enum(['in_scope', 'app_help', 'off_topic']).catch('in_scope'),
   shape: z.enum(['list', 'letter']).nullish().catch(null),
   dataset: z.string().nullish().catch(null),
   params: z.record(z.string(), z.unknown()).nullish().catch(null),
@@ -16,7 +16,7 @@ export type DataPlan = z.infer<typeof dataPlanSchema>;
 export type DocumentShape = NonNullable<DataPlan['shape']>;
 
 export function describePlan(plan: DataPlan): string {
-  if (plan.topic === 'off_topic') return 'off_topic';
+  if (plan.topic !== 'in_scope') return plan.topic;
   const shape = plan.shape ? `, ${plan.shape}` : '';
   if (!plan.dataset) return `in_scope${shape}, no dataset`;
   return `in_scope${shape}, ${plan.dataset} ${JSON.stringify(plan.params ?? {})}`;
@@ -28,7 +28,7 @@ export function planPrompt(today: string): string {
     `Today is ${today}.`,
     '',
     'Answer three questions about the request, as JSON:',
-    '{"topic": "in_scope" | "off_topic", "shape": "list" | "letter" | null,',
+    '{"topic": "in_scope" | "app_help" | "off_topic", "shape": "list" | "letter" | null,',
     ' "dataset": "<id>" | null, "params": {...}}',
     '',
     '## 1. topic — should Kit answer at all?',
@@ -50,7 +50,6 @@ export function planPrompt(today: string): string {
     '- short follow-ups that only make sense against the previous turn — "why?", "ok", "more",',
     '  "as a spreadsheet", "the second one", "go on"',
     '- anything about their properties, units, tenants, leases, parking, bills or reports',
-    '- how the Leaseting app works',
     '- running a rental business: collection, deposits, renewals, arrears, evictions,',
     '  maintenance, turnover, vacancy, screening, utilities, association dues',
     '- Philippine rental practice and the law around tenancy',
@@ -76,6 +75,25 @@ export function planPrompt(today: string): string {
     '- "write me a poem about the sea" -> off_topic',
     '',
     'When topic is "off_topic", set shape and dataset to null and stop. Do not route it.',
+    '',
+    'Mark "app_help" when the user asks how to use the Leaseting app itself: how to do',
+    'something in it, where a screen, button or setting is, what a field or status in the app',
+    'means, or why the app did something. Those are answered from the Leaseting help guides,',
+    'not from their records.',
+    '',
+    'A question about their own records is never app_help, even when it starts with "how":',
+    'it needs a dataset. Rental practice that is not about the app is in_scope too.',
+    '',
+    'Examples:',
+    '- "how do I bill utilities this month?" -> app_help',
+    '- "where do I change the due day on a lease?" -> app_help',
+    '- "paano mag-bill ng tubig?" -> app_help',
+    '- "why was a unit skipped in my utility run?" -> app_help',
+    '- "who is overdue?" -> in_scope',
+    '- "how much does unit 4B owe?" -> in_scope',
+    '- "how do I handle a tenant who keeps paying late?" -> in_scope',
+    '',
+    'When topic is "app_help", set shape and dataset to null and stop.',
     '',
     '## 2. shape — if this asks for a file, what kind of file is it?',
     '',

@@ -8,6 +8,7 @@ import type { TenantPrismaService } from '../../../core/database/tenant-prisma.s
 import type { DataPlan } from '../data/data-plan';
 import type { KitDataService } from '../data/kit-data.service';
 import type { KitDocumentService } from '../documents/kit-document.service';
+import type { KitDocsService } from '../docs/kit-docs.service';
 import type { KitResidentsService } from '../residents/kit-residents.service';
 import type { KitResident } from '../residents/resident-lookup';
 import { mentionsAsText, writeMention } from '../residents/resident-mention.util';
@@ -16,6 +17,8 @@ import { KitChatService } from './kit-chat.service';
 import type { KitStreamEvent } from './kit-chat-stream';
 import { propertyScopeServiceFor } from '../../../core/auth/property-scope.fixture';
 import { fixtureResult, fixtureRow } from '../data/dataset-fixture';
+import { DOCS_BASE, UTILITY_BILLS_MD } from '../docs/docs-fixture';
+import { type DocsSection, parseArticle } from '../docs/docs-library.util';
 
 jest.mock('../../../core/database/tenant-context', () => ({
   runInTenantTransaction: jest.fn(),
@@ -125,6 +128,10 @@ function build() {
     ),
   };
 
+  const docs = {
+    sectionsFor: jest.fn().mockResolvedValue([]),
+  };
+
   runInTenantTransactionMock.mockImplementation((_prisma, _organizationId, work) =>
     work(tx as never),
   );
@@ -137,9 +144,10 @@ function build() {
     data as unknown as KitDataService,
     propertyScopeServiceFor(),
     residents as unknown as KitResidentsService,
+    docs as unknown as KitDocsService,
   );
 
-  return { service, tx, ai, data, documents, document, savedMessages, residents, tenantPrisma };
+  return { service, tx, ai, data, docs, documents, document, savedMessages, residents, tenantPrisma };
 }
 
 beforeEach(() => jest.clearAllMocks());
@@ -612,5 +620,253 @@ describe('KitChatService tenant mentions', () => {
     expect(documents.generateDocument).toHaveBeenCalledWith(
       expect.objectContaining({ residents: [LAKEVIEW_MARIA], perResident: false }),
     );
+  });
+});
+
+const APP_HELP_PLAN: DataPlan = { topic: 'app_help', shape: null, dataset: null, params: null };
+
+function guideSections(...anchors: string[]): DocsSection[] {
+  const article = parseArticle(
+    {
+      title: 'Bill utilities from meter readings',
+      summary: 'Bill tenants for electricity and water each month.',
+      category: 'Billing',
+      path: '/billing/utility-bills',
+    },
+    UTILITY_BILLS_MD,
+    DOCS_BASE,
+  );
+  return anchors.map((anchor) => {
+    const section = article?.sections.find((candidate) => candidate.ref.endsWith(`#${anchor}`));
+    if (!section) throw new Error(`no section ${anchor}`);
+    return section;
+  });
+}
+
+function systemOf(mock: jest.Mock): string {
+  const calls = mock.mock.calls as [{ system: string }][];
+  return calls.at(-1)?.[0].system ?? '';
+}
+
+describe('KitChatService app help', () => {
+  it('answers a how-to question from the guide sections and saves the ones it cites', async () => {
+    const { service, ai, data, docs, savedMessages } = build();
+    data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
+    docs.sectionsFor.mockResolvedValue(guideSections('monthly-run', 'readings'));
+    ai.text.mockResolvedValue(
+      'Go to **Bills**, open **Billing tools** and choose **Utility run**.[1] Previous fills itself in [2][1].',
+    );
+
+    await service.startConversation(AUTHOR, { content: 'How do I bill utilities this month?' });
+
+    expect(docs.sectionsFor).toHaveBeenCalledWith(
+      expect.objectContaining({ question: 'How do I bill utilities this month?', history: [] }),
+    );
+    expect(data.read).not.toHaveBeenCalled();
+    const system = systemOf(ai.text);
+    expect(system).toContain('LEASETING GUIDES');
+    expect(system).toContain('[1] Bill utilities from meter readings › Bill a whole property this month');
+    expect(system).toContain('choose **Utility run**');
+    expect(system).toContain('[2] Bill utilities from meter readings › How meter readings carry over');
+    expect(system).toContain('[3] Icarus.Automation › Website');
+
+    const saved = savedMessages.find((message) => message.role === KitChatRole.ASSISTANT) as
+      | { content: string; sources: unknown }
+      | undefined;
+    expect(saved?.content).toBe(
+      'Hey, Pat.\n\nGo to **Bills**, open **Billing tools** and choose **Utility run**.[1] Previous fills itself in.[2][1]',
+    );
+    expect(saved?.sources).toEqual([
+      {
+        kind: 'docs',
+        title: 'Bill utilities from meter readings',
+        section: 'Bill a whole property this month',
+        url: 'http://docs.test/billing/utility-bills#monthly-run',
+      },
+      {
+        kind: 'docs',
+        title: 'Bill utilities from meter readings',
+        section: 'How meter readings carry over',
+        url: 'http://docs.test/billing/utility-bills#readings',
+      },
+    ]);
+  });
+
+  it('falls back when no guide covers the question, and cites nothing it was not given', async () => {
+    const { service, ai, data, docs, savedMessages } = build();
+    data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
+    docs.sectionsFor.mockResolvedValue([]);
+    ai.text.mockResolvedValue("There's no guide for parking passes yet.[2] See https://docs.leaseting.com/parking.");
+
+    await service.startConversation(AUTHOR, { content: 'How do I sell a parking pass?' });
+
+    const system = systemOf(ai.text);
+    expect(system).toContain('No Leaseting guide covers this question yet.');
+    expect(system).toContain("Say politely\nthat there's no guide for that yet");
+    expect(system).not.toContain('Bill utilities');
+    const saved = savedMessages.find((message) => message.role === KitChatRole.ASSISTANT) as
+      | { content: string; sources: unknown }
+      | undefined;
+    expect(saved?.sources).toEqual([]);
+    expect(saved?.content).not.toMatch(/https?:|\[\d\]/);
+  });
+
+  it('keeps a data question on the data path, without reading the guides', async () => {
+    const { service, data, docs } = build();
+    data.read.mockResolvedValue({ kind: 'unavailable', reason: 'offline' });
+
+    await service.startConversation(AUTHOR, { content: "Who's overdue?" });
+
+    const [read] = data.read.mock.calls.at(-1) as [{ plan: DataPlan }];
+    expect(read.plan.dataset).toBe('unpaid_bills');
+    expect(docs.sectionsFor).not.toHaveBeenCalled();
+  });
+
+  it('never reads the guides for a routed records question', async () => {
+    const { service, data, docs } = build();
+    data.plan.mockResolvedValue({
+      ok: true,
+      plan: { topic: 'in_scope', shape: null, dataset: 'payments', params: {} },
+    });
+    data.read.mockResolvedValue({ kind: 'unavailable', reason: 'offline' });
+
+    await service.startConversation(AUTHOR, { content: 'What did I collect last month?' });
+
+    expect(data.read).toHaveBeenCalled();
+    expect(docs.sectionsFor).not.toHaveBeenCalled();
+  });
+
+  it('streams a guide answer and hands back its sources with the saved message', async () => {
+    const { service, tx, ai, data, docs } = build();
+    data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
+    docs.sectionsFor.mockResolvedValue(guideSections('readings'));
+    ai.streamText.mockImplementation((_request, onDelta: (text: string) => void) => {
+      onDelta('Previous fills itself in.');
+      onDelta('[1]');
+      return Promise.resolve('Previous fills itself in.[1]');
+    });
+    (tx.kitMessage.create as jest.Mock).mockImplementation(
+      ({ data: row }: { data: { role: KitChatRole; content: string; sources?: unknown } }) =>
+        Promise.resolve({ id: `message-${row.role}`, role: row.role, content: row.content, sources: row.sources, createdAt: NOW }),
+    );
+
+    const events: KitStreamEvent[] = [];
+    await service.sendMessageStream(
+      'conversation-1',
+      AUTHOR,
+      { content: 'Do I type the previous reading every month?' },
+      (event) => events.push(event),
+    );
+
+    const done = events.at(-1);
+    if (done?.event !== 'done') throw new Error('expected a done event');
+    expect(done.data.message).toMatchObject({
+      content: 'Previous fills itself in.[1]',
+      sources: [
+        {
+          title: 'Bill utilities from meter readings',
+          section: 'How meter readings carry over',
+          url: 'http://docs.test/billing/utility-bills#readings',
+        },
+      ],
+    });
+  });
+
+  it('reads saved sources back when a conversation is opened again', async () => {
+    const { service, tenantPrisma } = build();
+    const sources = [{ title: 'Bill utilities from meter readings', section: 'How meter readings carry over', url: 'http://docs.test/billing/utility-bills#readings' }];
+    tenantPrisma.client.kitConversation.findFirst.mockResolvedValue({
+      id: 'conversation-1',
+      title: 'Utilities',
+      updatedAt: NOW,
+      messages: [
+        { id: 'a', role: KitChatRole.ASSISTANT, content: 'Previous fills itself in.[1]', sources, createdAt: NOW },
+        { id: 'b', role: KitChatRole.ASSISTANT, content: 'Old reply', sources: 'not a list', createdAt: NOW },
+      ],
+    });
+
+    const conversation = await service.getConversation('conversation-1', AUTHOR.id);
+
+    // Saved before sources had a kind: they read back as the web pages they were.
+    expect(conversation.messages.map((message) => message.sources)).toEqual([
+      sources.map((source) => ({ kind: 'docs', ...source })),
+      [],
+    ]);
+  });
+
+  it('gives the model earlier replies without their citation numbers', async () => {
+    const { service, ai, data, docs, tenantPrisma } = build();
+    tenantPrisma.client.kitConversation.findFirst.mockResolvedValue({
+      messages: [
+        { role: KitChatRole.ASSISTANT, content: 'Choose Utility run.[1]' },
+        { role: KitChatRole.USER, content: 'How do I bill utilities this month?' },
+      ],
+    });
+    data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
+
+    await service.sendMessage('conversation-1', AUTHOR, { content: 'And for water?' });
+
+    expect(docs.sectionsFor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        question: 'And for water?',
+        history: [
+          { role: 'user', content: 'How do I bill utilities this month?' },
+          { role: 'assistant', content: 'Choose Utility run.' },
+        ],
+      }),
+    );
+    const [request] = ai.text.mock.calls.at(-1) as [{ messages: { content: string }[] }];
+    expect(request.messages.map((message) => message.content)).not.toContain('Choose Utility run.[1]');
+  });
+});
+
+describe('KitChatService app page links', () => {
+  const PROPERTY_MANAGER = { ...AUTHOR, permissions: ['kit:use', 'properties:view'] as const };
+
+  it('offers only the pages the asker may open, and saves a cited one as an app link', async () => {
+    const { service, ai, data, docs, savedMessages } = build();
+    data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
+    docs.sectionsFor.mockResolvedValue([]);
+    // [1] the website, [2] Dashboard, [3] Properties, [4] Settings.
+    ai.text.mockResolvedValue('Go to Properties and click New property.[3]');
+
+    await service.startConversation(PROPERTY_MANAGER, { content: 'How do I add a property?' });
+
+    const system = systemOf(ai.text);
+    expect(system).toContain('[3] App page › Properties: cite it when you tell the user to open Properties.');
+    expect(system).toContain('The New property button adds a property');
+    expect(system).not.toContain('App page › Bills');
+    expect(system).not.toContain('App page › Audit log');
+    const saved = savedMessages.find((message) => message.role === KitChatRole.ASSISTANT) as
+      | { content: string; sources: unknown }
+      | undefined;
+    expect(saved?.content).toBe('Hey, Pat.\n\nGo to Properties and click New property.[1]');
+    expect(saved?.sources).toEqual([{ kind: 'app', title: 'Properties', section: null, route: '/properties' }]);
+  });
+
+  it('links no app page when the asker’s permissions are unknown', async () => {
+    const { service, ai, data, docs, savedMessages } = build();
+    data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
+    docs.sectionsFor.mockResolvedValue([]);
+    ai.text.mockResolvedValue('Go to Properties.[2]');
+
+    await service.startConversation(AUTHOR, { content: 'How do I add a property?' });
+
+    expect(systemOf(ai.text)).not.toMatch(/\[\d+\] App page ›/);
+    const saved = savedMessages.find((message) => message.role === KitChatRole.ASSISTANT) as
+      | { content: string; sources: unknown }
+      | undefined;
+    expect(saved?.sources).toEqual([]);
+  });
+
+  it('keeps the website as [1] in canned replies while app pages are on offer', async () => {
+    const { service, savedMessages } = build();
+
+    await service.startConversation(PROPERTY_MANAGER, { content: 'Who made you?' });
+
+    const saved = savedMessages.find((message) => message.role === KitChatRole.ASSISTANT) as
+      | { sources: unknown }
+      | undefined;
+    expect(saved?.sources).toEqual([expect.objectContaining({ kind: 'docs', url: 'https://icarusautomation.tech' })]);
   });
 });

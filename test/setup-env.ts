@@ -26,3 +26,4 @@ process.env.KIT_MODEL_FLAVOR = 'deepseek:deepseek-chat';
 process.env.RESEND_API_KEY = '';
 process.env.EMAIL_FROM = '';
 process.env.STAFF_APP_URL = 'http://localhost:4200';
+process.env.DOCS_BASE_URL = 'http://docs.test';

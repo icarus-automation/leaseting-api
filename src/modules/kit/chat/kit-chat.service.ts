@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { KitChatRole, KitDocumentFormat, Prisma } from '@prisma/client';
 
 import { AiService } from '../../../core/ai/ai.service';
+import type { Permission } from '../../../core/auth/permissions';
 import type { AiTextRequest } from '../../../core/ai/ai.service';
 import { ChatMessage } from '../../../core/ai/ai.types';
 import { PropertyScopeService } from '../../../core/auth/property-scope.service';
@@ -24,11 +25,28 @@ import {
   PENDING_REPLY,
   toChatRole,
 } from '../documents/kit-document.service';
+import type { DocsSection } from '../docs/docs-library.util';
+import { KitDocsService } from '../docs/kit-docs.service';
 import { type KitAsk, KitResidentsService } from '../residents/kit-residents.service';
 import type { KitResident } from '../residents/resident-lookup';
 import { keepOnlyMention, mentionedResidentIds, mentionsAsText } from '../residents/resident-mention.util';
+import { type KitAppPage, appPagesFor } from './kit-app-pages';
 import type { KitMessageDTO } from './kit-chat.dto';
-import { CHAT_SYSTEM_PROMPT, recordsContext, residentsContext } from './kit-chat.prompt';
+import {
+  CHAT_SYSTEM_PROMPT,
+  guideContext,
+  recordsContext,
+  residentsContext,
+  sourcesContext,
+} from './kit-chat.prompt';
+import {
+  type KitReply,
+  type KitSource,
+  citableSources,
+  citeReply,
+  readSources,
+  withoutCitations,
+} from './kit-citation.util';
 import {
   type KnownDataIntent,
   type ReplyLanguage,
@@ -71,10 +89,16 @@ type DocumentAskPlan = {
 
 type ReplyAskPlan = { mode: 'reply'; reply: string };
 
-type KitAskPlan =
-  | { mode: 'chat'; outcome: KitReadOutcome; intent?: KnownDataIntent; language: ReplyLanguage }
-  | ReplyAskPlan
-  | DocumentAskPlan;
+type ChatAskPlan = {
+  mode: 'chat';
+  outcome: KitReadOutcome;
+  intent?: KnownDataIntent;
+  language: ReplyLanguage;
+  /** A question about using Leaseting: the guide sections picked for it, empty when none covers it. */
+  guide?: DocsSection[];
+};
+
+type KitAskPlan = ChatAskPlan | ReplyAskPlan | DocumentAskPlan;
 
 /** One file to build: what to write and the tenants it is about. */
 interface DocumentJob {
@@ -97,6 +121,9 @@ interface ChatTurn {
   outcome: KitReadOutcome;
   language: ReplyLanguage;
   intent?: KnownDataIntent;
+  guide?: DocsSection[];
+  /** The app pages the asker may open, which Kit may link to. */
+  pages: readonly KitAppPage[];
 }
 
 const NO_HISTORY: KitHistory = { messages: [], residentIds: [] };
@@ -111,6 +138,8 @@ export interface KitChatMessageResponse {
   id: string;
   role: KitChatRole;
   content: string;
+  /** What an assistant reply cites; its `[n]` markers point into this list. */
+  sources: KitSource[];
   createdAt: Date;
   document?: KitDocumentResponse | null;
 }
@@ -122,15 +151,20 @@ export interface KitConversationDetail extends KitConversationSummary {
 export interface KitChatAuthor {
   id: string;
   name: string;
+  /** The asker's permissions in this organization. Kit links only the app pages they open. */
+  permissions?: readonly Permission[];
 }
 
 const MESSAGE_SELECT = {
   id: true,
   role: true,
   content: true,
+  sources: true,
   createdAt: true,
   document: { select: DOCUMENT_SELECT },
 } as const;
+
+type StoredMessage = Omit<KitChatMessageResponse, 'sources'> & { sources?: Prisma.JsonValue };
 
 @Injectable()
 export class KitChatService {
@@ -142,6 +176,7 @@ export class KitChatService {
     private readonly data: KitDataService,
     private readonly propertyScope: PropertyScopeService,
     private readonly residents: KitResidentsService,
+    private readonly docs: KitDocsService,
   ) {}
 
   async listConversations(userId: string): Promise<KitConversationSummary[]> {
@@ -163,7 +198,7 @@ export class KitChatService {
       },
     });
     if (!conversation) throw new NotFoundException('Conversation not found');
-    return conversation;
+    return { ...conversation, messages: conversation.messages.map(toMessageResponse) };
   }
 
   async startConversation(author: KitChatAuthor, body: KitMessageDTO): Promise<KitConversationDetail> {
@@ -176,8 +211,8 @@ export class KitChatService {
     const answer =
       plan.mode === 'reply'
         ? plan.reply
-        : await this.answer({ organizationId, ask, history: [], ...plan });
-    return this.saveStartedChat(author, ask, `${greeting}${answer}`);
+        : await this.answer({ organizationId, ask, history: [], pages: pagesOf(author), ...plan });
+    return this.saveStartedChat(author, ask, resolveReply(`${greeting}${answer}`, plan, pagesOf(author)));
   }
 
   async startConversationStream(
@@ -202,9 +237,17 @@ export class KitChatService {
     const answer =
       plan.mode === 'reply'
         ? this.emitReply(plan.reply, emit)
-        : await this.generateReply({ organizationId, ask, history: [], ...plan }, emit, abortSignal);
+        : await this.generateReply(
+            { organizationId, ask, history: [], pages: pagesOf(author), ...plan },
+            emit,
+            abortSignal,
+          );
     if (answer === null || abortSignal?.aborted) return;
-    const conversation = await this.saveStartedChat(author, ask, `${greeting}${answer}`);
+    const conversation = await this.saveStartedChat(
+      author,
+      ask,
+      resolveReply(`${greeting}${answer}`, plan, pagesOf(author)),
+    );
     emit({ event: 'done', data: { status: 'complete', conversation } });
   }
 
@@ -225,8 +268,8 @@ export class KitChatService {
     const reply =
       plan.mode === 'reply'
         ? plan.reply
-        : await this.answer({ organizationId, ask, history: history.messages, ...plan });
-    return this.saveSentMessage(conversationId, ask, reply);
+        : await this.answer({ organizationId, ask, history: history.messages, pages: pagesOf(author), ...plan });
+    return this.saveSentMessage(conversationId, ask, resolveReply(reply, plan, pagesOf(author)));
   }
 
   async sendMessageStream(
@@ -255,12 +298,12 @@ export class KitChatService {
       plan.mode === 'reply'
         ? this.emitReply(plan.reply, emit)
         : await this.generateReply(
-            { organizationId, ask, history: history.messages, ...plan },
+            { organizationId, ask, history: history.messages, pages: pagesOf(author), ...plan },
             emit,
             abortSignal,
           );
     if (reply === null || abortSignal?.aborted) return;
-    const message = await this.saveSentMessage(conversationId, ask, reply);
+    const message = await this.saveSentMessage(conversationId, ask, resolveReply(reply, plan, pagesOf(author)));
     emit({ event: 'done', data: { status: 'complete', message, messages: [message] } });
   }
 
@@ -284,7 +327,9 @@ export class KitChatService {
 
     const history = await this.historyFor(source.conversationId, author.id);
     const plan = await this.planDocument(organizationId, ask, history, command);
-    if (plan.mode === 'reply') return this.saveSentMessage(source.conversationId, ask, plan.reply);
+    if (plan.mode === 'reply') {
+      return this.saveSentMessage(source.conversationId, ask, resolveReply(plan.reply, plan, pagesOf(author)));
+    }
 
     const [first] = await this.sendWithDocument(source.conversationId, author, ask, plan, history);
     return first;
@@ -346,6 +391,20 @@ export class KitChatService {
         mode: 'chat',
         outcome: { kind: 'unavailable', reason: routed.reason },
         language: replyLanguage(ask.text),
+      };
+    }
+
+    if (routed.plan.topic === 'app_help') {
+      const guide = await this.docs.sectionsFor({
+        organizationId,
+        question: ask.text,
+        history: history.messages,
+      });
+      return {
+        mode: 'chat',
+        outcome: { kind: 'no_records_needed', shape: null },
+        language: replyLanguage(ask.text),
+        guide,
       };
     }
 
@@ -433,6 +492,8 @@ export class KitChatService {
     const context = [
       outcome.kind === 'records' ? recordsContext(buildDigest(outcome.result)) : null,
       named.length > 0 ? residentsContext(named) : null,
+      turn.guide ? guideContext(turn.guide) : null,
+      sourcesContext(citableSources(turn.guide, turn.pages)),
     ].filter((part) => part !== null);
 
     return {
@@ -474,7 +535,7 @@ export class KitChatService {
     return reply;
   }
 
-  private saveStartedChat(author: KitChatAuthor, ask: KitAsk, reply: string): Promise<KitConversationDetail> {
+  private saveStartedChat(author: KitChatAuthor, ask: KitAsk, reply: KitReply): Promise<KitConversationDetail> {
     const organizationId = this.tenantPrisma.organizationId;
     const [askedAt, answeredAt] = turnTimes(1);
     return runInTenantTransaction(this.prisma, organizationId, async (tx) => {
@@ -492,7 +553,8 @@ export class KitChatService {
             organizationId,
             conversationId: conversation.id,
             role: KitChatRole.ASSISTANT,
-            content: reply,
+            content: reply.content,
+            sources: toSourcesJson(reply.sources),
             createdAt: answeredAt,
           },
         ],
@@ -502,11 +564,11 @@ export class KitChatService {
         orderBy: { createdAt: 'asc' },
         select: MESSAGE_SELECT,
       });
-      return { ...conversation, messages };
+      return { ...conversation, messages: messages.map(toMessageResponse) };
     });
   }
 
-  private saveSentMessage(conversationId: string, ask: KitAsk, reply: string): Promise<KitChatMessageResponse> {
+  private saveSentMessage(conversationId: string, ask: KitAsk, reply: KitReply): Promise<KitChatMessageResponse> {
     const organizationId = this.tenantPrisma.organizationId;
     const [askedAt, answeredAt] = turnTimes(1);
     return runInTenantTransaction(this.prisma, organizationId, async (tx) => {
@@ -514,11 +576,18 @@ export class KitChatService {
         data: { organizationId, conversationId, role: KitChatRole.USER, content: ask.content, createdAt: askedAt },
       });
       const assistant = await tx.kitMessage.create({
-        data: { organizationId, conversationId, role: KitChatRole.ASSISTANT, content: reply, createdAt: answeredAt },
+        data: {
+          organizationId,
+          conversationId,
+          role: KitChatRole.ASSISTANT,
+          content: reply.content,
+          sources: toSourcesJson(reply.sources),
+          createdAt: answeredAt,
+        },
         select: MESSAGE_SELECT,
       });
       await this.touch(tx, conversationId);
-      return assistant;
+      return toMessageResponse(assistant);
     });
   }
 
@@ -566,7 +635,7 @@ export class KitChatService {
       orderBy: { createdAt: 'asc' },
       select: MESSAGE_SELECT,
     });
-    return { ...created.conversation, messages };
+    return { ...created.conversation, messages: messages.map(toMessageResponse) };
   }
 
   /** Saves the user's turn and one pending assistant turn per file. */
@@ -621,7 +690,7 @@ export class KitChatService {
       messageId: message.id,
       instruction: command.instruction,
     });
-    return { ...message, document };
+    return { ...message, sources: [], document };
   }
 
   private startGenerations(
@@ -695,7 +764,10 @@ export class KitChatService {
     return {
       messages: messages.map((message) => ({
         role: toChatRole(message.role),
-        content: mentionsAsText(message.content),
+        content:
+          message.role === KitChatRole.ASSISTANT
+            ? withoutCitations(message.content)
+            : mentionsAsText(message.content),
       })),
       residentIds: [...new Set(mentioned)],
     };
@@ -731,6 +803,31 @@ function documentJobs(plan: DocumentAskPlan): DocumentJob[] {
 function turnTimes(replies: number): Date[] {
   const now = Date.now();
   return Array.from({ length: replies + 1 }, (_, index) => new Date(now + index));
+}
+
+/**
+ * A reply as saved: its markers settled against the sources this turn could
+ * cite. A canned reply can cite only the fixed sources, a chat reply its guide too.
+ */
+function resolveReply(text: string, plan: ChatAskPlan | ReplyAskPlan, pages: readonly KitAppPage[]): KitReply {
+  return citeReply(text, citableSources(plan.mode === 'chat' ? plan.guide : undefined, pages));
+}
+
+/**
+ * The app pages Kit may link for this asker: none when their permissions are
+ * unknown, not even the Dashboard every member can open.
+ */
+function pagesOf(author: KitChatAuthor): KitAppPage[] {
+  return author.permissions ? appPagesFor(author.permissions) : [];
+}
+
+function toSourcesJson(sources: readonly KitSource[]): Prisma.InputJsonValue {
+  return sources.map((source) => ({ ...source }));
+}
+
+/** A saved message for the client, its sources checked on the way out. */
+function toMessageResponse<T extends StoredMessage>(message: T): T & { sources: KitSource[] } {
+  return { ...message, sources: readSources(message.sources) };
 }
 
 function assertInstruction(command: DocumentCommand): void {

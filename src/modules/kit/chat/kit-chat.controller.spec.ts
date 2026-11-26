@@ -46,6 +46,7 @@ function mockResponse() {
 
 const SESSION = { user: { id: 'user-1', name: 'Pat Manager' } };
 const REQUEST = { on: jest.fn() };
+const ACCESS = { resolve: () => Promise.resolve({ permissions: ['kit:use', 'properties:view'] }) };
 
 describe('KitChatController streaming transport', () => {
   it('writes incremental SSE events and skips the JSON envelope', async () => {
@@ -68,12 +69,14 @@ describe('KitChatController streaming transport', () => {
                     id: 'message-user',
                     role: KitChatRole.USER,
                     content: 'How do I record a partial payment?',
+                    sources: [],
                     createdAt: new Date('2026-09-19T19:12:03.080Z'),
                   },
                   {
                     id: 'message-assistant',
                     role: KitChatRole.ASSISTANT,
                     content: 'Partial payments go on the bill itself.',
+                    sources: [],
                     createdAt: new Date('2026-09-19T19:12:03.095Z'),
                   },
                 ],
@@ -85,7 +88,7 @@ describe('KitChatController streaming transport', () => {
       ),
     };
 
-    const controller = new KitChatController(kitChat as never);
+    const controller = new KitChatController(kitChat as never, ACCESS as never);
     const { response, chunks } = mockResponse();
 
     await controller.startConversationStream(
@@ -103,7 +106,8 @@ describe('KitChatController streaming transport', () => {
     expect(body).not.toContain('"message":"Success"');
     expect(response.writableEnded).toBe(true);
     expect(kitChat.startConversationStream).toHaveBeenCalledWith(
-      { id: 'user-1', name: 'Pat Manager' },
+      // The asker's permissions travel with them: they decide which app pages Kit may link.
+      { id: 'user-1', name: 'Pat Manager', permissions: ['kit:use', 'properties:view'] },
       { content: 'How do I record a partial payment?' },
       expect.any(Function),
       expect.any(AbortSignal),
@@ -114,7 +118,7 @@ describe('KitChatController streaming transport', () => {
     const kitChat = {
       sendMessageStream: jest.fn().mockRejectedValue(Object.assign(new Error('not found'), { status: 404 })),
     };
-    const controller = new KitChatController(kitChat as never);
+    const controller = new KitChatController(kitChat as never, ACCESS as never);
     const { response, chunks } = mockResponse();
 
     await expect(

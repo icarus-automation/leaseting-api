@@ -7,6 +7,7 @@ import {
   renderKnownDataReply,
   unavailableReply,
 } from './kit-known-ask';
+import { ICARUS_WEBSITE, citableSources, citeReply } from './kit-citation.util';
 
 const NO_HISTORY: ChatMessage[] = [];
 
@@ -49,14 +50,27 @@ describe('known Ask Kit questions', () => {
   });
 
   it('keeps the identity and model vendor-safe without calling a model', () => {
-    const identity = knownStaticReply('Who created you?');
+    const identity = knownStaticReply('Who created you?') ?? '';
     expect(identity).toContain('Icarus.Automation');
-    expect(identity).toContain('https://icarusautomation.tech');
-    expect(identity).toContain('<SUPPORT_CONTACT>');
+    // Support is reached through the website source; no placeholder reaches the user.
+    expect(identity).toContain('support');
+    expect(identity).not.toMatch(/<[A-Z_]+>/);
+    // The website is a source, never a raw address in the text.
+    expect(identity).not.toMatch(/https?:\/\/|icarusautomation\.tech/);
+    expect(citeReply(identity, citableSources()).sources).toEqual([ICARUS_WEBSITE.source]);
 
     const model = knownStaticReply('What AI model are you?') ?? '';
     expect(model).toContain('built and managed by Icarus.Automation');
     expect(model).not.toMatch(/OpenAI|DeepSeek|Anthropic|Gemini|GPT/i);
+    expect(model).not.toMatch(/<[A-Z_]+>/);
+    expect(citeReply(model, citableSources()).sources).toEqual([ICARUS_WEBSITE.source]);
+    expect(knownStaticReply('Sino ang gumawa sa iyo?')).not.toMatch(/<[A-Z_]+>|https?:/);
+  });
+
+  it('leaves how-to questions to the router, even when they name bills or lateness', () => {
+    expect(knownDataAsk('How do I mark an overdue bill as paid?', NO_HISTORY)).toBeNull();
+    expect(knownDataAsk('Paano i-check kung sino ang late?', NO_HISTORY)).toBeNull();
+    expect(knownDataAsk("Who's overdue?", NO_HISTORY)?.plan.dataset).toBe('unpaid_bills');
   });
 
   it('greets with the first name only', () => {

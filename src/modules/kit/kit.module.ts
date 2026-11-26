@@ -4,6 +4,7 @@ import { AiModule } from '../../core/ai/ai.module';
 import { KitChatController } from './chat/kit-chat.controller';
 import { KitChatService } from './chat/kit-chat.service';
 import { KitDataService } from './data/kit-data.service';
+import { KitDocsService } from './docs/kit-docs.service';
 import { KitDocumentsController } from './documents/kit-documents.controller';
 import { KitDocumentStoreService } from './documents/kit-document-store.service';
 import { KitDocumentService } from './documents/kit-document.service';
@@ -41,6 +42,7 @@ import { KitUsageService } from './usage/kit-usage.service';
     KitQueryService,
     GridReferenceCacheService,
     KitResidentsService,
+    KitDocsService,
   ],
 })
 export class KitModule {}

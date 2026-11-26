@@ -12,7 +12,7 @@ import { dataPlanSchema, planPrompt } from '../../src/modules/kit/data/data-plan
 
 interface Case {
   ask: string;
-  topic: 'in_scope' | 'off_topic';
+  topic: 'in_scope' | 'app_help' | 'off_topic';
   dataset: string | null;
   search?: string;
   shape?: 'list' | 'letter' | null;
@@ -74,7 +74,7 @@ async function runCase(model: ReturnType<typeof resolveModel>, testCase: Case): 
     const dataset = object.dataset ?? null;
     const topicOk = object.topic === testCase.topic;
     const datasetOk =
-      testCase.topic === 'off_topic' || testCase.dataset === '*' || dataset === testCase.dataset;
+      testCase.topic !== 'in_scope' || testCase.dataset === '*' || dataset === testCase.dataset;
 
     const search = typeof object.params?.search === 'string' ? object.params.search : null;
     const searchOk =

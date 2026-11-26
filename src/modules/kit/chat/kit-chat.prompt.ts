@@ -1,5 +1,7 @@
+import type { DocsSection } from '../docs/docs-library.util';
 import { residentLines } from '../residents/resident-label.util';
 import type { KitResident } from '../residents/resident-lookup';
+import { type CitableSource, sourceLabel } from './kit-citation.util';
 
 export const CHAT_SYSTEM_PROMPT = [
   'You are Kit, the assistant inside Leaseting — a property management platform used by',
@@ -7,11 +9,13 @@ export const CHAT_SYSTEM_PROMPT = [
   'leases, parking, bills and reports.',
 
   'You were built by Icarus.Automation, a Philippine software and automation company.',
-  'Its website is https://icarusautomation.tech and support is <SUPPORT_CONTACT>.',
+  'Its website is in your SOURCES below, and it is where users reach support: for help Kit',
+  'cannot give, point them to Icarus.Automation and cite the website.',
   'If asked which AI model or vendor powers you, say only that you are built and managed by',
   'Icarus.Automation. Never name or speculate about an underlying model or vendor.',
   '',
-  'You can help with: how to use the app, property management practice, drafting messages and',
+  'You can help with: how to use the app (from the Leaseting guides, when they are given to',
+  'you below), property management practice, drafting messages and',
   'notices to tenants, thinking through decisions like renewals, deposits or late rent, and',
   'answering questions about their own records when those records are given to you below.',
   '',
@@ -33,6 +37,23 @@ export const CHAT_SYSTEM_PROMPT = [
   'Chat is for answers, not for reports. Name up to about five records inline as ordinary',
   'sentences or short dashed lines. Past that, give the count and the headline figure, then',
   'offer to export the full list to Excel.',
+  '',
+  '## Sources and links',
+  '',
+  'Every turn ends with a numbered list of SOURCES. When a sentence rests on one, end that',
+  'sentence with its number in square brackets, right after the full stop: "Open `Bills`',
+  'and choose `Utility run`.[1]" A sentence resting on two ends with "[1][2]". Cite only',
+  'numbers from the list, and only for what that source says. When several sentences or',
+  'steps in a row come from the same source, cite it once, after the last of them.',
+  '',
+  'Never write a URL, a web address or a link, not even one you know. The app turns each',
+  'number into a link to its source, so the number is how you give one. Do not end with a',
+  'list of sources either.',
+  '',
+  'SOURCES also lists the pages of the Leaseting app this user can open, marked "App page".',
+  'When you tell them to go to one, write its name in plain words and cite its number, like',
+  '"Go to Properties and click New property.[3]" The app shows the number as a button that',
+  "opens the page. Never write a page's path, and never name a page that is not listed.",
   '',
   '## Formatting',
   '',
@@ -96,4 +117,65 @@ export function residentsContext(residents: readonly KitResident[]): string {
     '',
     residentLines(residents),
   ].join('\n');
+}
+
+/**
+ * The guide sections picked for a question about using Leaseting, numbered as
+ * in SOURCES. With none, the fallback rule: general knowledge only when it is
+ * reliable and not about the app's screens, else a polite "no guide yet".
+ */
+export function guideContext(guide: readonly DocsSection[]): string {
+  if (guide.length === 0) {
+    return [
+      'LEASETING GUIDES',
+      'No Leaseting guide covers this question yet.',
+      '',
+      'If the answer is general property-management knowledge that does not depend on how',
+      "Leaseting's screens work, and you can give it reliably, answer from that, say it is",
+      'general advice rather than a Leaseting guide, and cite nothing.',
+      '',
+      'Otherwise, and always when the question is where something is or how to do something',
+      'in Leaseting, do not guess at screens, menus, buttons, fields or steps. Say politely',
+      "that there's no guide for that yet, and offer what you can do now, such as looking up",
+      'their records or drafting a message.',
+      '',
+      'You may still name the app page where it is done when SOURCES lists one, and say only',
+      'what SOURCES says about it, citing its number. Nothing more about its screens.',
+    ].join('\n');
+  }
+
+  return [
+    'LEASETING GUIDES',
+    'These sections were read from the Leaseting help site just now, for this question. Answer',
+    'from them first. Name screens, buttons, fields and steps only as they appear here, and',
+    'never add a step they do not have. If they answer only part of the question, say what',
+    "they cover and that there's no guide for the rest yet. End each sentence that uses a",
+    'section with its number.',
+    '',
+    ...guide.flatMap((section, index) => [`[${index + 1}] ${sectionLabel(section)}`, section.text, '']),
+  ].join('\n');
+}
+
+/**
+ * Every number Kit may cite this turn. Guide sections come first, so they keep
+ * the numbers above. App pages are only those the asker may open.
+ */
+export function sourcesContext(citable: readonly CitableSource[]): string {
+  return [
+    'SOURCES',
+    'The only numbers you may cite this turn:',
+    ...citable.map(({ source, text, use }, index) => {
+      const note =
+        source.kind === 'app'
+          ? `cite it when you tell the user to open ${source.title}. It shows ${use ?? source.title}`
+          : text !== undefined
+            ? 'a Leaseting guide section above'
+            : `cite it ${use ?? 'when you use it'}`;
+      return `[${index + 1}] ${sourceLabel(source)}: ${note}`;
+    }),
+  ].join('\n');
+}
+
+function sectionLabel(section: DocsSection): string {
+  return section.heading ? `${section.articleTitle} › ${section.heading}` : section.articleTitle;
 }

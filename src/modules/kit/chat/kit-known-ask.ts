@@ -9,8 +9,6 @@ import type { KitResident } from '../residents/resident-lookup';
 const DEFAULT_EXPIRY_DAYS = 90;
 const MAX_EXPIRY_DAYS = 3_650;
 const INLINE_RECORD_LIMIT = 5;
-const WEBSITE = 'https://icarusautomation.tech';
-const SUPPORT_CONTACT = '<SUPPORT_CONTACT>';
 
 export type ReplyLanguage = 'english' | 'taglish';
 
@@ -36,6 +34,9 @@ const MODEL_QUESTION =
   /\b(?:ai\s+model|language\s+model|llm|underlying\s+model|model\s+(?:are|is|powers?|ginagamit)|powered\s+by|chatgpt|deepseek|openai|anthropic|gemini)\b/i;
 const IDENTITY_QUESTION =
   /\b(?:who\s+(?:created|made|built|developed|manages?|owns?)\s+you|who\s+are\s+you|what(?:'s|\s+is)\s+(?:the\s+)?company\s+name|your\s+(?:creator|company)|sino\s+(?:ang\s+)?(?:gumawa|nag-?build|developer)|anong\s+(?:pangalan\s+ng\s+)?company)\b/i;
+/** "How do I…", "where is…": a question about using the app, which the router sends to the guides. */
+const HOW_TO_QUESTION =
+  /^\s*(?:how\s+(?:do|can|should|would)\s+(?:i|we|you)\b|how\s+to\b|where\s+(?:do|can|is|are)\b|paano\b|saan\b)/i;
 const DOCUMENT_REQUEST =
   /\b(?:build|create|document|download|excel|export|file|make|pdf|spreadsheet|xlsx)\b/i;
 
@@ -43,17 +44,18 @@ export function replyLanguage(content: string): ReplyLanguage {
   return TAGALOG_WORDS.test(content) ? 'taglish' : 'english';
 }
 
+/** Replies that need no lookup. `[1]` cites Kit's maker's website, the first fixed source, which is also where support is. */
 export function knownStaticReply(content: string): string | null {
   const language = replyLanguage(content);
   if (MODEL_QUESTION.test(content)) {
     return language === 'taglish'
-      ? `Binuo at pinamamahalaan ako ng Icarus.Automation. Hindi ko pinapangalanan ang underlying AI model o vendor. Website: ${WEBSITE}. Support: ${SUPPORT_CONTACT}.`
-      : `I'm built and managed by Icarus.Automation. I don't name the underlying AI model or vendor. Website: ${WEBSITE}. Support: ${SUPPORT_CONTACT}.`;
+      ? `Binuo at pinamamahalaan ako ng Icarus.Automation, at maaabot mo sila para sa support sa kanilang website.[1] Hindi ko pinapangalanan ang underlying AI model o vendor.`
+      : `I'm built and managed by Icarus.Automation, and you can reach them for support through their website.[1] I don't name the underlying AI model or vendor.`;
   }
   if (!IDENTITY_QUESTION.test(content)) return null;
   return language === 'taglish'
-    ? `Ako si Kit, ang assistant sa loob ng Leaseting. Ginawa ako ng Icarus.Automation, isang Philippine software and automation company. Website: ${WEBSITE}. Support: ${SUPPORT_CONTACT}.`
-    : `I'm Kit, the assistant inside Leaseting. I was built by Icarus.Automation, a Philippine software and automation company. Website: ${WEBSITE}. Support: ${SUPPORT_CONTACT}.`;
+    ? `Ako si Kit, ang assistant sa loob ng Leaseting. Ginawa ako ng Icarus.Automation, isang Philippine software and automation company. Maaabot mo sila para sa support sa kanilang website.[1]`
+    : `I'm Kit, the assistant inside Leaseting. I was built by Icarus.Automation, a Philippine software and automation company. You can reach them for support through their website.[1]`;
 }
 
 export function knownDataAsk(content: string, history: ChatMessage[]): KnownDataAsk | null {
@@ -142,7 +144,7 @@ export function openingGreeting(name: string): string {
 function detectKnownDataAsk(content: string): KnownDataAsk | null {
   const language = replyLanguage(content);
   const normalized = content.trim();
-  if (DOCUMENT_REQUEST.test(normalized)) return null;
+  if (DOCUMENT_REQUEST.test(normalized) || HOW_TO_QUESTION.test(normalized)) return null;
   const lower = normalized.toLocaleLowerCase();
 
   const residentName = extractResidentName(normalized);
