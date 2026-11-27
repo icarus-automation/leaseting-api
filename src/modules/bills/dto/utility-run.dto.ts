@@ -5,6 +5,7 @@ import {
   ArrayNotEmpty,
   IsDateString,
   IsEnum,
+  IsIn,
   IsNumber,
   IsOptional,
   IsPositive,
@@ -14,6 +15,8 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+
+import { DEFAULT_UTILITY_TAX_BASIS, UTILITY_TAX_BASES, type UtilityTaxBasis } from '../utility-detail.util';
 
 export class PreviewUtilityRunDTO {
   @IsUUID()
@@ -72,6 +75,11 @@ export class CreateUtilityRunDTO {
   @Min(0)
   @Max(1)
   vatRate: number = 0;
+
+  /** What VAT and withholding are charged on: the whole charge (usage plus admin fee) or the admin fee only. */
+  @IsOptional()
+  @IsIn(UTILITY_TAX_BASES)
+  taxBasis: UtilityTaxBasis = DEFAULT_UTILITY_TAX_BASIS;
 
   @IsOptional()
   @Type(() => Number)

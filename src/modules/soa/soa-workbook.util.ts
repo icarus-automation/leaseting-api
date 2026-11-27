@@ -17,13 +17,12 @@ export interface SoaUtilityLine {
   presentReading: string;
   consumed: string;
   multiplier: string;
-  total: string;
-  adminFeeRate: string;
-  adminFee: string;
-  vatRate: string;
-  vat: string;
-  whtRate: string;
-  wht: string;
+  /**
+   * The bill's lines as every bill view shows them: Subtotal, Admin fee, VAT,
+   * Withholding (negative) and Total, zero lines left out, then Paid (negative)
+   * when part of the bill is already paid.
+   */
+  breakdown: { label: string; amount: string }[];
   netDue: string;
 }
 
@@ -51,7 +50,8 @@ export interface SoaWorkbookInput {
 }
 
 const SECTION_TINTS = ['FDE9D9', 'EBF1DE', 'DCE6F1'] as const;
-const MONEY_FORMAT = '#,##0.00';
+/** Every money amount, the way the app shows pesos: ₱1,234.56, and -₱18.20 for a minus. */
+const MONEY_FORMAT = '"₱"#,##0.00;-"₱"#,##0.00';
 const MUTED_TEXT_COLOR = 'FF667085';
 const LAST_COLUMN = 10;
 
@@ -132,48 +132,54 @@ function addUtilitySection(sheet: Worksheet, startRow: number, line: SoaUtilityL
   sectionTitle(sheet, startRow, line.label, tint);
 
   const headerRow = startRow + 1;
-  const headers = [
-    'COVERED PERIOD',
-    'PRESENT READING',
-    'PREVIOUS READING',
-    'CONSUMED',
-    'MULTIPLIER',
-    'TOTAL',
-    `ADMIN FEE (${percentLabel(line.adminFeeRate)})`,
-    `VAT (${percentLabel(line.vatRate)})`,
-    `WHT (${percentLabel(line.whtRate)})`,
-    'NET DUE',
-  ];
-  headers.forEach((header, column) => {
-    const cell = sheet.getCell(headerRow, column + 1);
-    cell.value = header;
-    cell.font = { bold: true, size: 8.5 };
-    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-  });
-  borderRow(sheet, headerRow);
-
   const dataRow = headerRow + 1;
-  const values: (string | number)[] = [
-    line.coveredPeriod,
-    Number(line.presentReading),
-    Number(line.previousReading),
-    Number(line.consumed),
-    Number(line.multiplier),
-    Number(line.total),
-    Number(line.adminFee),
-    Number(line.vat),
-    Number(line.wht),
-    Number(line.netDue),
+  const columns: { header: string; value: string | number; from: number; to: number; money?: boolean }[] = [
+    { header: 'COVERED PERIOD', value: line.coveredPeriod, from: 1, to: 3 },
+    { header: 'PRESENT READING', value: Number(line.presentReading), from: 4, to: 5 },
+    { header: 'PREVIOUS READING', value: Number(line.previousReading), from: 6, to: 7 },
+    { header: 'CONSUMED', value: Number(line.consumed), from: 8, to: 8 },
+    { header: 'RATE', value: Number(line.multiplier), from: 9, to: 9 },
+    { header: 'NET DUE', value: Number(line.netDue), from: 10, to: 10, money: true },
   ];
-  values.forEach((value, column) => {
-    const cell = sheet.getCell(dataRow, column + 1);
-    cell.value = value;
-    cell.font = { size: 9, bold: column === values.length - 1 };
-    cell.alignment = { horizontal: column === 0 ? 'left' : 'right' };
-    if (typeof value === 'number' && column >= 5) cell.numFmt = MONEY_FORMAT;
-  });
+  for (const column of columns) {
+    if (column.to > column.from) {
+      sheet.mergeCells(headerRow, column.from, headerRow, column.to);
+      sheet.mergeCells(dataRow, column.from, dataRow, column.to);
+    }
+    const header = sheet.getCell(headerRow, column.from);
+    header.value = column.header;
+    header.font = { bold: true, size: 8.5 };
+    header.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+
+    const cell = sheet.getCell(dataRow, column.from);
+    cell.value = column.value;
+    cell.font = { size: 9, bold: column.money === true };
+    cell.alignment = { horizontal: column.from === 1 ? 'left' : 'right' };
+    if (column.money) cell.numFmt = MONEY_FORMAT;
+  }
+  borderRow(sheet, headerRow);
   borderRow(sheet, dataRow);
-  return dataRow + 1;
+  return addUtilityBreakdown(sheet, dataRow + 1, line.breakdown);
+}
+
+/** The bill's charge lines under its readings, one per row, amounts in pesos. */
+function addUtilityBreakdown(sheet: Worksheet, startRow: number, breakdown: SoaUtilityLine['breakdown']): number {
+  breakdown.forEach((item, index) => {
+    const rowNo = startRow + index;
+    const isTotal = item.label === 'Total';
+    sheet.mergeCells(rowNo, 1, rowNo, LAST_COLUMN - 1);
+    const label = sheet.getCell(rowNo, 1);
+    label.value = item.label;
+    label.font = { size: 9, bold: isTotal };
+    label.alignment = { indent: 1 };
+
+    const amount = sheet.getCell(rowNo, LAST_COLUMN);
+    amount.value = Number(item.amount);
+    amount.numFmt = MONEY_FORMAT;
+    amount.font = { size: 9, bold: isTotal };
+    amount.alignment = { horizontal: 'right' };
+  });
+  return startRow + breakdown.length;
 }
 
 function addFlatSection(sheet: Worksheet, startRow: number, line: SoaFlatLine, index: number): number {
@@ -287,11 +293,6 @@ function addFooterBlock(sheet: Worksheet, startRow: number, preparedBy: string):
   receivedCaption.value = 'Received by / Date';
   receivedCaption.alignment = { horizontal: 'center' };
   receivedCaption.font = { size: 8.5, italic: true };
-}
-
-function percentLabel(rate: string): string {
-  const value = Number(rate) * 100;
-  return `${Number.isInteger(value) ? value : value.toFixed(1)}%`;
 }
 
 function borderRow(sheet: Worksheet, rowNo: number): void {

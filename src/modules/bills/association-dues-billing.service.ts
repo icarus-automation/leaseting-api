@@ -5,12 +5,23 @@ import { BillType, PricingBasis, Prisma, PropertyMode } from '@prisma/client';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { PrismaService } from '../../core/database/prisma.service';
-import { withTenantContext } from '../../core/database/tenant-context';
+import { TenantClient, withTenantContext } from '../../core/database/tenant-context';
 import { ownershipBillSource } from './bill-source';
 import { addDaysUtc, candidatePeriods, monthKey, rentDueDate } from './billing-period.util';
 
 export interface AssociationDuesRunResult {
   created: number;
+  skipped: number;
+}
+
+/** What a dues run started now would do, without doing it. */
+export interface AssociationDuesRunPreview {
+  /** Association dues bills the run would create. */
+  count: number;
+}
+
+interface PendingDuesBills {
+  rows: Prisma.BillCreateManyInput[];
   skipped: number;
 }
 
@@ -69,6 +80,23 @@ export class AssociationDuesBillingService implements OnApplicationBootstrap {
     scope: PropertyScope = PropertyScope.ALL,
   ): Promise<AssociationDuesRunResult> {
     const db = withTenantContext(this.prisma, organizationId);
+    const { rows, skipped } = await this.pendingBills(db, organizationId, scope);
+    if (rows.length === 0) return { created: 0, skipped };
+    const result = await db.bill.createMany({ data: rows, skipDuplicates: true });
+    return { created: result.count, skipped: skipped + (rows.length - result.count) };
+  }
+
+  /** How many bills a run started now would create. Reads only, with the run's own selection and skips. */
+  async previewForOrganization(
+    organizationId: string,
+    scope: PropertyScope = PropertyScope.ALL,
+  ): Promise<AssociationDuesRunPreview> {
+    const { rows } = await this.pendingBills(withTenantContext(this.prisma, organizationId), organizationId, scope);
+    return { count: rows.length };
+  }
+
+  /** The dues bills due within the lead window that no earlier bill already covers. */
+  private async pendingBills(db: TenantClient, organizationId: string, scope: PropertyScope): Promise<PendingDuesBills> {
     const today = dateOnlyToday();
     const horizon = addDaysUtc(today, GENERATION_LEAD_DAYS);
     const periods = candidatePeriods(today);
@@ -98,7 +126,7 @@ export class AssociationDuesBillingService implements OnApplicationBootstrap {
         },
       },
     });
-    if (ownerships.length === 0) return { created: 0, skipped: 0 };
+    if (ownerships.length === 0) return { rows: [], skipped: 0 };
 
     const existing = await db.bill.findMany({
       where: {
@@ -144,9 +172,7 @@ export class AssociationDuesBillingService implements OnApplicationBootstrap {
       }
     }
 
-    if (rows.length === 0) return { created: 0, skipped };
-    const result = await db.bill.createMany({ data: rows, skipDuplicates: true });
-    return { created: result.count, skipped: skipped + (rows.length - result.count) };
+    return { rows, skipped };
   }
 
   private amountFor(

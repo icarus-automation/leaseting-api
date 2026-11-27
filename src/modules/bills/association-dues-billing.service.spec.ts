@@ -129,4 +129,34 @@ describe('AssociationDuesBillingService.runForOrganization', () => {
     const concurrent = setup({ createdCount: 0 });
     expect(await concurrent.service.runForOrganization('org-1')).toEqual({ created: 0, skipped: 1 });
   });
+
+  it('previews the count the run would create, skips billed periods, and writes nothing', async () => {
+    const perSqm = owner({
+      id: 'ownership-2',
+      unit: {
+        floorAreaSqm: new Prisma.Decimal(40),
+        property: {
+          duesPricingBasis: PricingBasis.PER_SQM,
+          duesAmount: null,
+          duesRatePerSqm: new Prisma.Decimal(55),
+          duesDueDay: 10,
+        },
+      },
+    });
+    const unpriced = owner({
+      id: 'ownership-3',
+      unit: {
+        floorAreaSqm: null,
+        property: { duesPricingBasis: PricingBasis.PER_SQM, duesAmount: null, duesRatePerSqm: null, duesDueDay: 10 },
+      },
+    });
+    const billed = [{ ownershipId: 'ownership-1', billingPeriod: new Date('2026-07-01') }];
+
+    const preview = setup({ ownerships: [owner(), perSqm, unpriced], existing: billed });
+    expect(await preview.service.previewForOrganization('org-1')).toEqual({ count: 1 });
+    expect(preview.createMany).not.toHaveBeenCalled();
+
+    const run = setup({ ownerships: [owner(), perSqm, unpriced], existing: billed });
+    expect(await run.service.runForOrganization('org-1')).toEqual({ created: 1, skipped: 1 });
+  });
 });

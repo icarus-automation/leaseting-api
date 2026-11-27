@@ -154,3 +154,53 @@ describe('RentBillingService.runForOrganization', () => {
     expect(result).toEqual({ created: 0, skipped: 1 });
   });
 });
+
+describe('RentBillingService.previewForOrganization', () => {
+  const setup = (options: {
+    today: string;
+    leases: LeaseRow[];
+    existingBills?: { leaseId: string; dueDate: Date }[];
+  }) => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(`${options.today}T04:00:00Z`));
+    const createMany = jest.fn().mockImplementation(({ data }: { data: unknown[] }) => ({ count: data.length }));
+    const prisma = {
+      lease: { findMany: jest.fn().mockResolvedValue(options.leases) },
+      bill: { findMany: jest.fn().mockResolvedValue(options.existingBills ?? []), createMany },
+    } as unknown as PrismaService;
+    return { service: new RentBillingService(prisma), createMany };
+  };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('counts the bills the run would create and writes nothing', async () => {
+    const options = {
+      today: '2026-07-28',
+      leases: [
+        lease({ id: 'early-due', dueDay: 3, startDate: new Date('2026-07-01') }),
+        lease({ id: 'not-yet', dueDay: 20, startDate: new Date('2026-07-01') }),
+      ],
+    };
+    const preview = setup(options);
+    expect(await preview.service.previewForOrganization('org-1')).toEqual({ count: 3 });
+    expect(preview.createMany).not.toHaveBeenCalled();
+
+    const run = setup(options);
+    expect((await run.service.runForOrganization('org-1')).created).toBe(3);
+  });
+
+  it('leaves out months already billed, like the run does', async () => {
+    const { service } = setup({
+      today: '2026-07-08',
+      leases: [lease({ startDate: new Date('2026-07-01') })],
+      existingBills: [{ leaseId: 'lease-1', dueDate: new Date('2026-07-15') }],
+    });
+
+    expect(await service.previewForOrganization('org-1')).toEqual({ count: 0 });
+  });
+
+  it('is zero when there are no active leases', async () => {
+    const { service } = setup({ today: '2026-07-08', leases: [] });
+
+    expect(await service.previewForOrganization('org-1')).toEqual({ count: 0 });
+  });
+});

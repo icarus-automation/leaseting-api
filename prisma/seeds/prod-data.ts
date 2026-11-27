@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
@@ -38,6 +38,7 @@ import {
   DEMO_RENT_PATTERNS,
   ProviderCycle,
   SeedContext,
+  UtilityTaxes,
   billMonths,
   billingPeriodsThrough,
   billUtility,
@@ -207,6 +208,10 @@ const ELECTRICITY_CYCLES: ProviderCycle[] = [
 ];
 
 const SEED_MAYA_QR_PATH = join(process.cwd(), 'prisma', 'seeds', 'assets', 'maya-qr.png');
+
+/** Maria's seeded Valid ID: a plainly marked sample PDF that prod.ts uploads to this key. */
+export const SEED_VALID_ID_KEY = 'resident-documents/seed-valid-id.pdf';
+export const SEED_VALID_ID_PATH = join(process.cwd(), 'prisma', 'seeds', 'assets', 'seed-valid-id.pdf');
 
 const SEED_BDO_ACCOUNT = { accountName: 'Brickstone Boarding House', accountNumber: '0034 5678 9012' };
 const SEED_USDT_WALLET = { network: 'TRC20', walletAddress: 'TQ5n8Lxk2VbP7sWm3hRfYd9cJ1aE6uZoKt' };
@@ -477,6 +482,7 @@ export async function seedProdData(): Promise<void> {
       previousReading: number,
       presentReading: number,
       paid: boolean,
+      taxes?: UtilityTaxes,
     ) => {
       const settledOn = addDaysUtc(rentDueDate(period, lease.dueDay), -1);
       return billUtility(
@@ -484,7 +490,7 @@ export async function seedProdData(): Promise<void> {
         lease,
         BillType.ELECTRICITY,
         period,
-        electricity(...usagePeriod(period), previousReading, presentReading, cycle),
+        electricity(...usagePeriod(period), previousReading, presentReading, cycle, taxes),
         paid && settledOn <= today ? settledOn : undefined,
       );
     };
@@ -682,6 +688,8 @@ export async function seedProdData(): Promise<void> {
       { method: PaymentMethod.ONLINE, destinationId: maya.id, referenceNo: 'MAYA-ACE001' },
     );
     const acePeriod = periodOf(demoRentDueDates.ace);
+    // Ace's bill shows every line: usage, the 5% admin fee, then 12% VAT and 2%
+    // withholding, both on the whole charge (usage plus fee).
     await billElectricity(
       aceLease,
       acePeriod,
@@ -689,6 +697,7 @@ export async function seedProdData(): Promise<void> {
       3391,
       3534,
       false,
+      { vatRate: 0.12, whtRate: 0.02, taxBasis: 'WHOLE_CHARGE' },
     );
     await billUtility(
       ctx,
@@ -937,10 +946,10 @@ async function seedOpeningAuditEvents(
     data: {
       organizationId,
       residentId: maria.id,
-      fileKey: 'resident-documents/seed-valid-id.pdf',
+      fileKey: SEED_VALID_ID_KEY,
       fileName: 'maria-santos-valid-id.pdf',
       mimeType: 'application/pdf',
-      sizeBytes: 18432,
+      sizeBytes: (await stat(SEED_VALID_ID_PATH)).size,
       label: 'Valid ID',
       createdAt: daysBefore(today, 11),
     },

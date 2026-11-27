@@ -1,5 +1,3 @@
-import { Readable } from 'node:stream';
-
 import { NotFoundException } from '@nestjs/common';
 import { AuditAction, AuditTargetType } from '@prisma/client';
 
@@ -105,39 +103,33 @@ describe('ResidentDocumentsService', () => {
     expect(storage.getObject).not.toHaveBeenCalled();
   });
 
-  it('writes the view before streaming, and a download as its own action', async () => {
+  it('records the view and hands back the object to stream, and a download as its own action', async () => {
     client.residentDocument.findFirst.mockResolvedValue(document);
-    const steps: string[] = [];
-    audit.record.mockImplementation(() => {
-      steps.push('record');
-      return Promise.resolve();
-    });
-    storage.getObject.mockImplementation(() => {
-      steps.push('read');
-      return Promise.resolve({
-        stream: Readable.from(Buffer.from('hello')),
-        contentType: 'application/pdf',
-        contentLength: 5,
-      });
-    });
 
     const viewed = await service.openResidentDocument('doc-1', actor, false);
 
-    expect(steps).toEqual(['record', 'read']);
     expect(audit.record.mock.calls[0][1]).toMatchObject({
       action: AuditAction.RESIDENT_DOCUMENT_VIEWED,
       target: { type: AuditTargetType.RESIDENT_DOCUMENT, id: 'doc-1', label: 'Lease contract' },
       propertyId: 'property-1',
       after: { label: 'Lease contract', fileName: 'Contract.pdf' },
     });
-    expect(viewed.mimeType).toBe('application/pdf');
-    expect(documentContentDisposition(viewed.fileName, false)).toBe('inline; filename="Contract.pdf"');
-    await expect(streamText(viewed.stream)).resolves.toBe('hello');
+    expect(viewed).toEqual({ fileKey: document.fileKey, fileName: 'Contract.pdf' });
+    // The controller streams the object, so the service never reads it.
+    expect(storage.getObject).not.toHaveBeenCalled();
 
     await service.openResidentDocument('doc-1', actor, true);
 
     expect(audit.record.mock.calls[1][1]).toMatchObject({ action: AuditAction.RESIDENT_DOCUMENT_DOWNLOADED });
-    expect(documentContentDisposition(document.fileName, true)).toBe('attachment; filename="Contract.pdf"');
+  });
+
+  it('names the file inline or as an attachment, and keeps non-ASCII names valid in the header', () => {
+    expect(documentContentDisposition('Contract.pdf', false)).toBe('inline; filename="Contract.pdf"');
+    expect(documentContentDisposition('Contract.pdf', true)).toBe('attachment; filename="Contract.pdf"');
+    expect(documentContentDisposition('ID "front"\r\n.pdf', false)).toBe('inline; filename="ID front.pdf"');
+    expect(documentContentDisposition('María – ID.pdf', true)).toBe(
+      `attachment; filename="Mar_a _ ID.pdf"; filename*=UTF-8''Mar%C3%ADa%20%E2%80%93%20ID.pdf`,
+    );
   });
 
   it('returns no bytes when the view could not be recorded', async () => {
@@ -184,13 +176,3 @@ describe('ResidentDocumentsService', () => {
     expect(storage.deleteObject).not.toHaveBeenCalled();
   });
 });
-
-function streamText(stream: Readable): Promise<string> {
-  stream.setEncoding('utf8');
-  const chunks: string[] = [];
-  return new Promise((resolve, reject) => {
-    stream.on('data', (chunk: string) => chunks.push(chunk));
-    stream.on('end', () => resolve(chunks.join('')));
-    stream.on('error', reject);
-  });
-}

@@ -153,6 +153,44 @@ describe('SoaService.generateSoa', () => {
     expect(statement.lease).toBeNull();
   });
 
+  it('itemizes a utility bill from the amounts stored on it, not from its rates', async () => {
+    client.lease.findFirst.mockResolvedValue(leaseRow(null));
+    client.bill.findMany.mockResolvedValue([utilityBill([])]);
+
+    await service.generateSoa('lease-1', { billIds: ['bill-1'], sendSms: false }, 'Ada Lovelace');
+
+    expect(storedLines()[0]).toEqual({
+      kind: 'utility',
+      label: 'Electricity',
+      coveredPeriod: '2026-07-01 to 2026-07-31',
+      previousReading: '3391.00',
+      presentReading: '3534.00',
+      consumed: '143.00',
+      multiplier: '12.91',
+      breakdown: [
+        { label: 'Subtotal', amount: '1846.13' },
+        { label: 'Admin fee', amount: '92.31' },
+        { label: 'VAT (12%)', amount: '232.61' },
+        { label: 'Total', amount: '2171.05' },
+      ],
+      netDue: '2171.05',
+    });
+  });
+
+  it('adds what is already paid as a minus under a partly paid utility bill', async () => {
+    client.lease.findFirst.mockResolvedValue(leaseRow(null));
+    client.bill.findMany.mockResolvedValue([utilityBill([new Prisma.Decimal('1000')])]);
+
+    await service.generateSoa('lease-1', { billIds: ['bill-1'], sendSms: false }, 'Ada Lovelace');
+
+    const [line] = storedLines();
+    expect(line.kind === 'utility' && line.breakdown.slice(-2)).toEqual([
+      { label: 'Total', amount: '2171.05' },
+      { label: 'Paid', amount: '-1000.00' },
+    ]);
+    expect(line.netDue).toBe('1171.05');
+  });
+
   function storedLines(): SoaLine[] {
     const [call] = client.soaStatement.create.mock.calls as [[{ data: { lines: SoaLine[] } }]];
     return call[0].data.lines;
@@ -170,6 +208,37 @@ function leaseRow(rentCharges: Prisma.JsonValue | null) {
       contactNo: '09171234567',
     },
     unit: { unitNo: 'B2', property: { name: 'Sunset Residences' } },
+  };
+}
+
+/**
+ * Stored rates that would work out differently today (VAT on usage alone would
+ * be 221.54), so the line can only match by reading the stored amounts.
+ */
+function utilityBill(payments: Prisma.Decimal[]) {
+  return {
+    id: 'bill-1',
+    type: BillType.ELECTRICITY,
+    amount: new Prisma.Decimal('2171.05'),
+    dueDate: new Date('2026-08-31'),
+    notes: null,
+    utilityDetail: {
+      periodFrom: '2026-07-01',
+      periodTo: '2026-07-31',
+      previousReading: '3391.00',
+      presentReading: '3534.00',
+      multiplier: '12.91',
+      adminFeeRate: '0.05',
+      vatRate: '0.12',
+      taxBasis: 'WHOLE_CHARGE',
+      whtRate: '0',
+      consumed: '143.00',
+      subtotal: '1846.13',
+      adminFee: '92.31',
+      vat: '232.61',
+      wht: '0.00',
+    },
+    payments: payments.map((amount) => ({ amount })),
   };
 }
 

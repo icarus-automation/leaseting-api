@@ -12,23 +12,12 @@ import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { SmsService } from '../../core/sms/sms.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
-import { UTILITY_BILL_TYPES } from '../bills/utility-detail.util';
+import { UTILITY_BILL_TYPES, type StoredUtilityDetail, utilityChargeLines } from '../bills/utility-detail.util';
 import { FilterSoaDTO } from './dto/filter-soa.dto';
 import { GenerateSoaDTO } from './dto/generate-soa.dto';
 import { SoaLine, buildSoaWorkbook } from './soa-workbook.util';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-
-interface StoredUtilityDetail {
-  periodFrom: string;
-  periodTo: string;
-  previousReading: string;
-  presentReading: string;
-  multiplier: string;
-  adminFeeRate?: string;
-  vatRate: string;
-  whtRate: string;
-}
 
 export interface SoaResponse {
   id: string;
@@ -180,27 +169,19 @@ export class SoaService {
       const dueDate = formatDate(bill.dueDate);
       const detail = bill.utilityDetail as StoredUtilityDetail | null;
       if (detail && UTILITY_BILL_TYPES.includes(bill.type)) {
-        const adminFeeRate = detail.adminFeeRate ?? '0';
-        const consumed = new Prisma.Decimal(detail.presentReading).minus(detail.previousReading);
-        const total = consumed.times(detail.multiplier).toDecimalPlaces(2);
-        const adminFee = total.times(adminFeeRate).toDecimalPlaces(2);
-        const vat = total.times(detail.vatRate).toDecimalPlaces(2);
-        const wht = total.times(detail.whtRate).toDecimalPlaces(2);
+        // The bill's own stored amounts, never worked out again from rates.
+        const chargeLines = utilityChargeLines(detail, bill.amount);
         return {
           kind: 'utility',
           label,
           coveredPeriod: `${formatDate(new Date(detail.periodFrom))} to ${formatDate(new Date(detail.periodTo))}`,
           previousReading: detail.previousReading,
           presentReading: detail.presentReading,
-          consumed: consumed.toFixed(2),
+          consumed: new Prisma.Decimal(detail.presentReading).minus(detail.previousReading).toFixed(2),
           multiplier: detail.multiplier,
-          total: total.toFixed(2),
-          adminFeeRate,
-          adminFee: adminFee.toFixed(2),
-          vatRate: detail.vatRate,
-          vat: vat.toFixed(2),
-          whtRate: detail.whtRate,
-          wht: wht.toFixed(2),
+          breakdown: paid.isZero() || chargeLines.length === 0
+            ? chargeLines
+            : [...chargeLines, { label: 'Paid', amount: paid.negated().toFixed(2) }],
           netDue: balance.toFixed(2),
         };
       }

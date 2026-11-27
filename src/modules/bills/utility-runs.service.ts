@@ -12,11 +12,7 @@ import { leaseBillSource, ownershipBillSource } from './bill-source';
 import { rentDueDate } from './billing-period.util';
 import { CreateUtilityRunDTO, PreviewUtilityRunDTO } from './dto/utility-run.dto';
 import { UtilityDetailDTO } from './dto/utility-detail.dto';
-import {
-  assertUtilityBillType,
-  computeUtilityBreakdown,
-  toUtilityDetailJson,
-} from './utility-detail.util';
+import { assertUtilityBillType, utilityBillFields } from './utility-detail.util';
 
 interface UtilityRunIdentity {
   leaseId?: string;
@@ -189,12 +185,13 @@ export class UtilityRunsService {
           multiplier: rate.perUnit,
           adminFeeRate: body.adminFeeRate,
           vatRate: body.vatRate,
+          taxBasis: body.taxBasis,
           whtRate: body.whtRate,
           totalBillAmount: rate.derived ? body.totalBillAmount : undefined,
           totalConsumption: rate.derived ? body.totalConsumption : undefined,
         });
-        const breakdown = computeUtilityBreakdown(detail);
-        if (breakdown.netDue.lessThanOrEqualTo(0)) {
+        const { amount, utilityDetail } = utilityBillFields(detail);
+        if (amount.lessThanOrEqualTo(0)) {
           skipped.push({
             ...accountIdentity(account),
             unitNo: account.unit.unitNo,
@@ -208,14 +205,14 @@ export class UtilityRunsService {
             organizationId,
             ...(account.kind === 'lease' ? leaseBillSource(account) : ownershipBillSource(account)),
             type: body.type,
-            amount: breakdown.netDue,
+            amount,
             dueDate: rentDueDate(billingPeriod, account.dueDay),
             billingPeriod,
-            utilityDetail: toUtilityDetailJson(detail),
+            utilityDetail,
           },
         });
         created += 1;
-        totalAmount = totalAmount.plus(breakdown.netDue);
+        totalAmount = totalAmount.plus(amount);
       }
 
       return { created, skipped, totalAmount: totalAmount.toFixed(2) };

@@ -59,6 +59,9 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'POST /ownerships/:ownershipId/bills': ['owner', 'admin', 'member'],
   'POST /ownerships/:ownershipId/soa': ['owner', 'admin', 'member'],
   'POST /bills/dues-run': ['owner', 'admin', 'member'],
+  // Read-only counts for the rent and dues runs, open to whoever may start them.
+  'GET /bills/rent-run/preview': ['owner', 'admin', 'member'],
+  'GET /bills/dues-run/preview': ['owner', 'admin', 'member'],
   // The guard lets staff through. The service keeps sell, renew, and plate check
   // to a parking attendant or someone holding the matching permission.
   'POST /parking-passes': ['owner', 'admin', 'member', 'parking_attendant'],

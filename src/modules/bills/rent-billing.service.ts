@@ -6,12 +6,23 @@ import { dateOnlyToday } from '../../common/utils/date.util';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { PrismaService } from '../../core/database/prisma.service';
-import { withTenantContext } from '../../core/database/tenant-context';
+import { TenantClient, withTenantContext } from '../../core/database/tenant-context';
 import { leaseBillSource } from './bill-source';
 import { addDaysUtc, candidatePeriods, monthKey, rentDueDate } from './billing-period.util';
 
 export interface RentRunResult {
   created: number;
+  skipped: number;
+}
+
+/** What a rent run started now would do, without doing it. */
+export interface RentRunPreview {
+  /** Rent bills the run would create. */
+  count: number;
+}
+
+interface PendingRentBills {
+  rows: Prisma.BillCreateManyInput[];
   skipped: number;
 }
 
@@ -68,6 +79,23 @@ export class RentBillingService implements OnApplicationBootstrap {
   /** `scope` narrows a run someone starts by hand to their own properties. */
   async runForOrganization(organizationId: string, scope: PropertyScope = PropertyScope.ALL): Promise<RentRunResult> {
     const db = withTenantContext(this.prisma, organizationId);
+    const { rows, skipped } = await this.pendingBills(db, organizationId, scope);
+    if (rows.length === 0) return { created: 0, skipped };
+    const result = await db.bill.createMany({ data: rows, skipDuplicates: true });
+    return { created: result.count, skipped: skipped + (rows.length - result.count) };
+  }
+
+  /** How many bills a run started now would create. Reads only, with the run's own selection and skips. */
+  async previewForOrganization(
+    organizationId: string,
+    scope: PropertyScope = PropertyScope.ALL,
+  ): Promise<RentRunPreview> {
+    const { rows } = await this.pendingBills(withTenantContext(this.prisma, organizationId), organizationId, scope);
+    return { count: rows.length };
+  }
+
+  /** The rent bills due within the lead window that no earlier bill already covers. */
+  private async pendingBills(db: TenantClient, organizationId: string, scope: PropertyScope): Promise<PendingRentBills> {
     const today = dateOnlyToday();
     const horizon = addDaysUtc(today, GENERATION_LEAD_DAYS);
     const periods = candidatePeriods(today);
@@ -76,7 +104,7 @@ export class RentBillingService implements OnApplicationBootstrap {
       where: scope.leaseWhere(activeLeaseFilter(today)),
       select: { id: true, residentId: true, monthlyRent: true, dueDay: true, startDate: true, endDate: true },
     });
-    if (leases.length === 0) return { created: 0, skipped: 0 };
+    if (leases.length === 0) return { rows: [], skipped: 0 };
 
     const existing = await db.bill.findMany({
       where: {
@@ -112,8 +140,6 @@ export class RentBillingService implements OnApplicationBootstrap {
       }
     }
 
-    if (rows.length === 0) return { created: 0, skipped };
-    const result = await db.bill.createMany({ data: rows, skipDuplicates: true });
-    return { created: result.count, skipped: skipped + (rows.length - result.count) };
+    return { rows, skipped };
   }
 }

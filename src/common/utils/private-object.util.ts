@@ -19,10 +19,15 @@ export function isPrivateMediaKey(key: string): boolean {
   return PRIVATE_MEDIA_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
+/**
+ * Pipes a private object to the response. A missing object is a 404, and
+ * `headers` (such as Content-Disposition) are set only once the object exists.
+ */
 export async function streamPrivateObject(
   storage: R2StorageService,
   key: string,
   res: Response,
+  headers: Record<string, string> = {},
 ): Promise<void> {
   const obj = await storage.getObject(key);
   if (!obj) throw new NotFoundException('File not found');
@@ -31,6 +36,7 @@ export async function streamPrivateObject(
     'Content-Type': obj.contentType,
     'Content-Length': obj.contentLength.toString(),
     'Cache-Control': PRIVATE_OBJECT_CACHE,
+    ...headers,
   });
   await pipeline(obj.stream, res);
 }

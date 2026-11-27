@@ -283,6 +283,31 @@ describe('BillsService', () => {
 
       expect(client.bill.update).toHaveBeenCalled();
     });
+
+    it('re-stores the breakdown for an edited reading, keeping the tax basis the bill was billed with', async () => {
+      client.bill.findFirst.mockResolvedValue({
+        ...unpaidOn(BillType.WATER),
+        utilityDetail: { taxBasis: 'ADMIN_FEE', vatRate: '0.12' },
+      });
+      client.bill.update.mockResolvedValue({ ...listRow, type: BillType.WATER });
+
+      await service.updateBill('bill-1', {
+        utilityDetail: {
+          periodFrom: '2026-10-01',
+          periodTo: '2026-10-31',
+          previousReading: 520,
+          presentReading: 590,
+          multiplier: 13,
+          adminFeeRate: 0.1,
+          vatRate: 0.12,
+          whtRate: 0.02,
+        },
+      });
+
+      const [[{ data }]] = client.bill.update.mock.calls as [[{ data: { amount: Prisma.Decimal; utilityDetail: Record<string, string> } }]];
+      expect(data.amount.toFixed(2)).toBe('1010.10');
+      expect(data.utilityDetail).toMatchObject({ taxBasis: 'ADMIN_FEE', subtotal: '910.00', adminFee: '91.00', vat: '10.92', wht: '1.82' });
+    });
   });
 
   describe('deleteBill', () => {

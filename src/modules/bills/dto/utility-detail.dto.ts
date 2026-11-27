@@ -1,5 +1,7 @@
 import { Type } from 'class-transformer';
-import { IsDateString, IsNumber, IsOptional, IsPositive, Max, Min } from 'class-validator';
+import { IsDateString, IsIn, IsNumber, IsOptional, IsPositive, Max, Min } from 'class-validator';
+
+import { UTILITY_TAX_BASES, type UtilityTaxBasis } from '../utility-detail.util';
 
 export class UtilityDetailDTO {
   @IsDateString()
@@ -36,6 +38,11 @@ export class UtilityDetailDTO {
   @Min(0)
   @Max(1)
   vatRate: number = 0;
+
+  /** What VAT and withholding are charged on. Left out, a new bill uses the whole charge and an edit keeps the bill's own basis. */
+  @IsOptional()
+  @IsIn(UTILITY_TAX_BASES)
+  taxBasis?: UtilityTaxBasis;
 
   @IsOptional()
   @Type(() => Number)

@@ -7,9 +7,10 @@ import { LateFeePostingService, LateFeeRunResult } from '../late-fees/late-fee-p
 import { CreateUtilityRunDTO, PreviewUtilityRunDTO } from './dto/utility-run.dto';
 import {
   AssociationDuesBillingService,
+  AssociationDuesRunPreview,
   AssociationDuesRunResult,
 } from './association-dues-billing.service';
-import { RentBillingService, RentRunResult } from './rent-billing.service';
+import { RentBillingService, RentRunPreview, RentRunResult } from './rent-billing.service';
 import { UtilityRunPreviewRow, UtilityRunResult, UtilityRunsService } from './utility-runs.service';
 
 @Controller()
@@ -23,11 +24,31 @@ export class BillingRunsController {
     private readonly propertyScope: PropertyScopeService,
   ) {}
 
+  /** How many rent bills `POST bills/rent-run` would create now, for the caller's properties. Creates nothing. */
+  @Get('bills/rent-run/preview')
+  @RequirePermission('bills:manage')
+  async previewRentBilling(): Promise<RentRunPreview> {
+    return this.rentBilling.previewForOrganization(
+      this.tenantPrisma.organizationId,
+      await this.propertyScope.resolve(),
+    );
+  }
+
   /** Bills the caller's properties only; the nightly run covers every property. */
   @Post('bills/rent-run')
   @RequirePermission('bills:manage')
   async runRentBilling(): Promise<RentRunResult> {
     return this.rentBilling.runForOrganization(this.tenantPrisma.organizationId, await this.propertyScope.resolve());
+  }
+
+  /** How many dues bills `POST bills/dues-run` would create now, for the caller's properties. Creates nothing. */
+  @Get('bills/dues-run/preview')
+  @RequirePermission('bills:manage')
+  async previewAssociationDuesBilling(): Promise<AssociationDuesRunPreview> {
+    return this.associationDuesBilling.previewForOrganization(
+      this.tenantPrisma.organizationId,
+      await this.propertyScope.resolve(),
+    );
   }
 
   /** Bills condo owners in the caller's properties; the nightly run covers every property. */

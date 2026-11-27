@@ -48,7 +48,7 @@ export const KIT_APP_PAGES: readonly KitAppPage[] = [
     title: 'Bills',
     route: '/bills',
     allOf: ['bills:view'],
-    use: 'bills and payments. The New bill button adds one bill; Billing tools holds the utility run and SOA',
+    use: 'bills and payments. The New bill button adds one bill; the Generate menu holds the utility run, rent bills, association dues and the statement of account',
   },
   {
     title: 'Work Orders',

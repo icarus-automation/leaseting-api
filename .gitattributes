@@ -2,3 +2,6 @@
 # the shebang unparseable and the container exits with "no such file or directory".
 *.sh text eol=lf
 Dockerfile text eol=lf
+
+# Seed PDFs are plain ASCII, so a CRLF checkout would shift their xref byte offsets.
+*.pdf binary

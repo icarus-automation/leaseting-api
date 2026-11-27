@@ -4,10 +4,7 @@ import { leaseBillSource, ownershipBillSource } from '../../src/modules/bills/bi
 import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.util';
 import { ReminderBill, buildReminderBody } from '../../src/modules/bills/payment-reminders.service';
 import { UtilityDetailDTO } from '../../src/modules/bills/dto/utility-detail.dto';
-import {
-  computeUtilityBreakdown,
-  toUtilityDetailJson,
-} from '../../src/modules/bills/utility-detail.util';
+import { type UtilityTaxBasis, utilityBillFields } from '../../src/modules/bills/utility-detail.util';
 import { prisma } from '../../src/core/database/prisma.client';
 import { seedOrgParkingCatalog } from '../../src/modules/rate-plans/parking-catalog.seed';
 import { DEFAULT_PROPERTY_TYPE_NAMES } from '../../src/modules/property-types/property-type.defaults';
@@ -281,7 +278,7 @@ export async function billUtility(
   detail: UtilityDetailDTO,
   paidOn?: Date,
 ): Promise<void> {
-  const breakdown = computeUtilityBreakdown(detail);
+  const { amount, utilityDetail } = utilityBillFields(detail);
   const dueDate = rentDueDate(period, account.dueDay);
   const now = new Date();
   const readOn = addDaysUtc(dueDate, -4);
@@ -292,10 +289,10 @@ export async function billUtility(
       organizationId: ctx.organizationId,
       ...(account.sourceKind === 'ownership' ? ownershipBillSource(account) : leaseBillSource(account)),
       type,
-      amount: breakdown.netDue,
+      amount,
       dueDate,
       billingPeriod: period,
-      utilityDetail: toUtilityDetailJson(detail),
+      utilityDetail,
       status: paidOn ? BillStatus.PAID : BillStatus.UNPAID,
       paidAt: paidOn ?? null,
       createdAt,
@@ -307,7 +304,7 @@ export async function billUtility(
       data: {
         organizationId: ctx.organizationId,
         billId: bill.id,
-        amount: breakdown.netDue,
+        amount,
         paidOn: dateOnly(paidOn),
         method: PaymentMethod.CASH,
         createdAt: paidOn,
@@ -323,12 +320,20 @@ export interface ProviderCycle {
 
 const ELECTRICITY_ADMIN_FEE_RATE = 0.05;
 
+/** VAT and withholding on a utility bill, both on the same base. Seeded bills charge none unless given. */
+export interface UtilityTaxes {
+  vatRate: number;
+  whtRate: number;
+  taxBasis: UtilityTaxBasis;
+}
+
 export function electricity(
   periodFrom: Date,
   periodTo: Date,
   previousReading: number,
   presentReading: number,
   cycle: ProviderCycle,
+  taxes: UtilityTaxes = { vatRate: 0, whtRate: 0, taxBasis: 'WHOLE_CHARGE' },
 ): UtilityDetailDTO {
   return Object.assign(new UtilityDetailDTO(), {
     periodFrom: isoDay(periodFrom),
@@ -337,8 +342,7 @@ export function electricity(
     presentReading,
     multiplier: cycle.rate,
     adminFeeRate: ELECTRICITY_ADMIN_FEE_RATE,
-    vatRate: 0,
-    whtRate: 0,
+    ...taxes,
     totalBillAmount: Math.round(cycle.rate * cycle.totalConsumption * 100) / 100,
     totalConsumption: cycle.totalConsumption,
   });

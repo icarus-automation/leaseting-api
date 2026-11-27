@@ -28,8 +28,8 @@ import { PAYMENT_DESTINATION_INCLUDE, PaymentResponse, toPaymentResponse } from 
 import {
   UTILITY_BILL_TYPES,
   assertUtilityBillType,
-  computeUtilityBreakdown,
-  toUtilityDetailJson,
+  storedTaxBasis,
+  utilityBillFields,
 } from './utility-detail.util';
 import { toLeaseRentWire, type LeaseRentWire } from '../properties/rent-pricing';
 import { assertLeaseBillsType, assertOwnershipBillsType } from '../leases/lease-utility-billing.util';
@@ -154,6 +154,11 @@ function withPaymentTotals(bill: BillWithPaymentAmounts): BillListItem {
   };
 }
 
+/** A bill from a meter reading takes its amount and stored breakdown from the reading; any other bill, the amount given. */
+function billAmountFields(body: CreateBillDTO): { amount: Prisma.Decimal | number; utilityDetail?: Prisma.InputJsonObject } {
+  return body.utilityDetail ? utilityBillFields(body.utilityDetail) : { amount: body.amount };
+}
+
 function residentNameWhere(q: string): Prisma.ResidentWhereInput {
   return {
     OR: [
@@ -241,17 +246,14 @@ export class BillsService {
     assertLeaseBillsType(lease, charge.type);
 
     if (body.utilityDetail) assertUtilityBillType(charge.type);
-    const amount = body.utilityDetail ? computeUtilityBreakdown(body.utilityDetail).netDue : body.amount;
-
     return this.insertBill(lease.unit.propertyId, actor, {
       organizationId: this.tenantPrisma.organizationId,
       ...leaseBillSource(lease),
       type: charge.type,
       chargeName: charge.chargeName,
-      amount,
       dueDate: new Date(body.dueDate),
       notes: body.notes,
-      utilityDetail: body.utilityDetail ? toUtilityDetailJson(body.utilityDetail) : undefined,
+      ...billAmountFields(body),
     });
   }
 
@@ -272,16 +274,14 @@ export class BillsService {
     assertOwnershipBillsType(ownership, charge.type);
 
     if (body.utilityDetail) assertUtilityBillType(charge.type);
-    const amount = body.utilityDetail ? computeUtilityBreakdown(body.utilityDetail).netDue : body.amount;
     return this.insertBill(ownership.unit.propertyId, actor, {
       organizationId: this.tenantPrisma.organizationId,
       ...ownershipBillSource(ownership),
       type: charge.type,
       chargeName: charge.chargeName,
-      amount,
       dueDate: new Date(body.dueDate),
       notes: body.notes,
-      utilityDetail: body.utilityDetail ? toUtilityDetailJson(body.utilityDetail) : undefined,
+      ...billAmountFields(body),
     });
   }
 
@@ -411,14 +411,17 @@ export class BillsService {
     if (finalType !== existing.type && existing.lease) assertLeaseBillsType(existing.lease, finalType);
     if (finalType !== existing.type && existing.ownership) assertOwnershipBillsType(existing.ownership, finalType);
     let utilityDetail: Prisma.InputJsonObject | typeof Prisma.DbNull | undefined;
-    let amount = body.amount;
+    let amount: Prisma.Decimal | number | undefined = body.amount;
 
     if (body.utilityDetail === null) {
       utilityDetail = Prisma.DbNull;
     } else if (body.utilityDetail) {
       assertUtilityBillType(finalType);
-      utilityDetail = toUtilityDetailJson(body.utilityDetail);
-      amount = undefined;
+      // An edited reading keeps the tax basis the bill was created with unless the edit names one.
+      ({ amount, utilityDetail } = utilityBillFields({
+        ...body.utilityDetail,
+        taxBasis: body.utilityDetail.taxBasis ?? storedTaxBasis(existing.utilityDetail),
+      }));
     } else if (existing.utilityDetail !== null) {
       if (!UTILITY_BILL_TYPES.includes(finalType)) {
         utilityDetail = Prisma.DbNull;
@@ -433,7 +436,7 @@ export class BillsService {
         where: { id },
         data: {
           type: body.type,
-          amount: body.utilityDetail ? computeUtilityBreakdown(body.utilityDetail).netDue : amount,
+          amount,
           dueDate: body.dueDate ? new Date(body.dueDate) : undefined,
           notes: body.notes,
           utilityDetail,

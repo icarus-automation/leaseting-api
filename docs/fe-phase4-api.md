@@ -43,6 +43,15 @@ bills intact while future periods begin on the buyer's ownership.
 The same run also executes on application boot and nightly at 02:35 Manila
 time, matching the existing rent-run lifecycle.
 
+`GET /bills/dues-run/preview` and `GET /bills/rent-run/preview` also require
+`bills:manage`. They create nothing and return how many bills the matching run
+would create now, for the caller's properties, using the run's own selection
+and skips:
+
+```json
+{ "count": 3 }
+```
+
 ## Source-aware bills
 
 Bill list/detail responses now use one of these mutually exclusive sources:
@@ -89,6 +98,16 @@ exactly one identifier:
 Send that same identity on each `POST /bills/utility-run` row. Owner utility
 bills use the property's association-dues day as their due day. Last readings
 and monthly idempotency are scoped to the specific lease or ownership.
+
+`taxBasis` (`'WHOLE_CHARGE' | 'ADMIN_FEE'`, default `'WHOLE_CHARGE'`) sets what
+both `vatRate` and `whtRate` are charged on: usage plus admin fee, or the admin
+fee alone. A single bill from a meter reading takes the same `taxBasis` inside
+its `utilityDetail`. Each bill stores its breakdown in `utilityDetail` when it
+is created (`subtotal`, `adminFee`, `vat`, `wht`, `taxBasis`, plus the rates),
+and `amount` is the total. Staff `GET /bills/:id`
+and resident `GET /portal/bills/:id` return the same `utilityDetail`. A later
+run never rewrites it. SOA utility lines carry the same lines as
+`breakdown: { label, amount }[]`, withholding negative.
 
 ## Statements of account
 

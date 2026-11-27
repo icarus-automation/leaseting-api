@@ -1,5 +1,3 @@
-import type { Readable } from 'node:stream';
-
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { AuditAction, AuditTargetType, Prisma, ResidentDocument } from '@prisma/client';
 
@@ -22,11 +20,10 @@ export interface ResidentDocumentResponse {
   createdAt: Date;
 }
 
+/** What the file route needs to stream the object once the view is recorded. */
 export interface OpenedResidentDocument {
-  stream: Readable;
-  mimeType: string;
+  fileKey: string;
   fileName: string;
-  sizeBytes: number;
 }
 
 export function toResidentDocumentResponse(document: ResidentDocument): ResidentDocumentResponse {
@@ -95,8 +92,9 @@ export class ResidentDocumentsService {
   }
 
   /**
-   * Writes the view or download, then streams the bytes. A failed insert
-   * returns nothing: the object is read only after the event is stored.
+   * Writes the view or download and returns the object to stream. A failed
+   * insert returns nothing: the controller reads the object only after the
+   * event is stored, and a missing object is its 404.
    */
   async openResidentDocument(
     id: string,
@@ -118,14 +116,7 @@ export class ResidentDocumentsService {
       });
     });
 
-    const object = await this.storage.getObject(document.fileKey);
-    if (!object) throw new NotFoundException('Document not found');
-    return {
-      stream: object.stream,
-      mimeType: document.mimeType,
-      fileName: document.fileName,
-      sizeBytes: document.sizeBytes,
-    };
+    return { fileKey: document.fileKey, fileName: document.fileName };
   }
 
   async deleteResidentDocument(id: string, actor: AuditActor): Promise<ResidentDocumentResponse> {
@@ -159,9 +150,20 @@ export class ResidentDocumentsService {
   }
 }
 
+/**
+ * An ASCII `filename`, plus an RFC 5987 `filename*` when the name has other
+ * characters. Node refuses a header with characters outside Latin-1.
+ */
 export function documentContentDisposition(fileName: string, download: boolean): string {
-  const cleaned = fileName.replace(/[\r\n"]/g, '');
-  return `${download ? 'attachment' : 'inline'}; filename="${cleaned}"`;
+  const type = download ? 'attachment' : 'inline';
+  const cleaned = fileName.replace(/[\r\n"\\]/g, '');
+  const ascii = cleaned.replace(/[^\x20-\x7e]/g, '_');
+  if (ascii === cleaned) return `${type}; filename="${cleaned}"`;
+  return `${type}; filename="${ascii}"; filename*=UTF-8''${encodeRfc5987(cleaned)}`;
+}
+
+function encodeRfc5987(value: string): string {
+  return encodeURIComponent(value).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
 function documentLabel(document: { label: string | null; fileName: string }): string {

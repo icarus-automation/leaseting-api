@@ -183,6 +183,41 @@ describe('UtilityRunsService.createRun', () => {
     expect(first.utilityDetail['totalBillAmount']).toBe('27493.93');
   });
 
+  it('stores the breakdown with each bill, taxes on the whole charge by default', async () => {
+    const { service } = setup();
+    await service.createRun(Object.assign(basePayload(), { vatRate: 0.12, whtRate: 0.02 }));
+
+    const first = firstCreatedBill(txMock.bill.create);
+    // 136 cu.m × 145.4705 = 19,783.99; 3% fee 593.52; on the whole 20,377.51: 12% = 2,445.30, 2% = 407.55
+    expect(first.utilityDetail).toMatchObject({
+      taxBasis: 'WHOLE_CHARGE',
+      subtotal: '19783.99',
+      adminFee: '593.52',
+      vat: '2445.30',
+      wht: '407.55',
+    });
+    expect(first.amount.toFixed(2)).toBe('22415.26');
+  });
+
+  it('charges VAT and withholding on the admin fee alone when the run says so', async () => {
+    const { service } = setup();
+    await service.createRun(Object.assign(basePayload(), { vatRate: 0.12, whtRate: 0.02, taxBasis: 'ADMIN_FEE' }));
+
+    const first = firstCreatedBill(txMock.bill.create);
+    // 12% of 593.52 = 71.22; 2% of 593.52 = 11.87
+    expect(first.utilityDetail).toMatchObject({ taxBasis: 'ADMIN_FEE', vat: '71.22', wht: '11.87' });
+    expect(first.amount.toFixed(2)).toBe('20436.86');
+  });
+
+  it('stores zero extras when admin fee, VAT and withholding are left blank', async () => {
+    const { service } = setup();
+    await service.createRun(Object.assign(basePayload(), { adminFeeRate: 0, vatRate: 0, whtRate: 0 }));
+
+    const first = firstCreatedBill(txMock.bill.create);
+    expect(first.utilityDetail).toMatchObject({ subtotal: '19783.99', adminFee: '0.00', vat: '0.00', wht: '0.00' });
+    expect(first.amount.toFixed(2)).toBe('19783.99');
+  });
+
   it("raises each bill for the lease's resident, with the lease as its billing source", async () => {
     const { service } = setup();
     await service.createRun(basePayload());
