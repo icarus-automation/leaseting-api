@@ -1,10 +1,24 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { PricingBasis, Prisma, PropertyMode } from '@prisma/client';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { resolveMediaTarget, type VariantSpec } from '../../core/media/media-registry';
+import { MediaVariantService } from '../../core/media/media-variant.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { FloorsService } from './floors.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
+
+jest.mock('../../core/media/constrain-source-image', () => ({
+  constrainSourceImage: jest.fn((file: Express.Multer.File) => Promise.resolve(file)),
+}));
+
+function specFor(key: string, variant: 'map' | 'thumb'): VariantSpec {
+  const target = resolveMediaTarget(key, variant);
+  if (target.kind !== 'variant') throw new Error(`${key} has no ${variant} variant`);
+  return target.spec;
+}
+
+const flushPromises = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 describe('FloorsService', () => {
   const client = {
@@ -17,11 +31,27 @@ describe('FloorsService', () => {
     publicUrl: jest.fn((key: string | null) => (key ? `https://cdn.test/${key}` : null)),
   };
 
+  const variants = { ensureVariant: jest.fn() };
+
   const service = new FloorsService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
     propertyScopeServiceFor(),
+    variants as unknown as MediaVariantService,
   );
+
+  const uploadedKey = 'floor-plans/new-plan.jpg';
+  const planImage = {
+    buffer: Buffer.from('plan'),
+    mimetype: 'image/jpeg',
+    originalname: 'plan.jpg',
+  } as Express.Multer.File;
+
+  function expectPrebuiltVariants(key: string): void {
+    expect(variants.ensureVariant).toHaveBeenCalledTimes(2);
+    expect(variants.ensureVariant).toHaveBeenCalledWith(key, specFor(key, 'map'));
+    expect(variants.ensureVariant).toHaveBeenCalledWith(key, specFor(key, 'thumb'));
+  }
 
   const baseFloor = {
     id: 'floor-1',
@@ -34,7 +64,11 @@ describe('FloorsService', () => {
     updatedAt: new Date(),
   };
 
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    variants.ensureVariant.mockResolvedValue(Buffer.from('variant'));
+    storage.uploadObject.mockResolvedValue(uploadedKey);
+  });
 
   describe('getFloor', () => {
     it('derives per-unit display state and the legend summary', async () => {
@@ -188,11 +222,101 @@ describe('FloorsService', () => {
   });
 
   describe('createFloor', () => {
+    beforeEach(() => client.property.findFirst.mockResolvedValue({ id: 'prop-1' }));
+
     it('throws NotFound when the property does not exist', async () => {
       client.property.findFirst.mockResolvedValue(null);
 
       await expect(service.createFloor('missing', { level: 1 }, undefined)).rejects.toBeInstanceOf(NotFoundException);
       expect(storage.uploadObject).not.toHaveBeenCalled();
+    });
+
+    it('prebuilds the map and thumb variants of the uploaded plan once the floor is saved', async () => {
+      client.floor.create.mockResolvedValue({ ...baseFloor, planImageKey: uploadedKey });
+
+      const floor = await service.createFloor('prop-1', { level: 1 }, planImage);
+
+      expectPrebuiltVariants(uploadedKey);
+      expect(floor.planImageUrl).toContain(`/media/${uploadedKey}?v=map`);
+    });
+
+    it('prebuilds nothing when the floor has no plan', async () => {
+      client.floor.create.mockResolvedValue({ ...baseFloor, planImageKey: null });
+
+      await service.createFloor('prop-1', { level: 1 }, undefined);
+
+      expect(variants.ensureVariant).not.toHaveBeenCalled();
+    });
+
+    it('prebuilds nothing and removes the upload when the floor write fails', async () => {
+      client.floor.create.mockRejectedValue(new Error('write failed'));
+
+      await expect(service.createFloor('prop-1', { level: 1 }, planImage)).rejects.toThrow();
+      expect(storage.deleteObject).toHaveBeenCalledWith(uploadedKey);
+      expect(variants.ensureVariant).not.toHaveBeenCalled();
+    });
+
+    it('still resolves, and logs, when a variant build fails', async () => {
+      client.floor.create.mockResolvedValue({ ...baseFloor, planImageKey: uploadedKey });
+      variants.ensureVariant.mockRejectedValue(new Error('encode failed'));
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      await expect(service.createFloor('prop-1', { level: 1 }, planImage)).resolves.toMatchObject({ id: 'floor-1' });
+      await flushPromises();
+
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`floor floor-1 (${uploadedKey}): encode failed`));
+      warn.mockRestore();
+    });
+  });
+
+  describe('updateFloor', () => {
+    beforeEach(() => client.floor.findFirst.mockResolvedValue(baseFloor));
+
+    it('prebuilds the variants of a replacement plan', async () => {
+      client.floor.update.mockResolvedValue({ ...baseFloor, planImageKey: uploadedKey });
+
+      await service.updateFloor('floor-1', {}, planImage);
+
+      expectPrebuiltVariants(uploadedKey);
+      expect(storage.deleteObject).toHaveBeenCalledWith(baseFloor.planImageKey);
+    });
+
+    it('prebuilds nothing when no plan is uploaded', async () => {
+      client.floor.update.mockResolvedValue({ ...baseFloor, name: 'Ground' });
+
+      await service.updateFloor('floor-1', { name: 'Ground' }, undefined);
+
+      expect(variants.ensureVariant).not.toHaveBeenCalled();
+    });
+
+    it('prebuilds nothing when the plan is removed', async () => {
+      client.floor.update.mockResolvedValue({ ...baseFloor, planImageKey: null });
+
+      await service.updateFloor('floor-1', { removePlanImage: true }, undefined);
+
+      expect(variants.ensureVariant).not.toHaveBeenCalled();
+      expect(storage.deleteObject).toHaveBeenCalledWith(baseFloor.planImageKey);
+    });
+
+    it('prebuilds nothing and removes the upload when the floor write fails', async () => {
+      client.floor.update.mockRejectedValue(new Error('write failed'));
+
+      await expect(service.updateFloor('floor-1', {}, planImage)).rejects.toThrow();
+      expect(storage.deleteObject).toHaveBeenCalledWith(uploadedKey);
+      expect(variants.ensureVariant).not.toHaveBeenCalled();
+    });
+
+    it('still resolves, and logs, when a variant build fails', async () => {
+      client.floor.update.mockResolvedValue({ ...baseFloor, planImageKey: uploadedKey });
+      variants.ensureVariant.mockRejectedValue(new Error('encode failed'));
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      await expect(service.updateFloor('floor-1', {}, planImage)).resolves.toMatchObject({ id: 'floor-1' });
+      await flushPromises();
+
+      expect(warn).toHaveBeenCalledTimes(2);
+      warn.mockRestore();
     });
   });
 });

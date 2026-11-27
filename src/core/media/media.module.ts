@@ -9,5 +9,6 @@ import { MediaVariantService } from './media-variant.service';
   imports: [StorageModule],
   controllers: [MediaController],
   providers: [MediaDeliveryService, MediaVariantService],
+  exports: [MediaVariantService],
 })
 export class MediaModule {}

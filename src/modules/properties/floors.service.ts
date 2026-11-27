@@ -1,8 +1,9 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Floor, PricingBasis, Prisma } from '@prisma/client';
 
 import { constrainSourceImage } from '../../core/media/constrain-source-image';
-import { publicMediaUrl } from '../../core/media/media-registry';
+import { PUBLIC_IMAGE_VARIANTS, publicMediaUrl, resolveMediaTarget } from '../../core/media/media-registry';
+import { MediaVariantService } from '../../core/media/media-variant.service';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
@@ -49,10 +50,13 @@ export interface FloorDetail extends FloorResponse {
 
 @Injectable()
 export class FloorsService {
+  private readonly logger = new Logger(FloorsService.name);
+
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly storage: R2StorageService,
     private readonly propertyScope: PropertyScopeService,
+    private readonly variants: MediaVariantService,
   ) {}
 
   async createFloor(
@@ -81,6 +85,7 @@ export class FloorsService {
           planImageKey,
         },
       });
+      if (planImageKey) this.prebuildPlanVariants(floor.id, planImageKey);
       return this.toFloorResponse(floor);
     } catch (error) {
       if (planImageKey) await this.storage.deleteObject(planImageKey);
@@ -187,6 +192,7 @@ export class FloorsService {
       if ((planImageKey || removeExisting) && existing.planImageKey) {
         await this.storage.deleteObject(existing.planImageKey);
       }
+      if (planImageKey) this.prebuildPlanVariants(floor.id, planImageKey);
       return this.toFloorResponse(floor);
     } catch (error) {
       if (planImageKey) await this.storage.deleteObject(planImageKey);
@@ -223,4 +229,22 @@ export class FloorsService {
     };
   }
 
+  /**
+   * Encodes the plan's map and thumb variants in the background so the first view reads a cached
+   * variant instead of encoding inside `GET /media`. Never awaited: a failure only logs, and the
+   * media route still builds the variant on demand.
+   */
+  private prebuildPlanVariants(floorId: string, planImageKey: string): void {
+    for (const variant of PUBLIC_IMAGE_VARIANTS) {
+      const target = resolveMediaTarget(planImageKey, variant);
+      if (target.kind !== 'variant') continue;
+      this.variants.ensureVariant(planImageKey, target.spec).catch((error: unknown) => {
+        this.logger.warn(
+          `Could not prebuild the ${variant} plan variant for floor ${floorId} (${planImageKey}): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      });
+    }
+  }
 }
