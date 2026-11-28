@@ -7,6 +7,7 @@ import { R2StorageService } from '../../src/core/storage/r2-storage.service';
 import { seedBaseAccounts } from './accounts';
 import { seedLakeviewDemo } from './lakeview';
 import { seedMaintenanceRequestDemo } from './maintenance-requests';
+import { normalizeStoredNames } from './person-names';
 import {
   BOARDING_HOUSE,
   ORG_SLUG,
@@ -32,6 +33,8 @@ async function main(): Promise<void> {
   await uploadSeedValidId();
   await seedMaintenanceRequestDemo(ORG_SLUG, BOARDING_HOUSE);
   await seedLakeviewDemo(ORG_SLUG, BOARDING_HOUSE);
+  // Last, so names already in the database, typed before the API normalized them, are fixed in place.
+  await normalizeStoredNames();
 }
 
 main()

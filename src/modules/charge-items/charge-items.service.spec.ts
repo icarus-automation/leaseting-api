@@ -98,6 +98,25 @@ describe('ChargeItemsService', () => {
       expect(result.frequency).toBe(ChargeFrequency.MONTHLY);
     });
 
+    it('changes only the item when its default amount changes, never a lease or bill', async () => {
+      const touched = new Set<string>();
+      const models: Record<string, unknown> = { ...client, $executeRaw: jest.fn() };
+      const tx = new Proxy(models, {
+        get(target, model: string) {
+          touched.add(model);
+          return target[model];
+        },
+      });
+      prisma.$transaction.mockImplementationOnce(async (fn: (tx: unknown) => Promise<unknown>) => fn(tx));
+      client.chargeItem.findFirst.mockResolvedValueOnce({ name: 'Key Deposit', systemKey: null, defaultAmount: null });
+      client.chargeItem.update.mockImplementation(({ data }: { data: Record<string, unknown> }) => row(data));
+
+      const result = await service.updateChargeItem('item-1', { defaultAmount: 750 });
+
+      expect(result.defaultAmount).toBe('750.00');
+      expect([...touched].filter((model) => model !== '$executeRaw' && !model.startsWith('then'))).toEqual(['chargeItem']);
+    });
+
     it('refuses renaming an item to the Late fee', async () => {
       client.chargeItem.findFirst
         .mockResolvedValueOnce({ name: 'Penalty', systemKey: null })

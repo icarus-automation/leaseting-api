@@ -4,7 +4,7 @@ import { PARKING_ATTENDANT_ROLE } from '../../src/core/auth/organization-roles';
 import { addDaysUtc } from '../../src/modules/bills/billing-period.util';
 import { recomputeBillSettlement } from '../../src/modules/bills/payments.service';
 import { syncParkingPassBills } from '../../src/modules/parking-passes/parking-pass-billing';
-import { addCalendarMonth, plateDisplay, plateMatchKey } from '../../src/modules/parking-passes/parking-pass.util';
+import { firstPassPeriod, plateDisplay, plateMatchKey } from '../../src/modules/parking-passes/parking-pass.util';
 import { Tx, dateOnly } from './support';
 
 /**
@@ -180,7 +180,7 @@ async function seedPass(tx: Tx, context: PassSeedContext, planned: PlannedPass):
   const soldOn = addDaysUtc(context.today, -planned.soldDaysAgo);
   // A terminal sale happens on the live shift, which opened hours ago; office sales are mid-morning.
   const soldAt = planned.sale === 'terminal' ? new Date(context.now.getTime() - 2 * HOUR_MS) : new Date(soldOn.getTime() + 3 * HOUR_MS);
-  const periodEnd = addCalendarMonth(soldOn);
+  const period = firstPassPeriod(soldOn);
   const onShift = planned.sale === 'terminal' ? context.openShift : null;
   const amount = new Prisma.Decimal(PRICES[planned.vehicleType]);
   // Without an enabled destination the office sale falls back to cash, as the app records it.
@@ -197,14 +197,15 @@ async function seedPass(tx: Tx, context: PassSeedContext, planned: PlannedPass):
       holderContact: lease?.contact ?? null,
       leaseId: lease?.id ?? null,
       autoRenew: lease !== null,
-      paidUntil: periodEnd,
+      paidUntil: period.periodEnd,
       createdAt: soldAt,
       payments: {
         create: {
           organizationId: context.organizationId,
           amount,
-          periodStart: soldOn,
-          periodEnd,
+          periodStart: period.periodStart,
+          periodEnd: period.periodEnd,
+          anchorDay: period.anchorDay,
           method: destination ? PaymentMethod.ONLINE : PaymentMethod.CASH,
           destinationId: destination?.id ?? null,
           destinationName: destination?.displayName ?? null,

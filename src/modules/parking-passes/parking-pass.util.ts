@@ -3,6 +3,8 @@ export type PlateCheckReason = 'valid' | 'lapsed' | 'none';
 export interface PassPeriod {
   periodStart: Date;
   periodEnd: Date;
+  /** The day of the month this run of months ends on. Stored on the payment for the next renewal. */
+  anchorDay: number;
 }
 
 /** The month a PARKING_PASS bill pays for, keyed by the day after the paid-through date. */
@@ -28,16 +30,17 @@ function addDays(day: Date, days: number): Date {
 }
 
 /**
- * Same day next month, clamped to that month's length.
- * 31 Jan becomes 28 Feb, or 29 Feb in a leap year. The returned day is covered.
+ * The anchor day in the month after `day`, clamped to that month's length. The returned
+ * day is covered. The anchor is the day a run of months started, so a clamped month does
+ * not shorten the ones after it: from 31 Jan a pass runs to 28 Feb (29 Feb in a leap
+ * year), then 31 Mar, then 30 Apr. Left out, the anchor is `day`'s own day of the month.
  */
-export function addCalendarMonth(day: Date): Date {
+export function addCalendarMonth(day: Date, anchorDay = utcDay(day).getUTCDate()): Date {
   const start = utcDay(day);
   const year = start.getUTCFullYear();
   const month = start.getUTCMonth();
-  const date = start.getUTCDate();
   const lastDay = new Date(Date.UTC(year, month + 2, 0)).getUTCDate();
-  return new Date(Date.UTC(year, month + 1, Math.min(date, lastDay)));
+  return new Date(Date.UTC(year, month + 1, Math.min(anchorDay, lastDay)));
 }
 
 export function plateDisplay(typed: string): string {
@@ -63,20 +66,31 @@ export function plateCheckReason(
   return passCovers(pass.paidUntil, graceDays, today) ? 'valid' : 'lapsed';
 }
 
+/** A new run of months, anchored on the payment day. */
 export function firstPassPeriod(paymentDay: Date): PassPeriod {
   const start = utcDay(paymentDay);
-  return { periodStart: start, periodEnd: addCalendarMonth(start) };
+  const anchorDay = start.getUTCDate();
+  return { periodStart: start, periodEnd: addCalendarMonth(start, anchorDay), anchorDay };
 }
 
 /**
- * A pass that still covers the payment day keeps its paid-through day and adds a month to it.
- * The new period starts the next day, so the already-paid day is not sold again and the days
- * after it are not dropped. A lapsed pass starts over on the payment day.
+ * A pass that still covers the payment day keeps its paid-through day and adds a month to it,
+ * ending on the run's anchor day. The new period starts the next day, so the already-paid day
+ * is not sold again and the days after it are not dropped. A lapsed pass starts over on the
+ * payment day, which anchors the new run.
  */
-export function renewedPassPeriod(paidUntil: Date, paymentDay: Date, graceDays: number): PassPeriod {
-  const paidThrough = utcDay(paidUntil);
+export function renewedPassPeriod(
+  pass: { paidUntil: Date; anchorDay: number },
+  paymentDay: Date,
+  graceDays: number,
+): PassPeriod {
+  const paidThrough = utcDay(pass.paidUntil);
   if (passCovers(paidThrough, graceDays, paymentDay)) {
-    return { periodStart: addDays(paidThrough, 1), periodEnd: addCalendarMonth(paidThrough) };
+    return {
+      periodStart: addDays(paidThrough, 1),
+      periodEnd: addCalendarMonth(paidThrough, pass.anchorDay),
+      anchorDay: pass.anchorDay,
+    };
   }
   return firstPassPeriod(paymentDay);
 }

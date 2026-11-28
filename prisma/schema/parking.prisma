@@ -365,6 +365,9 @@ model ParkingPassPayment {
   amount          Decimal       @db.Decimal(12, 2)
   periodStart     DateTime      @map("period_start") @db.Date
   periodEnd       DateTime      @map("period_end") @db.Date
+  // Every month in a run of paid months ends on this day of the month, or on the last day
+  // of a shorter month: the day the pass was sold, or started over after it lapsed.
+  anchorDay       Int           @map("anchor_day")
   method          PaymentMethod
   destinationName String?       @map("destination_name")
   checkNumber     String?       @map("check_number")

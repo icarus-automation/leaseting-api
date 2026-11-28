@@ -85,6 +85,7 @@ export interface LedgerPassPayment {
   amount: Decimal;
   periodStart: Date;
   periodEnd: Date;
+  anchorDay: number;
   method: PaymentMethod;
   destinationId: string | null;
   destinationName: string | null;
@@ -383,7 +384,14 @@ export class ParkingPassLedger {
           .map((payment) => payment.periodEnd.getTime());
         return { _max: { periodEnd: ends.length > 0 ? new Date(Math.max(...ends)) : null } };
       }),
-      findFirst: later(({ where }: { where: { id: string } }) => {
+      findFirst: later(({ where }: { where: { id?: string; passId?: string } }) => {
+        if (where.passId !== undefined) {
+          // The pass's latest month: orderBy periodEnd desc, then createdAt desc.
+          const latest = this.passPayments
+            .filter((payment) => payment.passId === where.passId)
+            .sort((a, b) => b.periodEnd.getTime() - a.periodEnd.getTime() || b.createdAt.getTime() - a.createdAt.getTime())[0];
+          return latest ?? null;
+        }
         const row = this.passPayments.find((payment) => payment.id === where.id);
         if (!row) return null;
         const pass = this.pass(row.passId);
@@ -554,6 +562,7 @@ export class ParkingPassLedger {
       id: this.id('pass-payment'),
       createdAt: this.now(),
     } as LedgerPassPayment;
+    if (typeof row.anchorDay !== 'number') throw new Error('null value in column "anchor_day" violates not-null constraint');
     // parking_pass_payments_method_details in prisma/rls/tenant-policies.sql.
     const online = row.method === PaymentMethod.ONLINE;
     const hasCheckDetails = [row.checkNumber, row.checkBank, row.checkDate].some((value) => value !== null);

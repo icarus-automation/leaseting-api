@@ -22,6 +22,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+import { MAX_PESO_AMOUNT, MAX_PESO_MESSAGE } from '../../../common/constants/peso.const';
 import { MANUAL_BILL_TYPES, manualBillTypeMessage } from '../../bills/bill-type-labels.const';
 import { PaymentMethodFieldsDTO } from '../../payment-destinations/dto/payment-method-fields.dto';
 
@@ -69,6 +70,7 @@ export class ChargeLineDTO {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
+  @Max(MAX_PESO_AMOUNT, { message: MAX_PESO_MESSAGE })
   amount!: number;
 }
 
@@ -93,6 +95,7 @@ export class OneTimeChargeDTO {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)
+  @Max(MAX_PESO_AMOUNT, { message: MAX_PESO_MESSAGE })
   amount!: number;
 }
 
@@ -210,11 +213,13 @@ export class MoveInPaymentStepDTO extends PaymentMethodFieldsDTO {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
+  @Max(MAX_PESO_AMOUNT, { message: MAX_PESO_MESSAGE })
   advanceAmount!: number;
 
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
+  @Max(MAX_PESO_AMOUNT, { message: MAX_PESO_MESSAGE })
   depositAmount!: number;
 
   /** Received for each one-time charge, in the deposit step's order. Left out means none. */
@@ -224,6 +229,7 @@ export class MoveInPaymentStepDTO extends PaymentMethodFieldsDTO {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 }, { each: true })
   @Min(0, { each: true })
+  @Max(MAX_PESO_AMOUNT, { each: true, message: MAX_PESO_MESSAGE })
   oneTimeAmounts?: number[];
 
   @IsDateString()

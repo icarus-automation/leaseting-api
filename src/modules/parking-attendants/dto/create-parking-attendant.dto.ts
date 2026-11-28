@@ -1,8 +1,11 @@
+import { Transform } from 'class-transformer';
 import { ArrayMaxSize, ArrayUnique, IsArray, IsEmail, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 
+import { toPersonName } from '../../../common/dto/query-transforms';
 import { MAX_PROPERTY_LIMITS } from '../../members/property-access';
 
 export class CreateParkingAttendantDTO {
+  @Transform(toPersonName)
   @IsString()
   @MinLength(2)
   @MaxLength(80)

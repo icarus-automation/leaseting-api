@@ -5,6 +5,7 @@ import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { APIError, createAuthMiddleware, getSessionFromCtx } from 'better-auth/api';
 import { admin, bearer, organization } from 'better-auth/plugins';
 
+import { normalizePersonName } from '../../common/utils/person-name.util';
 import { env } from '../config/env.config';
 import { prisma } from '../database/prisma.client';
 import { isAcceptInvitationSession } from './accept-invitation-session';
@@ -135,6 +136,11 @@ export const auth = betterAuth({
     user: {
       create: {
         before: (user) => googleGuards.guardGoogleUserCreate(user),
+      },
+      // A name changed through /auth/update-user is stored the way every other name is.
+      update: {
+        before: (user) =>
+          Promise.resolve(typeof user.name === 'string' ? { data: { ...user, name: normalizePersonName(user.name) } } : undefined),
       },
     },
     account: {

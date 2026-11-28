@@ -6,6 +6,7 @@ import { AuditAction, AuditTargetType, MemberStatus, Prisma } from '@prisma/clie
 import { APIError, getOAuthState } from 'better-auth/api';
 
 import { normalizeEmail } from '../../common/utils/email.util';
+import { normalizePersonName } from '../../common/utils/person-name.util';
 import { AuditEventsService } from '../../modules/audit-events/audit-events.service';
 import {
   INVITATION_ROLE_MESSAGES,
@@ -180,7 +181,7 @@ export function createGoogleGuards(store: GoogleAuthStore) {
       const decision = decideGoogleSignIn(facts);
       if (decision.kind === 'accept-invitation') {
         const email = normalizeEmail(user.email);
-        const name = user.name.trim() || email.split('@')[0] || email;
+        const name = normalizePersonName(user.name) || email.split('@')[0] || email;
         return { data: { ...user, email, emailVerified: true, name } };
       }
       refuse(decision.kind === 'refuse' ? decision.message : GOOGLE_SIGN_IN_ERROR.noAccess);

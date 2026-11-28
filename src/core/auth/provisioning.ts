@@ -2,6 +2,8 @@ import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { hashPassword } from 'better-auth/crypto';
 
+import { normalizePersonName } from '../../common/utils/person-name.util';
+
 export interface NewCredentialUserInput {
   name: string;
   email: string;
@@ -21,7 +23,7 @@ export async function createCredentialUser(
   const user = await tx.user.create({
     data: {
       email,
-      name: input.name,
+      name: normalizePersonName(input.name),
       emailVerified: true,
       role,
     },

@@ -1,5 +1,7 @@
 import { Type } from 'class-transformer';
-import { IsDateString, IsNumber, IsOptional, IsString, IsUUID, MaxLength, Min } from 'class-validator';
+import { IsDateString, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
+
+import { MAX_PESO_AMOUNT, MAX_PESO_MESSAGE } from '../../../common/constants/peso.const';
 
 export class CreatePaymentSubmissionDTO {
   @IsUUID()
@@ -11,6 +13,7 @@ export class CreatePaymentSubmissionDTO {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)
+  @Max(MAX_PESO_AMOUNT, { message: MAX_PESO_MESSAGE })
   amount!: number;
 
   @IsDateString()

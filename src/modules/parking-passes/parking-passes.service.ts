@@ -8,6 +8,7 @@ import {
 import { AuditAction, AuditTargetType, BillStatus, PaymentMethod, Prisma } from '@prisma/client';
 
 import { dateOnlyToday } from '../../common/utils/date.util';
+import { normalizePersonName } from '../../common/utils/person-name.util';
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { Audience } from '../../core/auth/organization-roles';
 import { Permission } from '../../core/auth/permissions';
@@ -32,6 +33,7 @@ import {
   assertPassBillable,
   createNextPassBill,
   findBillingPass,
+  findPassAnchorDay,
   lockParkingPass,
   syncParkingPassBills,
 } from './parking-pass-billing';
@@ -359,6 +361,7 @@ export class ParkingPassesService {
                 amount,
                 periodStart: period.periodStart,
                 periodEnd: period.periodEnd,
+                anchorDay: period.anchorDay,
                 ...collected,
                 takenById: actor.id,
               },
@@ -397,7 +400,8 @@ export class ParkingPassesService {
       await lockParkingPass(tx, pass.id);
       const current = await findBillingPass(tx, pass.id);
       if (current.endedAt) throw new ConflictException(PASS_ENDED);
-      const period = renewedPassPeriod(current.paidUntil, today, graceDays);
+      const anchorDay = await findPassAnchorDay(tx, pass.id, current.paidUntil);
+      const period = renewedPassPeriod({ paidUntil: current.paidUntil, anchorDay }, today, graceDays);
       await tx.parkingPassPayment.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
@@ -405,6 +409,7 @@ export class ParkingPassesService {
           amount,
           periodStart: period.periodStart,
           periodEnd: period.periodEnd,
+          anchorDay: period.anchorDay,
           ...collected,
           takenById: actor.id,
         },
@@ -650,7 +655,7 @@ export class ParkingPassesService {
       return {
         leaseId: lease.id,
         ownershipId: null,
-        holderName: body.holderName?.trim() || residentName(lease.resident),
+        holderName: normalizePersonName(body.holderName ?? '') || residentName(lease.resident),
         holderContact: contactOf(body.holderContact, lease.resident.contactNo, lease.resident.email),
       };
     }
@@ -670,11 +675,11 @@ export class ParkingPassesService {
       return {
         leaseId: null,
         ownershipId: ownership.id,
-        holderName: body.holderName?.trim() || residentName(ownership.resident),
+        holderName: normalizePersonName(body.holderName ?? '') || residentName(ownership.resident),
         holderContact: contactOf(body.holderContact, ownership.resident.contactNo, ownership.resident.email),
       };
     }
-    const holderName = body.holderName?.trim() ?? '';
+    const holderName = normalizePersonName(body.holderName ?? '');
     if (!holderName) throw new BadRequestException('Holder name is required.');
     return {
       leaseId: null,

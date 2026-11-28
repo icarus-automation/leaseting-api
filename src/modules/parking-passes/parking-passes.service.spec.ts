@@ -291,6 +291,27 @@ describe('ParkingPassesService', () => {
       });
     });
 
+    it('ends the renewed month on the anchor day of the latest paid month', async () => {
+      db.parkingPass.findFirst.mockResolvedValue(passRow());
+      db.parkingPassPayment.findFirst.mockResolvedValueOnce({ anchorDay: 31 });
+      db.parkingPassPayment.create.mockResolvedValue({ id: 'pay-2' });
+      db.parkingPass.update.mockResolvedValue(passRow());
+
+      await service.renewParkingPass(admin, 'pass-1', {}, today);
+
+      expect(asRecord(callArg(db.parkingPassPayment.findFirst, 0))).toMatchObject({
+        where: { passId: 'pass-1' },
+        orderBy: [{ periodEnd: 'desc' }, { createdAt: 'desc' }],
+      });
+      expect(asRecord(callArg(db.parkingPassPayment.create, 0))).toMatchObject({
+        data: {
+          periodStart: new Date('2026-03-01T00:00:00.000Z'),
+          periodEnd: new Date('2026-03-31T00:00:00.000Z'),
+          anchorDay: 31,
+        },
+      });
+    });
+
     describe('how a month is paid', () => {
       const renewWith = async (body: Record<string, unknown>) => {
         db.parkingPass.findFirst.mockResolvedValue(passRow());

@@ -39,23 +39,60 @@ describe('one calendar month', () => {
   });
 });
 
+describe('months anchored on the start day', () => {
+  /** Sells on `soldOn`, then renews on each paid-through day, as a desk renewal before expiry does. */
+  const periodEnds = (soldOn: string, months: number): string[] => {
+    let period = firstPassPeriod(day(soldOn));
+    const ends = [iso(period.periodEnd)];
+    while (ends.length < months) {
+      period = renewedPassPeriod({ paidUntil: period.periodEnd, anchorDay: period.anchorDay }, period.periodEnd, 0);
+      ends.push(iso(period.periodEnd));
+    }
+    return ends;
+  };
+
+  it('runs a pass from 31 Jan to 28 Feb, then 31 Mar, then 30 Apr', () => {
+    expect(periodEnds('2026-01-31', 3)).toEqual(['2026-02-28', '2026-03-31', '2026-04-30']);
+  });
+
+  it('runs a pass from 30 Jan in a leap year to 29 Feb, then 30 Mar', () => {
+    expect(periodEnds('2024-01-30', 2)).toEqual(['2024-02-29', '2024-03-30']);
+  });
+
+  it('starts each month the day after the last one ended', () => {
+    const first = firstPassPeriod(day('2026-01-31'));
+    expect(first.anchorDay).toBe(31);
+    const second = renewedPassPeriod({ paidUntil: first.periodEnd, anchorDay: first.anchorDay }, day('2026-02-20'), 0);
+    expect(iso(second.periodStart)).toBe('2026-03-01');
+    expect(iso(second.periodEnd)).toBe('2026-03-31');
+    expect(second.anchorDay).toBe(31);
+  });
+
+  it('anchors a lapsed pass on the day it starts over', () => {
+    const restarted = renewedPassPeriod({ paidUntil: day('2026-02-28'), anchorDay: 31 }, day('2026-03-10'), 0);
+    expect(restarted.anchorDay).toBe(10);
+    expect(iso(restarted.periodEnd)).toBe('2026-04-10');
+  });
+});
+
 describe('renewal', () => {
   const paidUntil = day('2026-02-28');
+  const pass = { paidUntil, anchorDay: 28 };
 
   it('extends from the current paid-through day while the pass still covers the payment day', () => {
-    const period = renewedPassPeriod(paidUntil, day('2026-02-10'), 0);
+    const period = renewedPassPeriod(pass, day('2026-02-10'), 0);
     expect(iso(period.periodStart)).toBe('2026-03-01');
     expect(iso(period.periodEnd)).toBe('2026-03-28');
   });
 
   it('starts the new period on the payment day after the pass has lapsed', () => {
-    const period = renewedPassPeriod(paidUntil, day('2026-03-10'), 0);
+    const period = renewedPassPeriod(pass, day('2026-03-10'), 0);
     expect(iso(period.periodStart)).toBe('2026-03-10');
     expect(iso(period.periodEnd)).toBe('2026-04-10');
   });
 
   it('still extends from the paid-through day during grace, and grace does not move that day', () => {
-    const period = renewedPassPeriod(paidUntil, day('2026-03-02'), 3);
+    const period = renewedPassPeriod(pass, day('2026-03-02'), 3);
     expect(iso(period.periodStart)).toBe('2026-03-01');
     expect(iso(period.periodEnd)).toBe('2026-03-28');
     expect(passCovers(paidUntil, 3, day('2026-03-03'))).toBe(true);

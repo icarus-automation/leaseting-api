@@ -10,6 +10,8 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+import { MAX_PESO_AMOUNT, MAX_PESO_MESSAGE } from '../../../common/constants/peso.const';
+
 export class ParkingPassPriceDTO {
   @IsUUID()
   vehicleTypeId!: string;
@@ -17,6 +19,7 @@ export class ParkingPassPriceDTO {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)
+  @Max(MAX_PESO_AMOUNT, { message: MAX_PESO_MESSAGE })
   amount!: number;
 }
 

@@ -1,13 +1,13 @@
 import { Transform } from 'class-transformer';
 import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
-import { toTrimmed } from '../../../common/dto/query-transforms';
+import { toPersonName } from '../../../common/dto/query-transforms';
 import { InvitationTokenDTO } from './invitation-token.dto';
 
 export class AcceptInvitationDTO extends InvitationTokenDTO {
   /** Required when the email has no Leaseting account yet; ignored otherwise. */
   @IsOptional()
-  @Transform(toTrimmed)
+  @Transform(toPersonName)
   @IsString()
   @MinLength(2)
   @MaxLength(80)

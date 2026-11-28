@@ -193,6 +193,27 @@ describe('parking pass billing', () => {
       ]);
     });
 
+    it('keeps a pass sold on 31 Jan ending on the 31st, or the last day of a shorter month', async () => {
+      const sold = await passes().sellParkingPass(
+        admin,
+        { propertyId: PROPERTY_ID, vehicleTypeId: CAR_ID, plate: 'ABC-123', leaseId: 'lease-1' },
+        day('2026-01-31'),
+      );
+      expect(sold.paidUntil).toBe('2026-02-28');
+
+      const [february] = mockLedger.openPassBills(sold.id);
+      await payBill(february.id, '2026-02-27');
+      expect(mockLedger.passPayments.find((payment) => payment.billId === february.id)).toMatchObject({
+        periodStart: day('2026-03-01'),
+        periodEnd: day('2026-03-31'),
+        anchorDay: 31,
+      });
+
+      const [march] = mockLedger.openPassBills(sold.id);
+      await payBill(march.id, '2026-03-30');
+      expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-04-30'));
+    });
+
     it('extends the pass when staff approve a Residence Care submission for the bill', async () => {
       const sold = await sellLinked();
       const [first] = mockLedger.passBills(sold.id);
@@ -350,6 +371,19 @@ describe('parking pass billing', () => {
   });
 
   describe('renewing at the terminal or office', () => {
+    it('keeps the sale day as the anchor across a short month', async () => {
+      const service = passes();
+      const sold = await service.sellParkingPass(
+        admin,
+        { propertyId: PROPERTY_ID, vehicleTypeId: CAR_ID, plate: 'WALK-1', holderName: 'Visitor' },
+        day('2024-01-30'),
+      );
+      expect(sold.paidUntil).toBe('2024-02-29');
+
+      const renewed = await service.renewParkingPass(admin, sold.id, {}, day('2024-02-20'));
+      expect(renewed.paidUntil).toBe('2024-03-30');
+    });
+
     it('cancels the waiting bill for the month it covers and bills the following month', async () => {
       const sold = await sellLinked();
       const [first] = mockLedger.passBills(sold.id);
@@ -391,6 +425,22 @@ describe('parking pass billing', () => {
       await payBill(first.id, '2026-03-06');
       expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-04-10'));
       expect(mockLedger.passPayments.filter((row) => row.billId === first.id)).toHaveLength(1);
+    });
+
+    it('falls back to the earlier anchor when the voided month had started the pass over', async () => {
+      const sold = await passes().sellParkingPass(
+        admin,
+        { propertyId: PROPERTY_ID, vehicleTypeId: CAR_ID, plate: 'ABC-123', leaseId: 'lease-1' },
+        day('2026-01-31'),
+      );
+      const [february] = mockLedger.openPassBills(sold.id);
+      const lapsed = await payBill(february.id, '2026-03-10');
+      expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-04-10'));
+
+      await payments().voidPayment(lapsed.id, { reason: 'Wrong date' }, 'user-1');
+      await payBill(february.id, '2026-02-28');
+
+      expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-03-31'));
     });
 
     it('refuses the void once the pass was renewed after that month', async () => {

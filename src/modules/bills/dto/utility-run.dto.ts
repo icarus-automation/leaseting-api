@@ -16,6 +16,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+import { MAX_PESO_AMOUNT, MAX_PESO_MESSAGE } from '../../../common/constants/peso.const';
 import { DEFAULT_UTILITY_TAX_BASIS, UTILITY_TAX_BASES, type UtilityTaxBasis } from '../utility-detail.util';
 
 export class PreviewUtilityRunDTO {
@@ -92,12 +93,14 @@ export class CreateUtilityRunDTO {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 4 })
   @IsPositive()
+  @Max(MAX_PESO_AMOUNT, { message: MAX_PESO_MESSAGE })
   ratePerUnit?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @IsPositive()
+  @Max(MAX_PESO_AMOUNT, { message: MAX_PESO_MESSAGE })
   totalBillAmount?: number;
 
   @IsOptional()

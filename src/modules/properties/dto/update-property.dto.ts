@@ -1,7 +1,8 @@
 import { OmitType, PartialType } from '@nestjs/mapped-types';
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsNumber, IsOptional, Min, ValidateIf } from 'class-validator';
+import { IsBoolean, IsNumber, IsOptional, Max, Min, ValidateIf } from 'class-validator';
 
+import { MAX_PESO_AMOUNT, MAX_PESO_MESSAGE } from '../../../common/constants/peso.const';
 import { CreatePropertyDTO } from './create-property.dto';
 
 export class UpdatePropertyDTO extends PartialType(
@@ -12,6 +13,7 @@ export class UpdatePropertyDTO extends PartialType(
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
+  @Max(MAX_PESO_AMOUNT, { message: MAX_PESO_MESSAGE })
   defaultRatePerSqm?: number | null;
 
   @IsOptional()

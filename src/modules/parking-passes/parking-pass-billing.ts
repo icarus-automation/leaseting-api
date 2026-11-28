@@ -71,6 +71,20 @@ export async function findBillingPass(tx: Tx, passId: string): Promise<BillingPa
 }
 
 /**
+ * The anchor day of the pass's current run of months: the one its latest paid month used.
+ * Voiding that month falls back to the month before it. A pass is always sold with a
+ * payment, so the paid-through day is only a fallback.
+ */
+export async function findPassAnchorDay(tx: Tx, passId: string, paidUntil: Date): Promise<number> {
+  const latest = await tx.parkingPassPayment.findFirst({
+    where: { passId },
+    orderBy: [{ periodEnd: 'desc' }, { createdAt: 'desc' }],
+    select: { anchorDay: true },
+  });
+  return latest?.anchorDay ?? utcDay(paidUntil).getUTCDate();
+}
+
+/**
  * The resident and source a pass bill is raised under, or null when the pass is not
  * linked or its lease or ownership has ended. A lease covers through its end date; an
  * ownership ends on its transfer date.
@@ -233,7 +247,7 @@ export async function settleParkingPassBill(
     },
   });
   const period = renewedPassPeriod(
-    pass.paidUntil,
+    { paidUntil: pass.paidUntil, anchorDay: await findPassAnchorDay(tx, pass.id, pass.paidUntil) },
     settling.paidOn,
     pass.property.parkingPassSettings?.graceDays ?? 0,
   );
@@ -246,6 +260,7 @@ export async function settleParkingPassBill(
       amount: bill.amount,
       periodStart: period.periodStart,
       periodEnd: period.periodEnd,
+      anchorDay: period.anchorDay,
       // Method and destination follow the bill payment; its check details stay on it.
       method: settling.method,
       destinationId: settling.destination?.id ?? null,
