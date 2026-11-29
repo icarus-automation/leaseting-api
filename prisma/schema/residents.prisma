@@ -64,10 +64,9 @@ model ResidentDocument {
 }
 
 model ResidentAccount {
-  id                 String                @id @default(uuid())
-  status             ResidentAccountStatus @default(ACTIVE)
-  mustChangePassword Boolean               @default(true) @map("must_change_password")
-  activatedAt        DateTime              @default(now()) @map("activated_at")
+  id          String                @id @default(uuid())
+  status      ResidentAccountStatus @default(ACTIVE)
+  activatedAt DateTime              @default(now()) @map("activated_at")
   disabledAt         DateTime?             @map("disabled_at")
 
   createdAt DateTime @default(now()) @map("created_at")

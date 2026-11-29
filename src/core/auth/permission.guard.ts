@@ -12,7 +12,8 @@ import { AccessContextService, RequestWithSession } from './access-context.servi
 import { ALLOWED_AUDIENCES_KEY } from './allow-audience.decorator';
 import { DedicatedAppAudience, isDedicatedAppRole } from './organization-roles';
 import type { Permission } from './permissions';
-import { REQUIRED_PERMISSIONS_KEY } from './require-permission.decorator';
+import { PERMISSION_MATCH_KEY, REQUIRED_PERMISSIONS_KEY } from './require-permission.decorator';
+import type { PermissionMatch } from './require-permission.decorator';
 
 type RouteHandler = ReturnType<ExecutionContext['getHandler']>;
 
@@ -74,7 +75,11 @@ export class PermissionGuard implements CanActivate {
     if (access.kind === 'permission') {
       const request = context.switchToHttp().getRequest<RequestWithSession>();
       const { permissions } = await this.accessContext.resolve(request);
-      if (access.permissions.every((permission) => permissions.includes(permission))) return true;
+      const match = this.reflector.get<PermissionMatch>(PERMISSION_MATCH_KEY, handler) ?? 'all';
+      const holds = (permission: (typeof access.permissions)[number]) => permissions.includes(permission);
+      const allowed =
+        match === 'any' ? access.permissions.some(holds) : access.permissions.every(holds);
+      if (allowed) return true;
       throw insufficientPermissions();
     }
 

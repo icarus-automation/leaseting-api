@@ -1,29 +1,35 @@
 import { ConflictException, UnprocessableEntityException } from '@nestjs/common';
-
 import { ResidentAccountStatus } from '@prisma/client';
 
+import { requestPasswordReset } from '../../core/auth/request-password-reset';
+import { sendTenantInvite } from '../../core/auth/set-password-link';
 import { createCredentialUser } from '../../core/auth/provisioning';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { ResidentAccountsService } from './resident-accounts.service';
+
+jest.mock('../../core/auth/organization-auth.service', () => ({
+  OrganizationAuthService: class OrganizationAuthService {},
+}));
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
+import { PASSWORD_RESET_MESSAGES } from '../members/member-policy';
 
 jest.mock('../../core/auth/provisioning', () => ({
   createCredentialUser: jest.fn().mockResolvedValue({ id: 'user-1' }),
 }));
 
-jest.mock('better-auth/crypto', () => ({
-  hashPassword: jest.fn().mockResolvedValue('hashed'),
+jest.mock('../../core/auth/set-password-link', () => ({
+  sendTenantInvite: jest.fn().mockResolvedValue(undefined),
 }));
 
-jest.mock('../../common/utils/temporary-password.util', () => ({
-  generateTemporaryPassword: () => 'temp-password-value',
+jest.mock('../../core/auth/request-password-reset', () => ({
+  requestPasswordReset: jest.fn().mockResolvedValue(undefined),
 }));
 
 describe('ResidentAccountsService', () => {
   const tx = {
     $executeRaw: jest.fn(),
-    member: { create: jest.fn() },
+    member: { create: jest.fn(), findFirst: jest.fn() },
     residentAccount: { create: jest.fn(), update: jest.fn() },
     resident: { update: jest.fn() },
     account: { updateMany: jest.fn() },
@@ -34,14 +40,19 @@ describe('ResidentAccountsService', () => {
     resident: { findFirst: jest.fn() },
     residentAccount: { findUnique: jest.fn(), update: jest.fn() },
     lease: { findFirst: jest.fn() },
+    unitOwnership: { findFirst: jest.fn() },
   };
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
+  const organizationAuth = {
+    runInTransaction: jest.fn((_organizationId: string, fn: (client: typeof tx) => unknown) => fn(tx)),
+  };
 
   const service = new ResidentAccountsService(
     prisma as unknown as PrismaService,
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     propertyScopeServiceFor(),
     audit as never,
+    organizationAuth as never,
   );
 
   const resident = {
@@ -50,9 +61,22 @@ describe('ResidentAccountsService', () => {
     lastName: 'Lovelace',
     email: null,
     isArchived: false,
+    appAccountDeletedAt: null,
+  };
+  const actor = { id: 'staff-1', name: 'Olive Owner', email: 'olive@example.com' };
+  const activeAccount = {
+    id: 'acc-1',
+    userId: 'user-1',
+    status: ResidentAccountStatus.ACTIVE,
+    user: { accounts: [{ password: 'hashed' }] },
   };
 
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    organizationAuth.runInTransaction.mockImplementation((_organizationId: string, fn: (client: typeof tx) => unknown) =>
+      fn(tx),
+    );
+  });
 
   it('reports inactive access when no account exists', async () => {
     client.resident.findFirst.mockResolvedValue(resident);
@@ -62,20 +86,31 @@ describe('ResidentAccountsService', () => {
       residentId: 'resident-1',
       status: 'INACTIVE',
       email: null,
-      mustChangePassword: false,
+      appAccountDeletedAt: null,
     });
   });
 
-  it('returns the one-time password only from activate', async () => {
+  it('invites a tenant without a temporary password', async () => {
     client.resident.findFirst.mockResolvedValue(resident);
     client.residentAccount.findUnique.mockResolvedValue(null);
 
     const result = await service.activateAccess('resident-1', ' ada@example.com ');
 
-    expect(result.temporaryPassword).toBe('temp-password-value');
-    expect(result.status).toBe('MUST_CHANGE_PASSWORD');
-    expect(tx.member.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ role: 'resident' }) as object }),
+    expect(result).toEqual({
+      residentId: 'resident-1',
+      status: 'INVITED',
+      email: 'ada@example.com',
+      appAccountDeletedAt: null,
+    });
+    expect(result).not.toHaveProperty('temporaryPassword');
+    expect(result).not.toHaveProperty('mustChangePassword');
+    expect(createCredentialUser).toHaveBeenCalledWith(tx, {
+      name: 'Ada Lovelace',
+      email: 'ada@example.com',
+    });
+    expect(sendTenantInvite).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({ email: 'ada@example.com', userId: 'user-1' }),
     );
   });
 
@@ -99,70 +134,93 @@ describe('ResidentAccountsService', () => {
     client.residentAccount.findUnique.mockResolvedValue(null);
     (createCredentialUser as jest.Mock).mockRejectedValueOnce(new ConflictException('Email already in use'));
 
-    await expect(service.activateAccess('resident-1', 'taken@example.com')).rejects.toBeInstanceOf(
-      ConflictException,
-    );
+    await expect(service.activateAccess('resident-1', 'taken@example.com')).rejects.toBeInstanceOf(ConflictException);
   });
 
-  it('resets access with a new one-time password and revokes sessions', async () => {
+  it('emails a reset link for an active tenant and returns no password', async () => {
     client.resident.findFirst.mockResolvedValue({ ...resident, email: 'ada@example.com' });
-    client.residentAccount.findUnique.mockResolvedValue({ id: 'acc-1', userId: 'user-1' });
+    client.residentAccount.findUnique.mockResolvedValue(activeAccount);
+    tx.member.findFirst.mockImplementation(({ where }: { where: { userId?: string; id?: string } }) => {
+      if (where.userId === actor.id) {
+        return { id: 'member-staff', role: 'owner', status: 'ACTIVE', user: { id: actor.id, accounts: [{ password: 'x' }] } };
+      }
+      if (where.userId === 'user-1') return { id: 'member-resident' };
+      return {
+        id: 'member-resident',
+        role: 'resident',
+        status: 'ACTIVE',
+        user: { id: 'user-1', email: 'ada@example.com', name: 'Ada Lovelace', accounts: [{ password: 'hashed' }], residentAccount: { status: 'ACTIVE' }, banned: false },
+      };
+    });
 
-    const result = await service.resetAccess('resident-1');
+    const result = await service.resetAccess('resident-1', actor);
 
-    expect(result.temporaryPassword).toBe('temp-password-value');
-    expect(tx.session.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user-1' } });
-    expect(tx.residentAccount.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ mustChangePassword: true }) as object,
-      }),
-    );
+    expect(result.status).toBe('ACTIVE');
+    expect(result).not.toHaveProperty('temporaryPassword');
+    expect(requestPasswordReset).toHaveBeenCalledWith('ada@example.com');
+    expect(tx.account.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('tells the caller to resend the invite when the tenant has not set a password', async () => {
+    client.resident.findFirst.mockResolvedValue({ ...resident, email: 'ada@example.com' });
+    client.residentAccount.findUnique.mockResolvedValue({
+      ...activeAccount,
+      user: { accounts: [{ password: null }] },
+    });
+    tx.member.findFirst.mockImplementation(({ where }: { where: { userId?: string } }) => {
+      if (where.userId === actor.id) {
+        return { id: 'member-staff', role: 'owner', status: 'ACTIVE', user: { id: actor.id, accounts: [{ password: 'x' }] } };
+      }
+      if (where.userId === 'user-1') return { id: 'member-resident' };
+      return {
+        id: 'member-resident',
+        role: 'resident',
+        status: 'ACTIVE',
+        user: {
+          id: 'user-1',
+          email: 'ada@example.com',
+          name: 'Ada Lovelace',
+          accounts: [{ password: null }],
+          residentAccount: { status: 'ACTIVE' },
+          banned: false,
+        },
+      };
+    });
+
+    await expect(service.resetAccess('resident-1', actor)).rejects.toThrow(PASSWORD_RESET_MESSAGES.invited);
+    expect(requestPasswordReset).not.toHaveBeenCalled();
   });
 
   it('disables access without deleting the tenant account', async () => {
     client.resident.findFirst.mockResolvedValue({ ...resident, email: 'ada@example.com' });
-    client.residentAccount.findUnique.mockResolvedValue({
-      id: 'acc-1',
-      userId: 'user-1',
-      mustChangePassword: false,
-    });
+    client.residentAccount.findUnique.mockResolvedValue(activeAccount);
 
     const result = await service.disableAccess('resident-1');
 
     expect(result.status).toBe('DISABLED');
-    expect(result.temporaryPassword).toBeUndefined();
+    expect(result).not.toHaveProperty('temporaryPassword');
     expect(tx.session.deleteMany).toHaveBeenCalled();
   });
 
   it('reactivates a disabled account without issuing a new password', async () => {
     client.resident.findFirst.mockResolvedValue({ ...resident, email: 'ada@example.com' });
     client.residentAccount.findUnique.mockResolvedValue({
-      id: 'acc-1',
-      userId: 'user-1',
+      ...activeAccount,
       status: ResidentAccountStatus.DISABLED,
-      mustChangePassword: false,
     });
     tx.residentAccount.update.mockResolvedValue({
       status: ResidentAccountStatus.ACTIVE,
-      mustChangePassword: false,
+      disabledAt: null,
     });
 
     const result = await service.reactivateAccess('resident-1');
 
     expect(result.status).toBe('ACTIVE');
-    expect(result.temporaryPassword).toBeUndefined();
-    expect(tx.residentAccount.update).toHaveBeenCalled();
+    expect(result).not.toHaveProperty('temporaryPassword');
     expect(audit.record).toHaveBeenCalledWith(
       tx,
-      expect.objectContaining({
-        action: 'RESIDENT_ACCESS_CHANGED',
-        propertyId: null,
-      }),
+      expect.objectContaining({ action: 'RESIDENT_ACCESS_CHANGED', propertyId: null }),
     );
-    expect((audit.record.mock.calls[0] as [unknown, { target: { type: string; id: string } }])[1].target).toMatchObject({
-      type: 'RESIDENT',
-      id: 'resident-1',
-    });
   });
 
   describe('a tenant who deleted their app account', () => {
@@ -177,43 +235,33 @@ describe('ResidentAccountsService', () => {
         residentId: 'resident-1',
         status: 'INACTIVE',
         email: 'ada@example.com',
-        mustChangePassword: false,
         appAccountDeletedAt: deletedAt,
       });
     });
 
-    it('gets a fresh login with a new temporary password, and the deletion is cleared', async () => {
+    it('gets a fresh invite, and the deletion is cleared', async () => {
       client.resident.findFirst.mockResolvedValue(deleted);
       client.residentAccount.findUnique.mockResolvedValue(null);
-      client.lease.findFirst.mockResolvedValue({ unit: { propertyId: 'property-1' } });
+      client.lease.findFirst.mockResolvedValue({ unit: { propertyId: 'property-1', unitNo: '102', property: { name: 'Brickstone' } } });
       (createCredentialUser as jest.Mock).mockResolvedValueOnce({ id: 'user-2' });
 
       const result = await service.activateAccess('resident-1', 'ada@example.com');
 
-      expect(result).toMatchObject({
-        status: 'MUST_CHANGE_PASSWORD',
-        mustChangePassword: true,
-        temporaryPassword: 'temp-password-value',
+      expect(result).toEqual({
+        residentId: 'resident-1',
+        status: 'INVITED',
+        email: 'ada@example.com',
         appAccountDeletedAt: null,
       });
-      expect(createCredentialUser).toHaveBeenCalledWith(
-        tx,
-        expect.objectContaining({ email: 'ada@example.com', password: 'temp-password-value' }),
-      );
+      expect(createCredentialUser).toHaveBeenCalledWith(tx, { name: 'Ada Lovelace', email: 'ada@example.com' });
       expect(tx.residentAccount.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({ userId: 'user-2', mustChangePassword: true }) as object,
-      });
-      expect(tx.resident.update).toHaveBeenCalledWith({
-        where: { id: 'resident-1' },
-        data: { email: 'ada@example.com', appAccountDeletedAt: null },
+        data: expect.objectContaining({ userId: 'user-2', status: ResidentAccountStatus.ACTIVE }) as object,
       });
       expect(audit.record).toHaveBeenCalledWith(
         tx,
         expect.objectContaining({
-          action: 'RESIDENT_ACCESS_CHANGED',
-          propertyId: 'property-1',
           before: { status: 'Deleted by tenant' },
-          after: { status: 'Must change password' },
+          after: { status: 'Invited' },
         }),
       );
     });

@@ -25,6 +25,7 @@ describe('OrganizationService', () => {
     name: 'Icarus.Automation',
     addressLine: null,
     city: 'Quezon City',
+    contactEmail: null,
     logo: null,
   };
 
@@ -55,6 +56,7 @@ describe('OrganizationService', () => {
       name: 'Icarus.Automation',
       addressLine: null,
       city: 'Quezon City',
+      contactEmail: null,
       logo: null,
     });
   });
@@ -66,6 +68,7 @@ describe('OrganizationService', () => {
       name: 'Icarus.Automation',
       addressLine: null,
       city: 'Makati',
+      contactEmail: null,
       logo: null,
     });
 
@@ -81,6 +84,7 @@ describe('OrganizationService', () => {
       name: 'Icarus.Automation',
       addressLine: null,
       city: 'Makati',
+      contactEmail: null,
       logo: null,
     });
   });

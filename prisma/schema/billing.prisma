@@ -191,10 +191,12 @@ model Payment {
   checkNumber String?       @map("check_number")
   checkBank   String?       @map("check_bank")
   checkDate   DateTime?     @map("check_date") @db.Date
-  referenceNo String?       @map("reference_no")
-  notes       String?
-  receiptKey  String?       @map("receipt_key")
-  source      PaymentSource @default(LEGACY)
+  referenceNo       String?       @map("reference_no")
+  acknowledgementNo String        @map("acknowledgement_no")
+  idempotencyKey    String?       @map("idempotency_key")
+  notes             String?
+  receiptKey        String?       @map("receipt_key")
+  source            PaymentSource @default(LEGACY)
   voidedAt    DateTime?     @map("voided_at")
   voidReason  String?       @map("void_reason")
 
@@ -213,6 +215,8 @@ model Payment {
   destinationId   String?             @map("destination_id")
   destination     PaymentDestination? @relation(fields: [destinationId], references: [id], onDelete: Restrict)
 
+  @@unique([organizationId, acknowledgementNo])
+  @@unique([organizationId, idempotencyKey])
   @@index([organizationId])
   @@index([billId])
   @@index([createdByUserId])
@@ -334,6 +338,16 @@ model SoaCounter {
 
   @@id([organizationId, year])
   @@map("soa_counters")
+}
+
+// Next acknowledgement number for a calendar year. Never decremented: a void keeps its number.
+model AcknowledgementCounter {
+  organizationId String @map("organization_id")
+  year           Int
+  value          Int    @default(0)
+
+  @@id([organizationId, year])
+  @@map("acknowledgement_counters")
 }
 
 model SmsLog {

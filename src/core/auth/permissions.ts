@@ -315,7 +315,7 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
   'organization:update': {
     group: 'organization',
     label: 'Edit organization profile',
-    description: 'Change the company name, address, and logo, and publish a new privacy notice.',
+    description: 'Change the company name, address, contact email, and logo, and publish a new privacy notice.',
     scopable: false,
     grantable: true,
   },

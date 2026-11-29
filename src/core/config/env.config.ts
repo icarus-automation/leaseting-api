@@ -57,8 +57,11 @@ const schema = z.object({
   RESEND_API_KEY: optionalSecret,
   EMAIL_FROM: optionalSecret,
 
-  // The staff web app, which serves the invitation accept page.
+  // The staff web app, which serves invitation, set-password, and reset links.
   STAFF_APP_URL: z.url().default('http://localhost:4200'),
+
+  // Linked from tenant emails. Blank in the environment keeps this default.
+  RESIDENCE_CARE_DOWNLOAD_URL: z.url().default('https://docs.leaseting.com/residence-care'),
 
   // The Leaseting help site. Kit reads /llms.txt and each article's .md from it
   // to answer how-to questions, and links its answers to the sections it used.

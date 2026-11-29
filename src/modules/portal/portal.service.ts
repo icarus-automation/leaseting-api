@@ -38,7 +38,6 @@ export interface PortalMeResponse {
   lastName: string;
   email: string;
   role: 'resident';
-  mustChangePassword: boolean;
   organization: { id: string; name: string; logo: string | null };
   /** The current privacy notice. Residence Care asks for agreement while consentRequired is true. */
   privacyNotice: PortalPrivacyStatus;
@@ -142,7 +141,6 @@ export class PortalService {
       lastName: ctx.lastName,
       email: ctx.email,
       role: 'resident',
-      mustChangePassword: ctx.mustChangePassword,
       organization,
       privacyNotice: await this.privacyConsents.getPortalStatus(ctx),
       residence: lease
@@ -184,10 +182,6 @@ export class PortalService {
       await tx.account.update({
         where: { id: account.id },
         data: { password: await hashPassword(newPassword) },
-      });
-      await tx.residentAccount.update({
-        where: { residentId: ctx.residentId },
-        data: { mustChangePassword: false },
       });
       if (currentSessionId) {
         await tx.session.deleteMany({

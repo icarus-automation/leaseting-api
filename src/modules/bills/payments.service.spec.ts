@@ -7,6 +7,7 @@ import { BillStatus, PaymentMethod, PaymentSource, Prisma } from '@prisma/client
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
+import { emailService } from '../../core/email/email.service';
 import { PaymentsService } from './payments.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 import { destinationResponse, paymentDestinationsServiceFor } from '../payment-destinations/payment-destinations.fixture';
@@ -16,7 +17,10 @@ describe('PaymentsService', () => {
   const tx = {
     $executeRaw: jest.fn(),
     payment: { create: jest.fn(), update: jest.fn(), findFirst: jest.fn(), aggregate: jest.fn() },
-    bill: { update: jest.fn(), findFirstOrThrow: jest.fn(), count: jest.fn() },
+    paymentSubmission: { findFirst: jest.fn() },
+    acknowledgementCounter: { upsert: jest.fn().mockResolvedValue({ value: 1 }) },
+    bill: { update: jest.fn(), findFirst: jest.fn(), findFirstOrThrow: jest.fn(), findMany: jest.fn(), count: jest.fn() },
+    organization: { findUnique: jest.fn() },
     kitEvent: { updateMany: jest.fn() },
   };
   const prisma = { $transaction: jest.fn((fn: (t: unknown) => unknown) => fn(tx)) };
@@ -71,6 +75,9 @@ describe('PaymentsService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     effectiveDestinations.mockResolvedValue([destinationResponse({ id: 'dest-1' })]);
+    tx.paymentSubmission.findFirst.mockResolvedValue(null);
+    tx.acknowledgementCounter.upsert.mockResolvedValue({ value: 1 });
+    audit.record.mockResolvedValue(undefined);
   });
 
   it('locks bills by text id, not uuid', () => {
@@ -268,6 +275,89 @@ describe('PaymentsService', () => {
         where: { id: 'bill-1' },
         data: { status: BillStatus.PAID, paidAt: expect.any(Date) as Date },
       });
+    });
+
+    it('refuses a paidOn after today in Manila', async () => {
+      await expect(
+        service.recordPayment('bill-1', { ...(body as object), paidOn: '2099-01-01' } as never, 'user-1'),
+      ).rejects.toBeInstanceOf(UnprocessableEntityException);
+      expect(client.bill.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('returns the pending proof amount and date until the caller confirms', async () => {
+      client.bill.findFirst.mockResolvedValue(bill());
+      tx.paymentSubmission.findFirst.mockResolvedValue({
+        id: 'sub-1',
+        amount: new Prisma.Decimal('40.5'),
+        paidOn: new Date('2026-07-01T00:00:00.000Z'),
+      });
+
+      await expect(service.recordPayment('bill-1', body, 'user-1')).rejects.toMatchObject({
+        response: {
+          message: 'A Residence Care proof for this bill is still awaiting review. Confirm to record this payment anyway.',
+          pendingProof: { id: 'sub-1', amount: '40.50', paidOn: '2026-07-01' },
+        },
+      });
+
+      tx.payment.aggregate.mockResolvedValue(sumOf(0));
+      tx.payment.create.mockResolvedValue(payment);
+      tx.bill.findFirstOrThrow.mockResolvedValue(bill());
+      await service.recordPayment('bill-1', { ...(body as object), confirmPendingProof: true } as never, 'user-1');
+      expect(tx.payment.create).toHaveBeenCalled();
+    });
+
+    it('returns the original payment for a repeated Idempotency-Key on the same bill', async () => {
+      client.bill.findFirst.mockResolvedValue(bill());
+      tx.payment.findFirst.mockResolvedValue({ ...payment, acknowledgementNo: 'AR-2026-000001' });
+
+      const result = await service.recordPayment('bill-1', body, 'user-1', undefined, null, 'key-1');
+
+      expect(result.id).toBe('pay-1');
+      expect(tx.payment.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects an Idempotency-Key already used on a different bill', async () => {
+      client.bill.findFirst.mockResolvedValue(bill());
+      tx.payment.findFirst.mockResolvedValue({ ...payment, billId: 'bill-2' });
+
+      await expect(service.recordPayment('bill-1', body, 'user-1', undefined, null, 'key-1')).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+    });
+
+    it('does not call Resend when the transaction rejects after the receipt was queued', async () => {
+      const send = jest.fn().mockResolvedValue({ data: { id: 'email-1' }, error: null });
+      const mutable = emailService as unknown as { client: { emails: { send: typeof send } } | null; from?: string };
+      const previous = { client: mutable.client, from: mutable.from };
+      mutable.client = { emails: { send } };
+      mutable.from = 'Leaseting <from@example.com>';
+      client.bill.findFirst.mockResolvedValue(bill());
+      tx.payment.aggregate.mockResolvedValue(sumOf(0));
+      tx.payment.create.mockResolvedValue({ ...payment, acknowledgementNo: 'AR-2026-000001' });
+      tx.bill.findFirstOrThrow.mockResolvedValue(bill());
+      tx.bill.findFirst.mockResolvedValue({
+        type: 'RENT',
+        chargeName: null,
+        billingPeriod: null,
+        residentId: 'resident-1',
+        resident: { firstName: 'Ada', lastName: 'Lovelace', email: 'ada@example.com' },
+        lease: { unit: { unitNo: '102', property: { name: 'Brickstone' } } },
+        ownership: null,
+      });
+      tx.bill.findMany.mockResolvedValue([]);
+      tx.organization.findUnique.mockResolvedValue({
+        name: 'Brickstone',
+        addressLine: null,
+        city: null,
+        contactEmail: 'office@brickstone.test',
+      });
+      audit.record.mockRejectedValueOnce(new Error('audit failed'));
+
+      await expect(service.recordPayment('bill-1', body, 'user-1')).rejects.toThrow('audit failed');
+      expect(send).not.toHaveBeenCalled();
+
+      mutable.client = previous.client;
+      mutable.from = previous.from;
     });
   });
 

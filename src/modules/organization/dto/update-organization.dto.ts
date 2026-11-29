@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsOptional, IsString, MaxLength, MinLength, ValidateIf } from 'class-validator';
+import { IsEmail, IsOptional, IsString, MaxLength, MinLength, ValidateIf } from 'class-validator';
 
 import type { OrganizationPatch } from '../organization-patch';
 
@@ -34,6 +34,16 @@ export class UpdateOrganizationDTO {
   city?: string | null;
 
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) => {
+    const blanked = blankToNull({ value });
+    return typeof blanked === 'string' ? blanked.toLowerCase() : blanked;
+  })
+  @ValidateIf((_, value) => value !== null)
+  @IsEmail()
+  @MaxLength(254)
+  contactEmail?: string | null;
+
+  @IsOptional()
   @Transform(blankToNull)
   @ValidateIf((_, value) => value !== null)
   @IsString()
@@ -46,6 +56,7 @@ export function toOrganizationPatch(body: UpdateOrganizationDTO): OrganizationPa
   if (body.name !== undefined) patch.name = body.name;
   if (body.addressLine !== undefined) patch.addressLine = body.addressLine;
   if (body.city !== undefined) patch.city = body.city;
+  if (body.contactEmail !== undefined) patch.contactEmail = body.contactEmail;
   if (body.logo !== undefined) patch.logo = body.logo;
   return patch;
 }

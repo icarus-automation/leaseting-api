@@ -47,7 +47,6 @@ describe('PortalService', () => {
     userId: 'user-1',
     residentId: 'resident-1',
     organizationId: 'org-1',
-    mustChangePassword: false,
     email: 'ada@example.com',
     firstName: 'Ada',
     lastName: 'Lovelace',

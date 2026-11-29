@@ -10,7 +10,8 @@ import { AudienceModule } from './audience.module';
 import { ORGANIZATION_MEMBER_ROLES, OrganizationMemberRole, isDedicatedAppRole } from './organization-roles';
 import { PermissionGuard, readRouteAccess } from './permission.guard';
 import { ALL_PERMISSIONS, PERMISSION_METADATA, Permission, permissionsOf, toStatement } from './permissions';
-import { REQUIRED_PERMISSIONS_KEY, RequirePermission } from './require-permission.decorator';
+import { PERMISSION_MATCH_KEY, REQUIRED_PERMISSIONS_KEY, RequirePermission } from './require-permission.decorator';
+import type { PermissionMatch } from './require-permission.decorator';
 import { ROUTE_ACCESS_BASELINE } from './route-access-baseline.fixture';
 import { Route, collectControllers, collectRoutes } from './route-inventory';
 
@@ -35,6 +36,10 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'POST /members/:memberId/reactivate': ['owner', 'admin'],
   // MembersService lets only the owner through; the permission gate is members:update.
   'POST /members/:memberId/transfer-ownership': ['owner', 'admin'],
+  'POST /members/:memberId/resend-invite': ['owner', 'admin'],
+  'POST /members/:memberId/password-reset': ['owner', 'admin'],
+  // Public: the emailed token is the credential, and the person has no session yet.
+  'POST /set-password': EVERY_SIGNED_IN_ROLE,
   'GET /invitations': ['owner', 'admin', 'member'],
   'POST /invitations': ['owner', 'admin'],
   'POST /invitations/:invitationId/resend': ['owner', 'admin'],
@@ -331,7 +336,11 @@ describe('role parity with the @OrgRoles baseline', () => {
       const codes: Permission[] = ['reports:view', 'payments:view', 'payments:void', 'residents:view'];
       const expected = routes.filter((route) => {
         const access = readRouteAccess(reflector, route.handler, route.controller);
-        if (access.kind === 'permission') return access.permissions.every((code) => codes.includes(code));
+        if (access.kind === 'permission') {
+          const match = reflector.get<PermissionMatch>(PERMISSION_MATCH_KEY, route.handler) ?? 'all';
+          const held = (code: Permission) => codes.includes(code);
+          return match === 'any' ? access.permissions.some(held) : access.permissions.every(held);
+        }
         // Public, audience and platform routes: whatever any staff member without a special role gets.
         return allowedByRoute.get(route.key)?.includes('member');
       });

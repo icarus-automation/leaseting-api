@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 
+import { deliverAfterCommit } from '../email/email-delivery';
 import { PrismaService } from './prisma.service';
 
 /**
@@ -39,8 +40,10 @@ export function runInTenantTransaction<T>(
   organizationId: string,
   fn: (tx: Prisma.TransactionClient) => Promise<T>,
 ): Promise<T> {
-  return prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT set_config('app.current_org_id', ${organizationId}, true)`;
-    return fn(tx);
-  });
+  return deliverAfterCommit(() =>
+    prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_org_id', ${organizationId}, true)`;
+      return fn(tx);
+    }),
+  );
 }

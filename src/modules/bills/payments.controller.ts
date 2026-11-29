@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   NotFoundException,
   Param,
   ParseUUIDPipe,
@@ -39,8 +40,16 @@ export class PaymentsController {
     @Body() body: CreatePaymentDTO,
     @Session() session: UserSession,
     @UploadedFile(buildOptionalProofImageUploadPipe()) receipt?: Express.Multer.File,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<PaymentResponse> {
-    return this.paymentsService.recordPayment(billId, body, session.user.id, receipt, toAuditActor(session));
+    return this.paymentsService.recordPayment(
+      billId,
+      body,
+      session.user.id,
+      receipt,
+      toAuditActor(session),
+      idempotencyKey,
+    );
   }
 
   @Get('bills/:billId/payments')

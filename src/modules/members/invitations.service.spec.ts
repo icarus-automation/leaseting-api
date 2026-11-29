@@ -502,14 +502,17 @@ describe('InvitationsService', () => {
       expect(invitations[0].expiresAt).toEqual(result.expiresAt);
     });
 
-    it('writes nothing when the email cannot be sent', async () => {
+    it('keeps the new expiry when the email sender returns', async () => {
       const { auditEvents, sendInvitationEmail, service, addInvitation } = setup();
       const { invitation } = addInvitation();
-      sendInvitationEmail.mockRejectedValueOnce(new Error('Resend is down'));
 
-      await expect(service.resendInvitation(admin, invitation.id)).rejects.toThrow('Resend is down');
-      // The update ran on the transaction client, which rolls back with the throw.
-      expect(auditEvents.record).not.toHaveBeenCalled();
+      await expect(service.resendInvitation(admin, invitation.id)).resolves.toMatchObject({ id: invitation.id });
+
+      expect(sendInvitationEmail).toHaveBeenCalled();
+      expect(auditEvents.record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ action: AuditAction.INVITATION_RESENT }),
+      );
     });
 
     it('refuses an invitation that was revoked or accepted', async () => {

@@ -168,6 +168,7 @@ export class ParkingPassLedger {
   destinations = new Map<string, { id: string; displayName: string }>([['dest-gcash', { id: 'dest-gcash', displayName: 'GCash' }]]);
   graceDays = 0;
   private seq = 0;
+  private ackValue = 0;
   private clock = Date.parse('2026-02-01T00:00:00.000Z');
 
   constructor() {
@@ -526,6 +527,15 @@ export class ParkingPassLedger {
         return payment;
       }),
       count: later(({ where }: { where: Where }) => this.payments.filter((payment) => payment.billId === where.billId).length),
+    },
+    acknowledgementCounter: {
+      upsert: later(() => {
+        this.ackValue += 1;
+        return { value: this.ackValue };
+      }),
+    },
+    organization: {
+      findUnique: later(() => null),
     },
     paymentSubmission: {
       findFirst: later(({ where }: { where: { id: string } }) => {

@@ -71,7 +71,7 @@ export class PortalController {
 
   @Get('me')
   async getMe(): Promise<PortalMeResponse> {
-    const ctx = await this.portalSession.requireAccount({ allowPasswordPending: true });
+    const ctx = await this.portalSession.requireAccount();
     return this.portal.getMe(ctx);
   }
 
@@ -80,7 +80,7 @@ export class PortalController {
     @Body() body: ChangePortalPasswordDTO,
     @Session() session: UserSession,
   ): Promise<{ ok: true }> {
-    const ctx = await this.portalSession.requireAccount({ allowPasswordPending: true });
+    const ctx = await this.portalSession.requireAccount();
     const sessionId = session.session?.id;
     if (!sessionId) throw new UnauthorizedException();
     return this.portal.changePassword(ctx, body.currentPassword, body.newPassword, sessionId);
@@ -90,8 +90,7 @@ export class PortalController {
   @Post('account/check-password')
   @Throttle({ default: PASSWORD_ATTEMPT_LIMIT })
   async checkAccountPassword(@Body() body: PortalAccountPasswordDTO): Promise<{ ok: true }> {
-    // Deleting is never blocked, not even by a temporary password still to change.
-    const ctx = await this.portalSession.requireAccount({ allowPasswordPending: true });
+    const ctx = await this.portalSession.requireAccount();
     return this.portalAccount.checkPassword(ctx, body.password);
   }
 
@@ -102,7 +101,7 @@ export class PortalController {
   @Post('account/delete')
   @Throttle({ default: PASSWORD_ATTEMPT_LIMIT })
   async deleteAccount(@Body() body: PortalAccountPasswordDTO): Promise<{ deleted: true }> {
-    const ctx = await this.portalSession.requireAccount({ allowPasswordPending: true });
+    const ctx = await this.portalSession.requireAccount();
     return this.portalAccount.deleteAccount(ctx, body.password);
   }
 

@@ -10,13 +10,10 @@ import { withTenantContext } from '../../core/database/tenant-context';
 
 type RequestWithSession = Request & { session?: UserSession | null };
 
-export const PASSWORD_CHANGE_REQUIRED = 'Change your temporary password before continuing.';
-
 export interface PortalAccountContext {
   userId: string;
   residentId: string;
   organizationId: string;
-  mustChangePassword: boolean;
   email: string;
   firstName: string;
   lastName: string;
@@ -29,7 +26,7 @@ export class PortalSessionService {
     private readonly prisma: PrismaService,
   ) {}
 
-  async requireAccount(options?: { allowPasswordPending?: boolean }): Promise<PortalAccountContext> {
+  async requireAccount(): Promise<PortalAccountContext> {
     const session = this.request.session;
     if (!session?.user?.id) throw new UnauthorizedException();
 
@@ -53,15 +50,10 @@ export class PortalSessionService {
       throw new ForbiddenException('Residence Care access is not available');
     }
 
-    if (account.mustChangePassword && !options?.allowPasswordPending) {
-      throw new ForbiddenException(PASSWORD_CHANGE_REQUIRED);
-    }
-
     return {
       userId: session.user.id,
       residentId: account.residentId,
       organizationId: account.organizationId,
-      mustChangePassword: account.mustChangePassword,
       email: account.user.email,
       firstName: account.resident.firstName,
       lastName: account.resident.lastName,

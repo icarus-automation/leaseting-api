@@ -59,6 +59,39 @@ export const MEMBER_POLICY_MESSAGES = {
   ownPropertyAccess: "You can't change your own property access. Ask the owner or another admin.",
 } as const;
 
+export const PASSWORD_RESET_MESSAGES = {
+  notOwnerOrAdmin: 'Only an owner or an admin can send a password reset.',
+  self: "You can't reset your own password from here.",
+  adminTarget: "An admin can't reset an owner's or another admin's password.",
+  invited: 'This person has not set a password yet. Resend their invite.',
+  notActive: 'This person cannot receive a password reset.',
+} as const;
+
+/** Whether the person can sign in with the password they chose. */
+export type PasswordResetAccess = 'ACTIVE' | 'INVITED' | 'DEACTIVATED';
+
+/**
+ * Who may email a password reset. Owner and admin only. A member cannot.
+ * Nobody sends one to themselves. An admin cannot reset an owner or another
+ * admin. An owner can reset every other active login, including another owner.
+ * An invited person gets a 409 that says to resend the invite.
+ */
+export function assertCanResetPassword(
+  actor: PolicyMember,
+  target: PolicyMember,
+  access: PasswordResetAccess,
+): void {
+  if (actor.role !== OWNER && actor.role !== ADMIN) {
+    throw new ForbiddenException(PASSWORD_RESET_MESSAGES.notOwnerOrAdmin);
+  }
+  if (actor.id === target.id) throw new ForbiddenException(PASSWORD_RESET_MESSAGES.self);
+  if (actor.role === ADMIN && (target.role === OWNER || target.role === ADMIN)) {
+    throw new ForbiddenException(PASSWORD_RESET_MESSAGES.adminTarget);
+  }
+  if (access === 'INVITED') throw new ConflictException(PASSWORD_RESET_MESSAGES.invited);
+  if (access !== 'ACTIVE') throw new ConflictException(PASSWORD_RESET_MESSAGES.notActive);
+}
+
 /** A member whose property limits a change would replace. */
 export interface PropertyAccessTarget extends PolicyMember {
   /** The limits that apply now; empty for every property. */

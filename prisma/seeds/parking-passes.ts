@@ -1,6 +1,7 @@
 import { ParkingShiftStatus, PaymentDestinationType, PaymentMethod, PaymentSource, Prisma } from '@prisma/client';
 
 import { PARKING_ATTENDANT_ROLE } from '../../src/core/auth/organization-roles';
+import { allocateAcknowledgementNo } from '../../src/modules/bills/acknowledgement-number';
 import { addDaysUtc } from '../../src/modules/bills/billing-period.util';
 import { recomputeBillSettlement } from '../../src/modules/bills/payments.service';
 import { syncParkingPassBills } from '../../src/modules/parking-passes/parking-pass-billing';
@@ -274,6 +275,7 @@ async function payFirstBill(tx: Tx, context: PassSeedContext, passId: string, pa
         ? `Parking pass month sent to ${context.wallet.displayName} at the office`
         : 'Parking pass month paid in cash at the office',
       source: PaymentSource.STAFF,
+      acknowledgementNo: await allocateAcknowledgementNo(tx, context.organizationId, paidAt),
       createdByUserId: context.adminId,
       createdAt: paidAt,
     },

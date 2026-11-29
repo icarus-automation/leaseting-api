@@ -10,7 +10,7 @@ export const MEMBER_AUDIENCES = ['staff', 'residents', 'attendants'] as const;
 
 export type MemberAudience = (typeof MEMBER_AUDIENCES)[number];
 
-const MEMBER_ACCESS_STATUSES: readonly MemberAccessStatus[] = ['ACTIVE', 'DEACTIVATED'];
+const MEMBER_ACCESS_STATUSES: readonly MemberAccessStatus[] = ['ACTIVE', 'DEACTIVATED', 'INVITED'];
 
 export class FilterMembersDTO extends PaginationQueryDTO {
   /** Matches name or email, case-insensitively. */

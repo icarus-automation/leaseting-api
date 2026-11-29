@@ -24,7 +24,14 @@ import {
 import { MANUAL_BILL_TYPE_MESSAGE, MANUAL_BILL_TYPES, billLabel } from './bill-type-labels.const';
 import { manualBillChargeRefusal } from '../charge-items/charge-item.rules';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from './confirmed-payment.const';
-import { PAYMENT_DESTINATION_INCLUDE, PaymentResponse, toPaymentResponse } from './payments.service';
+import {
+  PAYMENT_DESTINATION_INCLUDE,
+  PaymentResponse,
+  lockBill,
+  recomputeBillSettlement,
+  sumConfirmedPayments,
+  toPaymentResponse,
+} from './payments.service';
 import {
   UTILITY_BILL_TYPES,
   assertUtilityBillType,
@@ -395,7 +402,14 @@ export class BillsService {
     });
     if (!existing) throw new NotFoundException('Bill not found');
     await this.propertyScope.assertProperty(billSourceUnit(existing).propertyId);
-    if (existing.status === BillStatus.PAID) {
+    const nextAmount = body.amount === undefined ? undefined : new Prisma.Decimal(body.amount);
+    const changesAmount = nextAmount !== undefined && !nextAmount.equals(existing.amount);
+    const changesSomethingElse =
+      (body.type !== undefined && body.type !== existing.type) ||
+      (body.dueDate !== undefined && new Date(body.dueDate).getTime() !== existing.dueDate.getTime()) ||
+      (body.notes !== undefined && body.notes !== existing.notes) ||
+      body.utilityDetail !== undefined;
+    if (existing.status === BillStatus.PAID && (changesSomethingElse || !changesAmount)) {
       throw new ConflictException('Cannot update a paid bill');
     }
     const changesType = body.type !== undefined && body.type !== existing.type;
@@ -431,7 +445,15 @@ export class BillsService {
     }
 
     const propertyId = billSourceUnit(existing).propertyId;
+    const resolvedAmount = amount === undefined ? undefined : new Prisma.Decimal(amount);
     const bill = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      if (resolvedAmount !== undefined) {
+        await lockBill(tx, id);
+        const paid = await sumConfirmedPayments(tx, id);
+        if (resolvedAmount.lt(paid)) {
+          throw new ConflictException(`Amount cannot be below the ${paid.toFixed(2)} already paid on this bill.`);
+        }
+      }
       const updated = await tx.bill.update({
         where: { id },
         data: {
@@ -460,6 +482,7 @@ export class BillsService {
           after: diff.after,
         });
       }
+      if (resolvedAmount !== undefined) await recomputeBillSettlement(tx, id);
       return updated;
     });
     return withPaymentTotals(bill);

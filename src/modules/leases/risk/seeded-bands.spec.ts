@@ -4,9 +4,9 @@ import { bandPayment } from './risk-band.util';
 
 const today = new Date('2026-08-24T00:00:00.000Z');
 
-const RENT = { ace: 4500, maria: 4500, mark: 4200 };
+const RENT = { ace: 4500, mark: 4200 };
 const OPEN_RENT_DAYS_OVERDUE = {
-  maria: -DEMO_RENT_DUE_OFFSET_DAYS.mariaOverdue,
+  ace: -DEMO_RENT_DUE_OFFSET_DAYS.aceDueToday,
   mark: -DEMO_RENT_DUE_OFFSET_DAYS.markPartPaid,
 } as const;
 
@@ -49,7 +49,7 @@ function bandOf(
   );
 }
 
-const ace = () => bandOf(rents([0, 0, 0], 24, 1), RENT.ace, 6_500, 0);
+const ace = () => bandOf(rents([0, 0, 0], 24, 1), RENT.ace, 6_500, OPEN_RENT_DAYS_OVERDUE.ace);
 
 const mark = () =>
   bandOf(
@@ -57,14 +57,6 @@ const mark = () =>
     RENT.mark,
     2_200,
     OPEN_RENT_DAYS_OVERDUE.mark,
-  );
-
-const maria = () =>
-  bandOf(
-    rents(DEMO_RENT_PATTERNS.late, 16, 1),
-    RENT.maria,
-    4_500,
-    OPEN_RENT_DAYS_OVERDUE.maria,
   );
 
 describe('seeded delinquency demo', () => {
@@ -80,8 +72,8 @@ describe('seeded delinquency demo', () => {
     expect(result.reason).toContain('later each month');
   });
 
-  it('keeps Maria out of a month-plus default-risk state', () => {
-    expect(maria().band).toBe('STABLE');
+  it('keeps a tenant who is eight days overdue out of a month-plus default-risk state', () => {
+    expect(bandOf(rents([1, 3, 8, 15], 16, 1), 4_500, 4_500, 8).band).toBe('STABLE');
   });
 
   it('keeps every open-rent example within two weeks of its due date', () => {

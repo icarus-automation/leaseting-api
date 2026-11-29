@@ -1,38 +1,40 @@
 import {
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { AuditAction, AuditTargetType, Prisma, ResidentAccountStatus } from '@prisma/client';
-import { hashPassword } from 'better-auth/crypto';
 
 import { normalizeEmail } from '../../common/utils/email.util';
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { generateTemporaryPassword } from '../../common/utils/temporary-password.util';
+import { OrganizationAuthService } from '../../core/auth/organization-auth.service';
 import { RESIDENT_ROLE } from '../../core/auth/organization-roles';
 import { createCredentialUser } from '../../core/auth/provisioning';
+import { requestPasswordReset } from '../../core/auth/request-password-reset';
+import { sendTenantInvite } from '../../core/auth/set-password-link';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
+import { accessStatusOf, findActorMember, findMember } from '../members/member-records';
+import { assertCanResetPassword } from '../members/member-policy';
 import { DELETED_BY_TENANT, accessWords } from './resident-access-words';
 
-export type PortalAccessState = 'INACTIVE' | 'ACTIVE' | 'DISABLED' | 'MUST_CHANGE_PASSWORD';
+export type PortalAccessState = 'INACTIVE' | 'ACTIVE' | 'DISABLED' | 'INVITED';
 
 export interface PortalAccessResponse {
   residentId: string;
   status: PortalAccessState;
   email: string | null;
-  mustChangePassword: boolean;
   /**
    * When the resident deleted their app account. Set only while they have no
    * login (status INACTIVE); activating gives them a new one and clears it.
    */
   appAccountDeletedAt: Date | null;
-  temporaryPassword?: string;
 }
 
 @Injectable()
@@ -42,18 +44,18 @@ export class ResidentAccountsService {
     private readonly tenantPrisma: TenantPrismaService,
     private readonly propertyScope: PropertyScopeService,
     private readonly audit: AuditEventsService,
+    private readonly organizationAuth: OrganizationAuthService,
   ) {}
 
   async getPortalAccess(residentId: string): Promise<PortalAccessResponse> {
     const resident = await this.requireResident(residentId);
-    const account = await this.tenantPrisma.client.residentAccount.findUnique({ where: { residentId } });
+    const account = await this.loadAccount(residentId);
     return this.toResponse(resident, account);
   }
 
   /**
    * A first login, or a new one for a resident who deleted their app account.
-   * Either way it starts from a temporary password, and the resident agrees to
-   * the privacy notice again from it.
+   * The email carries a link where they choose their password.
    */
   async activateAccess(residentId: string, email: string, actor: AuditActor | null = null): Promise<PortalAccessResponse> {
     const resident = await this.requireResident(residentId);
@@ -67,16 +69,13 @@ export class ResidentAccountsService {
     }
 
     const normalized = normalizeEmail(email);
-    const temporaryPassword = generateTemporaryPassword();
     const propertyId = await this.activeLeasePropertyId(residentId);
+    const place = await this.residentPlace(residentId);
     const before = resident.appAccountDeletedAt ? DELETED_BY_TENANT : 'Inactive';
+    const tenantName = `${resident.firstName} ${resident.lastName}`.trim();
 
     await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
-      const user = await createCredentialUser(tx, {
-        name: `${resident.firstName} ${resident.lastName}`.trim(),
-        email: normalized,
-        password: temporaryPassword,
-      });
+      const user = await createCredentialUser(tx, { name: tenantName, email: normalized });
 
       await tx.member.create({
         data: {
@@ -92,7 +91,6 @@ export class ResidentAccountsService {
           residentId,
           userId: user.id,
           status: ResidentAccountStatus.ACTIVE,
-          mustChangePassword: true,
         },
       });
 
@@ -100,58 +98,56 @@ export class ResidentAccountsService {
         where: { id: residentId },
         data: { email: normalized, appAccountDeletedAt: null },
       });
-      await this.recordAccess(tx, actor, resident, propertyId, before, 'Must change password');
+      await sendTenantInvite(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        userId: user.id,
+        email: normalized,
+        tenantName,
+        propertyName: place?.propertyName ?? null,
+        unitNo: place?.unitNo ?? null,
+      });
+      await this.recordAccess(tx, actor, resident, propertyId, before, 'Invited');
     });
 
     return {
       residentId,
-      status: 'MUST_CHANGE_PASSWORD',
+      status: 'INVITED',
       email: normalized,
-      mustChangePassword: true,
       appAccountDeletedAt: null,
-      temporaryPassword,
     };
   }
 
   async resetAccess(residentId: string, actor: AuditActor | null = null): Promise<PortalAccessResponse> {
     const resident = await this.requireResident(residentId);
-    const account = await this.tenantPrisma.client.residentAccount.findUnique({ where: { residentId } });
+    const account = await this.loadAccount(residentId);
     if (!account) throw new NotFoundException('Residence Care access has not been activated');
+    if (!actor) throw new ForbiddenException('Insufficient permissions');
 
-    const temporaryPassword = generateTemporaryPassword();
-    const hashed = await hashPassword(temporaryPassword);
     const propertyId = await this.activeLeasePropertyId(residentId);
-    const before = accessWords(account.status, account.mustChangePassword);
+    const before = accessWords(account.status, passwordMissing(account));
 
-    await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
-      await tx.account.updateMany({
-        where: { userId: account.userId, providerId: 'credential' },
-        data: { password: hashed },
+    await this.organizationAuth.runInTransaction(this.tenantPrisma.organizationId, async (tx) => {
+      const actorMember = await findActorMember(tx, this.tenantPrisma.organizationId, actor.id);
+      const target = await tx.member.findFirst({
+        where: { organizationId: this.tenantPrisma.organizationId, userId: account.userId },
+        select: { id: true },
       });
-      await tx.residentAccount.update({
-        where: { residentId },
-        data: { mustChangePassword: true, status: ResidentAccountStatus.ACTIVE, disabledAt: null },
-      });
-      await tx.session.deleteMany({ where: { userId: account.userId } });
-      await this.recordAccess(tx, actor, resident, propertyId, before, 'Must change password');
+      if (!target) throw new NotFoundException('Member not found');
+      const member = await findMember(tx, this.tenantPrisma.organizationId, target.id);
+      assertCanResetPassword(actorMember, member, accessStatusOf(member));
+      await requestPasswordReset(resident.email ?? member.user.email);
+      await this.recordAccess(tx, actor, resident, propertyId, before, 'Password reset sent');
     });
 
-    return {
-      residentId,
-      status: 'MUST_CHANGE_PASSWORD',
-      email: resident.email,
-      mustChangePassword: true,
-      appAccountDeletedAt: null,
-      temporaryPassword,
-    };
+    return this.toResponse(resident, account);
   }
 
   async disableAccess(residentId: string, actor: AuditActor | null = null): Promise<PortalAccessResponse> {
     const resident = await this.requireResident(residentId);
-    const account = await this.tenantPrisma.client.residentAccount.findUnique({ where: { residentId } });
+    const account = await this.loadAccount(residentId);
     if (!account) throw new NotFoundException('Residence Care access has not been activated');
     const propertyId = await this.activeLeasePropertyId(residentId);
-    const before = accessWords(account.status, account.mustChangePassword);
+    const before = accessWords(account.status, passwordMissing(account));
 
     await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
       await tx.residentAccount.update({
@@ -166,14 +162,13 @@ export class ResidentAccountsService {
       residentId,
       status: 'DISABLED',
       email: resident.email,
-      mustChangePassword: account.mustChangePassword,
       appAccountDeletedAt: null,
     };
   }
 
   async reactivateAccess(residentId: string, actor: AuditActor | null = null): Promise<PortalAccessResponse> {
     const resident = await this.requireResident(residentId);
-    const account = await this.tenantPrisma.client.residentAccount.findUnique({ where: { residentId } });
+    const account = await this.loadAccount(residentId);
     if (!account) throw new NotFoundException('Residence Care access has not been activated');
     if (account.status !== ResidentAccountStatus.DISABLED) {
       throw new ConflictException('Residence Care access is not disabled');
@@ -191,12 +186,42 @@ export class ResidentAccountsService {
         resident,
         propertyId,
         'Disabled',
-        accessWords(row.status, row.mustChangePassword),
+        accessWords(row.status, passwordMissing(account)),
       );
       return row;
     });
 
-    return this.toResponse(resident, updated);
+    return this.toResponse(resident, { ...account, status: updated.status });
+  }
+
+  private loadAccount(residentId: string) {
+    return this.tenantPrisma.client.residentAccount.findUnique({
+      where: { residentId },
+      include: {
+        user: {
+          select: {
+            accounts: { where: { providerId: 'credential' }, select: { password: true }, take: 1 },
+          },
+        },
+      },
+    });
+  }
+
+  private async residentPlace(residentId: string): Promise<{ propertyName: string; unitNo: string } | null> {
+    const today = dateOnlyToday();
+    const lease = await this.tenantPrisma.client.lease.findFirst({
+      where: { residentId, ...activeLeaseFilter(today) },
+      orderBy: { startDate: 'desc' },
+      select: { unit: { select: { unitNo: true, property: { select: { name: true } } } } },
+    });
+    if (lease) return { propertyName: lease.unit.property.name, unitNo: lease.unit.unitNo };
+    const ownership = await this.tenantPrisma.client.unitOwnership.findFirst({
+      where: { residentId, startDate: { lte: today }, endDate: null },
+      orderBy: { startDate: 'desc' },
+      select: { unit: { select: { unitNo: true, property: { select: { name: true } } } } },
+    });
+    if (!ownership) return null;
+    return { propertyName: ownership.unit.property.name, unitNo: ownership.unit.unitNo };
   }
 
   private async activeLeasePropertyId(residentId: string): Promise<string | null> {
@@ -239,20 +264,24 @@ export class ResidentAccountsService {
 
   private toResponse(
     resident: { id: string; email: string | null; appAccountDeletedAt: Date | null },
-    account: { status: ResidentAccountStatus; mustChangePassword: boolean } | null,
+    account: { status: ResidentAccountStatus; user?: { accounts: { password: string | null }[] } } | null,
   ): PortalAccessResponse {
     const base = { residentId: resident.id, email: resident.email };
     if (!account) {
-      return { ...base, status: 'INACTIVE', mustChangePassword: false, appAccountDeletedAt: resident.appAccountDeletedAt };
+      return { ...base, status: 'INACTIVE', appAccountDeletedAt: resident.appAccountDeletedAt };
     }
     if (account.status === ResidentAccountStatus.DISABLED) {
-      return { ...base, status: 'DISABLED', mustChangePassword: account.mustChangePassword, appAccountDeletedAt: null };
+      return { ...base, status: 'DISABLED', appAccountDeletedAt: null };
     }
     return {
       ...base,
-      status: account.mustChangePassword ? 'MUST_CHANGE_PASSWORD' : 'ACTIVE',
-      mustChangePassword: account.mustChangePassword,
+      status: passwordMissing(account) ? 'INVITED' : 'ACTIVE',
       appAccountDeletedAt: null,
     };
   }
+}
+
+function passwordMissing(account: { user?: { accounts: { password: string | null }[] } }): boolean {
+  const credential = account.user?.accounts[0];
+  return credential !== undefined && credential.password === null;
 }

@@ -11,8 +11,17 @@ describe('BillsService', () => {
   const client = {
     lease: { findFirst: jest.fn() },
     unitOwnership: { findFirst: jest.fn() },
-    bill: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn(), update: jest.fn(), delete: jest.fn() },
-    payment: { count: jest.fn() },
+    bill: {
+      create: jest.fn(),
+      findFirst: jest.fn(),
+      findFirstOrThrow: jest.fn(),
+      findMany: jest.fn(),
+      count: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
+    },
+    payment: { count: jest.fn(), aggregate: jest.fn() },
+    kitEvent: { updateMany: jest.fn() },
     chargeItem: { findFirst: jest.fn() },
   };
   const storage = { publicUrl: jest.fn((key: string) => `/media/${key}`) };
@@ -289,6 +298,13 @@ describe('BillsService', () => {
         ...unpaidOn(BillType.WATER),
         utilityDetail: { taxBasis: 'ADMIN_FEE', vatRate: '0.12' },
       });
+      client.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(0) } });
+      client.bill.findFirstOrThrow.mockResolvedValue({
+        ...listRow,
+        type: BillType.WATER,
+        amount: new Prisma.Decimal('1010.10'),
+        residentId: 'resident-1',
+      });
       client.bill.update.mockResolvedValue({ ...listRow, type: BillType.WATER });
 
       await service.updateBill('bill-1', {
@@ -307,6 +323,42 @@ describe('BillsService', () => {
       const [[{ data }]] = client.bill.update.mock.calls as [[{ data: { amount: Prisma.Decimal; utilityDetail: Record<string, string> } }]];
       expect(data.amount.toFixed(2)).toBe('1010.10');
       expect(data.utilityDetail).toMatchObject({ taxBasis: 'ADMIN_FEE', subtotal: '910.00', adminFee: '91.00', vat: '10.92', wht: '1.82' });
+    });
+
+    it('refuses an amount below what has already been paid', async () => {
+      client.bill.findFirst.mockResolvedValue(listRow);
+      client.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(60) } });
+
+      await expect(service.updateBill('bill-1', { amount: 50 })).rejects.toThrow('60.00');
+      expect(client.bill.update).not.toHaveBeenCalled();
+    });
+
+    it('settles the bill when the new amount equals what has been paid', async () => {
+      client.bill.findFirst.mockResolvedValue(listRow);
+      client.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(40) } });
+      client.bill.update.mockImplementation(({ data }: { data: { amount?: Prisma.Decimal | number; status?: BillStatus } }) =>
+        Promise.resolve({
+          ...listRow,
+          ...data,
+          amount: data.amount === undefined ? listRow.amount : new Prisma.Decimal(data.amount),
+          payments: listRow.payments,
+        }),
+      );
+      client.bill.findFirstOrThrow.mockResolvedValue({
+        ...listRow,
+        amount: new Prisma.Decimal(40),
+        type: BillType.RENT,
+        residentId: 'resident-1',
+      });
+      client.bill.count.mockResolvedValue(0);
+
+      await service.updateBill('bill-1', { amount: 40 });
+
+      expect(client.bill.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: BillStatus.PAID }) as object,
+        }),
+      );
     });
   });
 

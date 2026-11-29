@@ -3,6 +3,7 @@ export type OrganizationRecord = {
   name: string;
   addressLine: string | null;
   city: string | null;
+  contactEmail: string | null;
   logo: string | null;
 };
 
@@ -10,6 +11,7 @@ export type OrganizationPatch = {
   name?: string;
   addressLine?: string | null;
   city?: string | null;
+  contactEmail?: string | null;
   logo?: string | null;
 };
 
@@ -21,6 +23,7 @@ export type OrganizationUpdateData = {
   name?: string;
   addressLine?: string | null;
   city?: string | null;
+  contactEmail?: string | null;
   logo?: string | null;
 };
 
@@ -29,6 +32,7 @@ export const ORGANIZATION_SELECT = {
   name: true,
   addressLine: true,
   city: true,
+  contactEmail: true,
   logo: true,
 } as const;
 
@@ -46,6 +50,9 @@ export function applyOrganizationPatch(
   }
   if (patch.city !== undefined && patch.city !== current.city) {
     data.city = patch.city;
+  }
+  if (patch.contactEmail !== undefined && patch.contactEmail !== current.contactEmail) {
+    data.contactEmail = patch.contactEmail;
   }
   if (patch.logo !== undefined && patch.logo !== current.logo) {
     data.logo = patch.logo;

@@ -6,6 +6,7 @@ describe('applyOrganizationPatch', () => {
     name: 'A',
     addressLine: '624 Quezon Ave.',
     city: 'Makati',
+    contactEmail: null,
     logo: 'logo.png',
   };
 

@@ -7,10 +7,10 @@ import { fromNodeHeaders } from 'better-auth/node';
 import type { IncomingHttpHeaders } from 'node:http';
 
 import { PrismaService } from '../database/prisma.service';
+import { deliverAfterCommit } from '../email/email-delivery';
 import { runAcceptInvitationSession } from './accept-invitation-session';
 import { auth } from './auth';
 import { registerGoogleOrgAuth } from './google-auth';
-import { surfaceInvitationEmailFailure } from './invitation-email.hook';
 
 export interface AuthInvitation {
   id: string;
@@ -37,7 +37,7 @@ export interface InvitationInput {
   role: string;
 }
 
-// Room for a Resend round trip and password hashing, which run inside.
+// Room for password hashing, which still runs inside the transaction.
 const TRANSACTION_TIMEOUT_MS = 15_000;
 
 /**
@@ -63,13 +63,15 @@ export class OrganizationAuthService {
     const [context, storage] = await Promise.all([auth.$context, getCurrentDBAdapterAsyncLocalStorage()]);
     const pendingHooks: Array<() => Promise<void>> = [];
 
-    const result = await this.prisma.$transaction(
-      async (tx) => {
-        await tx.$executeRaw`SELECT set_config('app.current_org_id', ${organizationId}, true)`;
-        const adapter = prismaAdapter(tx, { provider: 'postgresql' })(context.options);
-        return storage.run({ adapter, pendingHooks, isTransactionActive: true }, () => fn(tx));
-      },
-      { timeout: TRANSACTION_TIMEOUT_MS },
+    const result = await deliverAfterCommit(() =>
+      this.prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.current_org_id', ${organizationId}, true)`;
+          const adapter = prismaAdapter(tx, { provider: 'postgresql' })(context.options);
+          return storage.run({ adapter, pendingHooks, isTransactionActive: true }, () => fn(tx));
+        },
+        { timeout: TRANSACTION_TIMEOUT_MS },
+      ),
     );
 
     for (const hook of pendingHooks) await hook();
@@ -77,15 +79,13 @@ export class OrganizationAuthService {
   }
 
   /**
-   * Creates an invitation and emails it through the `sendInvitationEmail` hook,
-   * throwing if the email could not be sent. Not for resending: Better Auth's
-   * `resend` branch writes the new expiry through its base adapter, outside
-   * [runInTransaction].
+   * Creates an invitation. The email is queued until this transaction commits
+   * and a failed send does not roll the invitation back. Not for resending:
+   * Better Auth's `resend` branch writes the new expiry through its base
+   * adapter, outside [runInTransaction].
    */
   createInvitation(headers: IncomingHttpHeaders, input: InvitationInput): Promise<AuthInvitation> {
-    return surfaceInvitationEmailFailure(() =>
-      this.call(() => auth.api.createInvitation({ headers: fromNodeHeaders(headers), body: input })),
-    );
+    return this.call(() => auth.api.createInvitation({ headers: fromNodeHeaders(headers), body: input }));
   }
 
   async cancelInvitation(headers: IncomingHttpHeaders, invitationId: string): Promise<void> {

@@ -74,6 +74,10 @@ function organizationDiff(
     before.city = current.city;
     after.city = updated.city;
   }
+  if (data.contactEmail !== undefined) {
+    before.contactEmail = current.contactEmail;
+    after.contactEmail = updated.contactEmail;
+  }
   if (data.logo !== undefined) {
     before.logo = current.logo ? 'Set' : 'None';
     after.logo = updated.logo ? (current.logo ? 'Replaced' : 'Set') : 'None';

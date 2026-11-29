@@ -9,13 +9,20 @@ import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture'
 import { destinationResponse, paymentDestinationsServiceFor } from '../payment-destinations/payment-destinations.fixture';
 import { PAYMENT_METHOD_ERRORS } from '../payment-destinations/payment-method.rules';
 
+jest.mock('better-auth/crypto', () => ({
+  hashPassword: (password: string) => Promise.resolve(`hashed:${password}`),
+}));
+
 describe('OnboardingsService', () => {
   const client = {
     resident: { findFirst: jest.fn() },
     unit: { findFirst: jest.fn() },
     lease: { findFirst: jest.fn(), create: jest.fn() },
-    bill: { create: jest.fn() },
+    bill: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() },
     payment: { create: jest.fn() },
+    acknowledgementCounter: { upsert: jest.fn().mockResolvedValue({ value: 1 }) },
+    residentAccount: { findUnique: jest.fn() },
+    organization: { findUnique: jest.fn() },
     residentDocument: { findFirst: jest.fn() },
     residentOnboarding: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn() },
     chargeItem: { findMany: jest.fn(), findFirst: jest.fn(), upsert: jest.fn() },
@@ -114,7 +121,16 @@ describe('OnboardingsService', () => {
         ...(propertyOverride as object | undefined),
       },
     });
-    client.resident.findFirst.mockResolvedValue({ id: RESIDENT_ID });
+    client.resident.findFirst.mockResolvedValue({
+      id: RESIDENT_ID,
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      email: 'ada@example.com',
+    });
+    client.residentAccount.findUnique.mockResolvedValue({ id: 'account-1' });
+    client.payment.create.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
+      Promise.resolve({ id: 'pay-1', ...data }),
+    );
     client.residentDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
     client.lease.findFirst.mockResolvedValue(null);
     client.lease.create.mockResolvedValue({ id: 'lease-1', residentId: RESIDENT_ID });
@@ -232,7 +248,7 @@ describe('OnboardingsService', () => {
         ...beforeConsent,
         stepsState: { ...beforeConsent.stepsState, consent: completedState.consent },
       });
-      client.resident.findFirst.mockResolvedValue({ id: OTHER_RESIDENT_ID });
+      client.resident.findFirst.mockResolvedValue({ id: OTHER_RESIDENT_ID, email: 'other@example.com' });
       client.residentOnboarding.update.mockResolvedValue({ ...beforeConsent, resident: null, unit: null });
 
       await service.updateOnboardingStep('ob-1', 'resident', { residentId: OTHER_RESIDENT_ID });
@@ -653,7 +669,7 @@ describe('OnboardingsService', () => {
         propertyId: 'property-1',
         property: { mode: PropertyMode.RENTAL },
       });
-      client.resident.findFirst.mockResolvedValue({ id: RESIDENT_ID });
+      client.resident.findFirst.mockResolvedValue({ id: RESIDENT_ID, email: 'ada@example.com' });
       client.residentDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
       client.lease.findFirst.mockResolvedValue({ id: 'existing-lease' });
 

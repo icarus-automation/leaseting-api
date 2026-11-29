@@ -76,7 +76,6 @@ describe('PortalAccountService', () => {
     userId: 'user-ada',
     residentId: 'resident-1',
     organizationId: 'org-1',
-    mustChangePassword: false,
     email: 'ada@example.com',
     firstName: 'Ada',
     lastName: 'Lovelace',
@@ -91,7 +90,12 @@ describe('PortalAccountService', () => {
     const recording = recordingTx({
       'residentAccount.findUnique': () =>
         options.account === undefined
-          ? { id: 'account-1', residentId: 'resident-1', status: ResidentAccountStatus.ACTIVE, mustChangePassword: false }
+          ? {
+              id: 'account-1',
+              residentId: 'resident-1',
+              status: ResidentAccountStatus.ACTIVE,
+              user: { accounts: [{ password: 'hash' }] },
+            }
           : options.account,
       'lease.findFirst': () => ({ unit: { propertyId: 'property-1' } }),
     });
@@ -214,19 +218,24 @@ describe('PortalAccountService', () => {
       });
     });
 
-    it('goes ahead with an active lease and a temporary password still to change', async () => {
+    it('goes ahead while the tenant is still invited', async () => {
       const { service, audit, names } = setup({
-        account: { id: 'account-1', residentId: 'resident-1', status: ResidentAccountStatus.ACTIVE, mustChangePassword: true },
+        account: {
+          id: 'account-1',
+          residentId: 'resident-1',
+          status: ResidentAccountStatus.ACTIVE,
+          user: { accounts: [{ password: null }] },
+        },
       });
 
-      await expect(service.deleteAccount({ ...ctx, mustChangePassword: true }, 'correct horse battery')).resolves.toEqual({
+      await expect(service.deleteAccount(ctx, 'correct horse battery')).resolves.toEqual({
         deleted: true,
       });
 
       expect(names()).toContain('user.delete');
       expect(audit.record).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ before: { status: 'Must change password' }, propertyId: 'property-1' }),
+        expect.objectContaining({ before: { status: 'Invited' }, propertyId: 'property-1' }),
       );
     });
 

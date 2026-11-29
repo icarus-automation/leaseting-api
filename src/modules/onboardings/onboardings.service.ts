@@ -1,4 +1,10 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import {
@@ -15,7 +21,10 @@ import {
 } from '@prisma/client';
 
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
+import { RESIDENT_ROLE } from '../../core/auth/organization-roles';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
+import { createCredentialUser } from '../../core/auth/provisioning';
+import { sendTenantInvite } from '../../core/auth/set-password-link';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -37,7 +46,9 @@ import {
 } from './dto/onboarding-step.dto';
 import { normalizeLegacyStepsState } from './legacy-steps.util';
 import { priceOnboardingCharges, type UnitPricingInput } from '../properties/rent-pricing';
+import { allocateAcknowledgementNo } from '../bills/acknowledgement-number';
 import { leaseBillSource } from '../bills/bill-source';
+import { emailPaymentReceipt } from '../bills/payment-email';
 import { PROPERTY_UTILITY_DEFAULTS_SELECT, resolveLeaseUtilityBilling } from '../leases/lease-utility-billing.util';
 import { assertLeaseAllowed } from '../properties/property-mode.util';
 import { ensureSystemChargeItem } from '../charge-items/charge-item.defaults';
@@ -103,6 +114,7 @@ const onboardingRelationsSelect = {
 const onboardingUnitPropertySelect = { unit: { select: { propertyId: true } } } as const;
 
 const REDO_MOVE_IN_PAYMENT = 'Redo the move-in payment step.';
+const TENANT_EMAIL_REQUIRED = 'Add an email address for this tenant before continuing.';
 
 export const CONSENT_REQUIRED_MESSAGE = "Record the tenant's privacy consent before requirements.";
 
@@ -262,13 +274,18 @@ export class OnboardingsService {
             pricingBasis: true,
             floorAreaSqm: true,
             ratePerSqmOverride: true,
-            property: { select: { mode: true, defaultRatePerSqm: true, ...PROPERTY_UTILITY_DEFAULTS_SELECT } },
+            unitNo: true,
+            property: { select: { name: true, mode: true, defaultRatePerSqm: true, ...PROPERTY_UTILITY_DEFAULTS_SELECT } },
           },
         }),
-        tx.resident.findFirst({ where: { id: residentId, isArchived: false }, select: { id: true } }),
+        tx.resident.findFirst({
+          where: { id: residentId, isArchived: false },
+          select: { id: true, firstName: true, lastName: true, email: true },
+        }),
       ]);
       if (!unit) throw new ConflictException('The chosen unit no longer exists. Redo the overview step.');
       if (!resident) throw new ConflictException('The tenant no longer exists. Redo the tenant step.');
+      if (!resident.email?.trim()) throw new UnprocessableEntityException(TENANT_EMAIL_REQUIRED);
       await this.propertyScope.assertProperty(unit.propertyId);
       assertLeaseAllowed(unit.property.mode);
 
@@ -351,6 +368,7 @@ export class OnboardingsService {
         });
       }
 
+      await this.inviteTenantIfNeeded(tx, resident, unit);
       const updated = await tx.residentOnboarding.update({
         where: { id },
         data: { status: OnboardingStatus.COMPLETED, leaseId: lease.id, unitId: overview.unitId },
@@ -445,9 +463,10 @@ export class OnboardingsService {
       const { residentId } = stepData as ResidentStepDTO;
       const resident = await this.tenantPrisma.client.resident.findFirst({
         where: { id: residentId, isArchived: false },
-        select: { id: true },
+        select: { id: true, email: true },
       });
       if (!resident) throw new NotFoundException('Tenant not found');
+      if (!resident.email?.trim()) throw new UnprocessableEntityException(TENANT_EMAIL_REQUIRED);
       await this.propertyScope.assertResident(residentId);
       return { resident: { connect: { id: residentId } } };
     }
@@ -583,7 +602,7 @@ export class OnboardingsService {
     });
 
     if (posting.paidAmount.gt(0) && posting.collected) {
-      await tx.payment.create({
+      const payment = await tx.payment.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
           billId: bill.id,
@@ -595,11 +614,47 @@ export class OnboardingsService {
           checkBank: posting.collected.checkBank,
           checkDate: posting.collected.checkDate,
           referenceNo: posting.moveIn.referenceNo?.trim() || null,
+          acknowledgementNo: await allocateAcknowledgementNo(tx, this.tenantPrisma.organizationId),
           notes: posting.moveIn.notes?.trim() || null,
           source: 'ONBOARDING',
         },
       });
+      await emailPaymentReceipt(tx, this.tenantPrisma.organizationId, payment);
     }
+  }
+
+  /** A tenant with no login yet gets an account and a set-password email. */
+  private async inviteTenantIfNeeded(
+    tx: Prisma.TransactionClient,
+    resident: { id: string; firstName: string; lastName: string; email: string | null },
+    unit: { unitNo: string; property: { name: string } },
+  ): Promise<void> {
+    const existing = await tx.residentAccount.findUnique({ where: { residentId: resident.id }, select: { id: true } });
+    if (existing) return;
+    const email = resident.email!.trim();
+    const user = await createCredentialUser(tx, {
+      name: `${resident.firstName} ${resident.lastName}`.trim(),
+      email,
+    });
+    await tx.member.create({
+      data: { userId: user.id, organizationId: this.tenantPrisma.organizationId, role: RESIDENT_ROLE },
+    });
+    await tx.residentAccount.create({
+      data: {
+        organizationId: this.tenantPrisma.organizationId,
+        residentId: resident.id,
+        userId: user.id,
+        status: 'ACTIVE',
+      },
+    });
+    await sendTenantInvite(tx, {
+      organizationId: this.tenantPrisma.organizationId,
+      userId: user.id,
+      email,
+      tenantName: `${resident.firstName} ${resident.lastName}`.trim(),
+      propertyName: unit.property.name,
+      unitNo: unit.unitNo,
+    });
   }
 
   /** The deposit step may have changed after the move-in payment was entered. */

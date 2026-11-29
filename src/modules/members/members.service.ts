@@ -1,9 +1,12 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AuditAction, MemberStatus, Prisma, ResidentAccountStatus } from '@prisma/client';
 import type { IncomingHttpHeaders } from 'node:http';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
+import { dateOnlyToday } from '../../common/utils/date.util';
 import { CustomRoleReader, findCustomRoles, permissionsInOrganization, roleNameOf } from '../../core/auth/custom-roles';
+import { requestPasswordReset } from '../../core/auth/request-password-reset';
+import { sendStaffSetPasswordInvite, sendTenantInvite } from '../../core/auth/set-password-link';
 import { OrganizationAuthService } from '../../core/auth/organization-auth.service';
 import { DEDICATED_APP_ROLES, PARKING_ATTENDANT_ROLE, RESIDENT_ROLE } from '../../core/auth/organization-roles';
 import { PropertyScope } from '../../core/auth/property-scope';
@@ -19,6 +22,7 @@ import {
   MEMBER_SELECT,
   MemberRecord,
   MemberResponse,
+  accessStatusOf,
   findActorMember,
   findLastSessionActivity,
   findMember,
@@ -32,6 +36,7 @@ import {
   assertCanChangeRole,
   assertCanDeactivate,
   assertCanReactivate,
+  assertCanResetPassword,
   assertCanTransferOwnership,
 } from './member-policy';
 import {
@@ -70,6 +75,25 @@ const DEACTIVATED_MEMBER: Prisma.MemberWhereInput = {
   ],
 };
 
+/** A null credential password. A Google-only user has no credential row and is not invited. */
+const INVITED_MEMBER: Prisma.MemberWhereInput = {
+  NOT: DEACTIVATED_MEMBER,
+  user: { accounts: { some: { providerId: 'credential', password: null } } },
+};
+
+const ACTIVE_MEMBER: Prisma.MemberWhereInput = {
+  AND: [
+    { NOT: DEACTIVATED_MEMBER },
+    { NOT: { user: { accounts: { some: { providerId: 'credential', password: null } } } } },
+  ],
+};
+
+const ACCESS_FILTER: Record<'ACTIVE' | 'DEACTIVATED' | 'INVITED', Prisma.MemberWhereInput> = {
+  ACTIVE: ACTIVE_MEMBER,
+  DEACTIVATED: DEACTIVATED_MEMBER,
+  INVITED: INVITED_MEMBER,
+};
+
 /** Anything that reads custom roles and properties: the RLS client or a transaction. */
 type MemberReader = CustomRoleReader & Parameters<typeof findPropertyRefs>[0];
 
@@ -88,7 +112,7 @@ export class MembersService {
     const filters: Prisma.MemberWhereInput[] = [{ organizationId }];
     if (query.role) filters.push({ role: query.role });
     if (query.audience) filters.push({ role: AUDIENCE_ROLES[query.audience] });
-    if (query.status) filters.push(query.status === 'DEACTIVATED' ? DEACTIVATED_MEMBER : { NOT: DEACTIVATED_MEMBER });
+    if (query.status) filters.push(ACCESS_FILTER[query.status]);
     if (query.q) {
       filters.push({
         user: {
@@ -320,6 +344,99 @@ export class MembersService {
       );
       return { previousOwner, newOwner };
     });
+  }
+
+  /**
+   * A fresh link for someone who has not set a password. Residents get the
+   * tenant invite. Everyone else gets the staff invite, pointed at set-password
+   * because they already have a membership.
+   */
+  async resendInvite(actor: AuditActor, memberId: string): Promise<{ ok: true }> {
+    const organizationId = this.tenantPrisma.organizationId;
+    await this.organizationAuth.runInTransaction(organizationId, async (tx) => {
+      const actorMember = await findActorMember(tx, organizationId, actor.id);
+      const target = await lockMember(tx, organizationId, memberId);
+      if (accessStatusOf(target) !== 'INVITED') {
+        throw new ConflictException('This person is not waiting on an invite.');
+      }
+      const permissions = await permissionsInOrganization(tx, organizationId, actorMember.role);
+      if (target.role === RESIDENT_ROLE) {
+        if (!permissions.includes('residents:manage_access')) throw new ForbiddenException('Insufficient permissions');
+        await this.resendTenantInvite(tx, organizationId, target);
+        return;
+      }
+      if (!permissions.includes('members:invite')) throw new ForbiddenException('Insufficient permissions');
+      const customRoles = await findCustomRoles(tx, organizationId, [target.role]);
+      await sendStaffSetPasswordInvite(tx, {
+        organizationId,
+        userId: target.user.id,
+        email: target.user.email,
+        inviterName: actor.name,
+        roleLabel: roleNameOf(target.role, customRoles) ?? target.role,
+      });
+    });
+    return { ok: true };
+  }
+
+  /** A reset link for an active login. Owner and admin only, under the rank rules. */
+  async sendMemberPasswordReset(actor: AuditActor, memberId: string): Promise<{ ok: true }> {
+    const organizationId = this.tenantPrisma.organizationId;
+    await this.organizationAuth.runInTransaction(organizationId, async (tx) => {
+      const actorMember = await findActorMember(tx, organizationId, actor.id);
+      const target = await lockMember(tx, organizationId, memberId);
+      assertCanResetPassword(actorMember, target, accessStatusOf(target));
+      if (target.role === RESIDENT_ROLE) {
+        const account = await tx.residentAccount.findUnique({
+          where: { userId: target.user.id },
+          select: { residentId: true },
+        });
+        if (account) await this.propertyScope.assertResident(account.residentId);
+      }
+      await requestPasswordReset(target.user.email);
+    });
+    return { ok: true };
+  }
+
+  private async resendTenantInvite(
+    tx: Prisma.TransactionClient,
+    organizationId: string,
+    target: MemberRecord,
+  ): Promise<void> {
+    const account = await tx.residentAccount.findUnique({
+      where: { userId: target.user.id },
+      select: { residentId: true, resident: { select: { firstName: true, lastName: true, email: true } } },
+    });
+    if (!account?.resident.email) throw new NotFoundException('Tenant not found');
+    await this.propertyScope.assertResident(account.residentId);
+    const place = await this.residentPlace(tx, account.residentId);
+    await sendTenantInvite(tx, {
+      organizationId,
+      userId: target.user.id,
+      email: account.resident.email,
+      tenantName: `${account.resident.firstName} ${account.resident.lastName}`.trim(),
+      propertyName: place?.propertyName ?? null,
+      unitNo: place?.unitNo ?? null,
+    });
+  }
+
+  private async residentPlace(
+    tx: Prisma.TransactionClient,
+    residentId: string,
+  ): Promise<{ propertyName: string; unitNo: string } | null> {
+    const today = dateOnlyToday();
+    const lease = await tx.lease.findFirst({
+      where: { residentId, terminatedAt: null, startDate: { lte: today }, endDate: { gte: today } },
+      orderBy: { startDate: 'desc' },
+      select: { unit: { select: { unitNo: true, property: { select: { name: true } } } } },
+    });
+    if (lease) return { propertyName: lease.unit.property.name, unitNo: lease.unit.unitNo };
+    const ownership = await tx.unitOwnership.findFirst({
+      where: { residentId, startDate: { lte: today }, endDate: null },
+      orderBy: { startDate: 'desc' },
+      select: { unit: { select: { unitNo: true, property: { select: { name: true } } } } },
+    });
+    if (!ownership) return null;
+    return { propertyName: ownership.unit.property.name, unitNo: ownership.unit.unitNo };
   }
 
   /** Member responses for one page: role names, property names the viewer may see, and session activity. */

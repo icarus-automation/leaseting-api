@@ -16,7 +16,9 @@ import {
   assertCanGiveProperties,
   assertCanInviteWithRole,
   assertCanReactivate,
+  assertCanResetPassword,
   assertCanTransferOwnership,
+  PASSWORD_RESET_MESSAGES,
 } from './member-policy';
 import { PROPERTY_ACCESS_ERROR_CODES, PROPERTY_ACCESS_MESSAGES } from './property-access';
 
@@ -344,6 +346,48 @@ describe('member policy', () => {
         new ConflictException(MEMBER_POLICY_MESSAGES.transferToDeactivated),
       );
       expect(() => assertCanTransferOwnership(owner, resident)).toThrow(BadRequestException);
+    });
+  });
+
+  describe('assertCanResetPassword', () => {
+    const custom = member(LEASING_AGENT_ID);
+
+    it('lets an owner reset an admin, a member, a custom role, a resident, an attendant, and another owner', () => {
+      for (const target of [admin, staff, custom, resident, attendant, secondOwner]) {
+        expect(() => assertCanResetPassword(owner, target, 'ACTIVE')).not.toThrow();
+      }
+    });
+
+    it('refuses a member role and a custom role', () => {
+      expect(() => assertCanResetPassword(staff, resident, 'ACTIVE')).toThrow(
+        new ForbiddenException(PASSWORD_RESET_MESSAGES.notOwnerOrAdmin),
+      );
+      expect(() => assertCanResetPassword(custom, staff, 'ACTIVE')).toThrow(ForbiddenException);
+    });
+
+    it('refuses a reset sent to yourself', () => {
+      expect(() => assertCanResetPassword(owner, owner, 'ACTIVE')).toThrow(
+        new ForbiddenException(PASSWORD_RESET_MESSAGES.self),
+      );
+      expect(() => assertCanResetPassword(admin, admin, 'ACTIVE')).toThrow(ForbiddenException);
+    });
+
+    it('refuses an admin resetting an owner or another admin', () => {
+      expect(() => assertCanResetPassword(admin, owner, 'ACTIVE')).toThrow(
+        new ForbiddenException(PASSWORD_RESET_MESSAGES.adminTarget),
+      );
+      expect(() => assertCanResetPassword(admin, otherAdmin, 'ACTIVE')).toThrow(ForbiddenException);
+      expect(() => assertCanResetPassword(admin, staff, 'ACTIVE')).not.toThrow();
+      expect(() => assertCanResetPassword(admin, resident, 'ACTIVE')).not.toThrow();
+    });
+
+    it('refuses an invited login with a conflict, and a deactivated one too', () => {
+      expect(() => assertCanResetPassword(owner, resident, 'INVITED')).toThrow(
+        new ConflictException(PASSWORD_RESET_MESSAGES.invited),
+      );
+      expect(() => assertCanResetPassword(owner, staff, 'DEACTIVATED')).toThrow(
+        new ConflictException(PASSWORD_RESET_MESSAGES.notActive),
+      );
     });
   });
 });

@@ -28,13 +28,18 @@ export const MEMBER_SELECT = {
       image: true,
       banned: true,
       residentAccount: { select: { status: true } },
+      accounts: {
+        where: { providerId: 'credential' },
+        select: { password: true },
+        take: 1,
+      },
     },
   },
 } satisfies Prisma.MemberSelect;
 
 export type MemberRecord = Prisma.MemberGetPayload<{ select: typeof MEMBER_SELECT }>;
 
-export type MemberAccessStatus = 'ACTIVE' | 'DEACTIVATED';
+export type MemberAccessStatus = 'ACTIVE' | 'DEACTIVATED' | 'INVITED';
 
 export interface MemberResponse {
   /** Membership id: the one the member routes take. */
@@ -66,15 +71,27 @@ export interface MemberPresentation {
 }
 
 /**
+ * A credential row with a null password has not chosen one yet. A Google-only
+ * user has no such row and stays active. The hash never leaves this function.
+ */
+export function credentialPasswordMissing(member: MemberRecord): boolean {
+  const credential = member.user.accounts?.[0];
+  return credential !== undefined && credential.password === null;
+}
+
+/**
  * Whether the person can get in. Staff follow their membership here; residents
- * and parking attendants follow the switch on their own page.
+ * and parking attendants follow the switch on their own page. Deactivated
+ * wins over an invite that was never accepted.
  */
 export function accessStatusOf(member: MemberRecord): MemberAccessStatus {
   const isOff =
     member.status === MemberStatus.DEACTIVATED ||
     (member.role === RESIDENT_ROLE && member.user.residentAccount?.status === ResidentAccountStatus.DISABLED) ||
     (member.role === PARKING_ATTENDANT_ROLE && Boolean(member.user.banned));
-  return isOff ? 'DEACTIVATED' : 'ACTIVE';
+  if (isOff) return 'DEACTIVATED';
+  if (credentialPasswordMissing(member)) return 'INVITED';
+  return 'ACTIVE';
 }
 
 export function toMemberResponse(member: MemberRecord, presentation: MemberPresentation): MemberResponse {

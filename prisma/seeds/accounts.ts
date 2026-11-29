@@ -50,7 +50,7 @@ async function seedOrganization(): Promise<void> {
 
   await prisma.$transaction(async (tx) => {
     const organization = await tx.organization.create({
-      data: { name: ORG_NAME, slug: ORG_SLUG },
+      data: { name: ORG_NAME, slug: ORG_SLUG, contactEmail: OWNER_EMAIL },
     });
     const owner = await createCredentialUser(tx, {
       name: OWNER_NAME,
@@ -98,6 +98,23 @@ async function seedParkingAttendant(
   });
 
   console.log(`Parking terminal login: ${email} / ${PARKING_ATTENDANT_PASSWORD}`);
+}
+
+export async function seedBrickstoneStaff(organizationId: string, propertyId: string): Promise<void> {
+  const email = 'paolo.cruz@leaseting.com';
+  if (await prisma.user.findUnique({ where: { email }, select: { id: true } })) return;
+
+  await prisma.$transaction(async (tx) => {
+    const user = await createCredentialUser(tx, {
+      name: 'Paolo Cruz',
+      email,
+      password: process.env.SEED_PASSWORD || 'staff123',
+    });
+    await tx.member.create({
+      data: { organizationId, userId: user.id, role: 'member', propertyIds: [propertyId] },
+    });
+  });
+  console.log(`Brickstone-only staff login: ${email}`);
 }
 
 /** `privacyNoticeSince` dates the starter notice when it is first published. */

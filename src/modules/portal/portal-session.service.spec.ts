@@ -3,7 +3,7 @@ import { ResidentAccountStatus } from '@prisma/client';
 
 import { STAFF_MOBILE_REJECTION } from '../../core/auth/organization-roles';
 import { PrismaService } from '../../core/database/prisma.service';
-import { PASSWORD_CHANGE_REQUIRED, PortalSessionService } from './portal-session.service';
+import { PortalSessionService } from './portal-session.service';
 
 jest.mock('../../core/database/tenant-context', () => ({
   withTenantContext: () => ({
@@ -33,31 +33,29 @@ describe('PortalSessionService', () => {
   it('turns away a session with no signed-in user', async () => {
     const signedOut = new PortalSessionService({ session: null } as never, prisma as unknown as PrismaService);
 
-    await expect(signedOut.requireAccount({ allowPasswordPending: true })).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(signedOut.requireAccount()).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('turns away a user whose resident account was deleted', async () => {
     prisma.member.findFirst.mockResolvedValue({ organizationId: 'org-1', role: 'resident' });
     mockFindUnique.mockResolvedValue(null);
 
-    await expect(service.requireAccount({ allowPasswordPending: true })).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.requireAccount()).rejects.toBeInstanceOf(ForbiddenException);
   });
 
-  it('blocks portal use until the temporary password is changed', async () => {
+  it('lets an active resident through without a password-change gate', async () => {
     prisma.member.findFirst.mockResolvedValue({ organizationId: 'org-1', role: 'resident' });
     mockFindUnique.mockResolvedValue({
       residentId: 'resident-1',
       organizationId: 'org-1',
       status: ResidentAccountStatus.ACTIVE,
-      mustChangePassword: true,
       resident: { firstName: 'Ada', lastName: 'Lovelace', isArchived: false },
       user: { email: 'ada@example.com' },
     });
 
-    await expect(service.requireAccount()).rejects.toThrow(PASSWORD_CHANGE_REQUIRED);
-    await expect(service.requireAccount({ allowPasswordPending: true })).resolves.toMatchObject({
+    await expect(service.requireAccount()).resolves.toMatchObject({
       residentId: 'resident-1',
-      mustChangePassword: true,
+      email: 'ada@example.com',
     });
   });
 });

@@ -7,7 +7,8 @@ import { normalizePersonName } from '../../common/utils/person-name.util';
 export interface NewCredentialUserInput {
   name: string;
   email: string;
-  password: string;
+  /** Omitted for an invited login. The person sets it from the emailed link. */
+  password?: string;
 }
 
 export async function createCredentialUser(
@@ -34,7 +35,7 @@ export async function createCredentialUser(
       userId: user.id,
       accountId: user.id,
       providerId: 'credential',
-      password: await hashPassword(input.password),
+      password: input.password === undefined ? null : await hashPassword(input.password),
     },
   });
 

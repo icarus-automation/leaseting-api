@@ -5,8 +5,9 @@ model Organization {
   logo     String?
   metadata String?
 
-  addressLine String? @map("address_line")
-  city        String?
+  addressLine  String? @map("address_line")
+  city         String?
+  contactEmail String? @map("contact_email")
 
   createdAt DateTime @default(now()) @map("created_at")
 

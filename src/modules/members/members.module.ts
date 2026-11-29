@@ -7,13 +7,16 @@ import { InvitationsController } from './invitations.controller';
 import { InvitationsService } from './invitations.service';
 import { MembersController } from './members.controller';
 import { MembersService } from './members.service';
+import { SetPasswordController } from './set-password.controller';
+import { SetPasswordService } from './set-password.service';
 
 @Module({
   imports: [AuditEventsModule],
-  controllers: [MembersController, InvitationsController],
+  controllers: [MembersController, InvitationsController, SetPasswordController],
   providers: [
     MembersService,
     InvitationsService,
+    SetPasswordService,
     OrganizationAuthService,
     { provide: INVITATION_EMAIL_SENDER, useValue: sendInvitationEmail },
   ],

@@ -1,8 +1,8 @@
-import { BillStatus, BillType, PaymentMethod, Prisma, SmsLogStatus } from '@prisma/client';
+import { BillStatus, BillType, PaymentMethod, Prisma } from '@prisma/client';
 
+import { allocateAcknowledgementNo } from '../../src/modules/bills/acknowledgement-number';
 import { leaseBillSource, ownershipBillSource } from '../../src/modules/bills/bill-source';
 import { addDaysUtc, rentDueDate } from '../../src/modules/bills/billing-period.util';
-import { ReminderBill, buildReminderBody } from '../../src/modules/bills/payment-reminders.service';
 import { UtilityDetailDTO } from '../../src/modules/bills/dto/utility-detail.dto';
 import { type UtilityTaxBasis, utilityBillFields } from '../../src/modules/bills/utility-detail.util';
 import { prisma } from '../../src/core/database/prisma.client';
@@ -176,6 +176,7 @@ export async function billRent(
             }
           : {}),
         referenceNo: options.referenceNo,
+        acknowledgementNo: await allocateAcknowledgementNo(ctx.tx, ctx.organizationId, options.paidOn),
         createdAt: options.paidOn,
       },
     });
@@ -185,7 +186,6 @@ export async function billRent(
 export type RentState = 'auto' | 'unpaid' | { partial: number } | { lateBy: number };
 
 export const DEMO_RENT_DUE_OFFSET_DAYS = {
-  mariaOverdue: -8,
   laurenPaid: -1,
   anaDueSoon: 3,
   markPartPaid: -14,
@@ -196,7 +196,6 @@ export const DEMO_RENT_DUE_OFFSET_DAYS = {
 export const DEMO_RENT_PATTERNS = {
   stable: [-2, -3, -1, -2, -3],
   drift: [0, 2, 6, 14, 25],
-  late: [1, 3, 8, 15],
 } as const;
 
 function settledLate(pattern: readonly number[]): RentState[] {
@@ -307,6 +306,7 @@ export async function billUtility(
         amount,
         paidOn: dateOnly(paidOn),
         method: PaymentMethod.CASH,
+        acknowledgementNo: await allocateAcknowledgementNo(ctx.tx, ctx.organizationId, paidOn),
         createdAt: paidOn,
       },
     });
@@ -374,54 +374,4 @@ function isoDay(date: Date): string {
   )
     .toISOString()
     .slice(0, 10);
-}
-
-export async function seedReminderLadder(
-  ctx: SeedContext,
-  organizationName: string,
-  bill: { id: string; type: BillType; amount: number; dueDate: Date },
-  resident: { firstName: string; contactNo: string },
-  unitNo: string,
-  paidSoFar: number,
-  until: Date,
-  failStage?: string,
-): Promise<void> {
-  const stages: { stage: string; at: Date }[] = [
-    { stage: 'PRE_DUE', at: addDaysUtc(bill.dueDate, -3) },
-    { stage: 'DUE', at: bill.dueDate },
-    ...Array.from({ length: 12 }, (_, index) => ({
-      stage: `OVERDUE_${index + 1}`,
-      at: addDaysUtc(bill.dueDate, 7 * (index + 1)),
-    })),
-  ];
-
-  const reminderBill: ReminderBill = {
-    id: bill.id,
-    type: bill.type,
-    chargeName: null,
-    amount: new Prisma.Decimal(bill.amount),
-    dueDate: bill.dueDate,
-    payments: paidSoFar > 0 ? [{ amount: new Prisma.Decimal(paidSoFar) }] : [],
-    resident,
-    lease: { unit: { unitNo } },
-    ownership: null,
-  };
-
-  for (const { stage, at } of stages) {
-    if (at > until) break;
-    const failed = stage === failStage;
-    await ctx.tx.smsLog.create({
-      data: {
-        organizationId: ctx.organizationId,
-        billId: bill.id,
-        reminderStage: stage,
-        recipient: `63${resident.contactNo.slice(1)}`,
-        body: buildReminderBody(reminderBill, organizationName, at),
-        status: failed ? SmsLogStatus.FAILED : SmsLogStatus.SENT,
-        providerMessageId: failed ? null : `seed-${bill.id.slice(0, 8)}-${stage}`,
-        error: failed ? 'Semaphore HTTP 400' : null,
-        createdAt: at,
-      },
-    });
-  }
 }

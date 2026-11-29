@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -13,10 +14,14 @@ import {
   Payment,
   PaymentMethod,
   PaymentSource,
+  PaymentSubmissionStatus,
   Prisma,
 } from '@prisma/client';
 
+import { MAX_IDEMPOTENCY_KEY_LENGTH } from '../maintenance-requests/maintenance-request.constants';
 import { isoDay, money } from '../audit-events/audit-display';
+import { allocateAcknowledgementNo } from './acknowledgement-number';
+import { emailPaymentReceipt, emailPaymentVoided } from './payment-email';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { overdueBillFilter } from '../leases/lease-filters.util';
@@ -128,6 +133,7 @@ export interface PaymentResponse {
   checkDate: Date | null;
   referenceNo: string | null;
   notes: string | null;
+  acknowledgementNo: string;
   hasReceipt: boolean;
   source: PaymentSource;
   isVoided: boolean;
@@ -152,6 +158,7 @@ export function toPaymentResponse(payment: PaymentWithDestination): PaymentRespo
     checkDate: payment.checkDate,
     referenceNo: payment.referenceNo,
     notes: payment.notes,
+    acknowledgementNo: payment.acknowledgementNo,
     hasReceipt: Boolean(payment.receiptKey),
     source: payment.source,
     isVoided: payment.voidedAt !== null,
@@ -181,9 +188,14 @@ export class PaymentsService {
     actorUserId: string,
     receipt?: Express.Multer.File,
     actor: AuditActor | null = null,
+    idempotencyKey?: string,
   ): Promise<PaymentResponse> {
     const memo = body.notes.trim();
     if (!memo) throw new UnprocessableEntityException('A collection memo is required');
+    const replayKey = readIdempotencyKey(idempotencyKey);
+    if (body.paidOn.slice(0, 10) > dateOnlyToday().toISOString().slice(0, 10)) {
+      throw new UnprocessableEntityException('paidOn cannot be after today');
+    }
 
     const bill = await this.tenantPrisma.client.bill.findFirst({ where: { id: billId }, include: billPropertySelect });
     if (!bill) throw new NotFoundException('Bill not found');
@@ -198,6 +210,14 @@ export class PaymentsService {
     try {
       const payment = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
         await lockBill(tx, billId);
+        const replay = await this.findIdempotentPayment(tx, replayKey);
+        if (replay) {
+          if (replay.billId !== billId) {
+            throw new ConflictException('This Idempotency-Key was already used on a different bill.');
+          }
+          return replay;
+        }
+        await this.assertNoPendingProof(tx, billId, body.confirmPendingProof === true);
         const paid = await sumConfirmedPayments(tx, billId);
         const amount = new Prisma.Decimal(body.amount);
         if (paid.plus(amount).greaterThan(bill.amount)) {
@@ -217,6 +237,8 @@ export class PaymentsService {
             checkBank: collected.checkBank,
             checkDate: collected.checkDate,
             referenceNo: body.referenceNo?.trim() || null,
+            acknowledgementNo: await allocateAcknowledgementNo(tx, this.tenantPrisma.organizationId),
+            idempotencyKey: replayKey,
             notes: memo,
             receiptKey,
             source: PaymentSource.STAFF,
@@ -226,6 +248,7 @@ export class PaymentsService {
         });
 
         await recomputeBillSettlement(tx, billId);
+        await emailPaymentReceipt(tx, this.tenantPrisma.organizationId, created);
         await this.audit.record(tx, {
           organizationId: this.tenantPrisma.organizationId,
           action: AuditAction.PAYMENT_RECORDED,
@@ -244,6 +267,14 @@ export class PaymentsService {
       return toPaymentResponse(payment);
     } catch (error) {
       if (receiptKey) await this.storage.deleteObject(receiptKey);
+      if (replayKey && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const existing = await this.tenantPrisma.client.payment.findFirst({
+          where: { organizationId: this.tenantPrisma.organizationId, idempotencyKey: replayKey },
+          include: PAYMENT_DESTINATION_INCLUDE,
+        });
+        if (existing?.billId === billId) return toPaymentResponse(existing);
+        if (existing) throw new ConflictException('This Idempotency-Key was already used on a different bill.');
+      }
       throw error;
     }
   }
@@ -298,6 +329,16 @@ export class PaymentsService {
         include: PAYMENT_DESTINATION_INCLUDE,
       });
       await recomputeBillSettlement(tx, existing.billId);
+      if (updated.acknowledgementNo) {
+        await emailPaymentVoided(tx, this.tenantPrisma.organizationId, {
+          id: updated.id,
+          billId: updated.billId,
+          amount: updated.amount,
+          paidOn: updated.paidOn,
+          acknowledgementNo: updated.acknowledgementNo,
+          voidReason: reason,
+        });
+      }
       await this.audit.record(tx, {
         organizationId: this.tenantPrisma.organizationId,
         action: AuditAction.PAYMENT_VOIDED,
@@ -311,6 +352,38 @@ export class PaymentsService {
     });
 
     return toPaymentResponse(payment);
+  }
+
+  private async findIdempotentPayment(
+    tx: Prisma.TransactionClient,
+    idempotencyKey: string | null,
+  ): Promise<PaymentWithDestination | null> {
+    if (!idempotencyKey) return null;
+    return tx.payment.findFirst({
+      where: { organizationId: this.tenantPrisma.organizationId, idempotencyKey },
+      include: PAYMENT_DESTINATION_INCLUDE,
+    });
+  }
+
+  private async assertNoPendingProof(
+    tx: Prisma.TransactionClient,
+    billId: string,
+    confirmPendingProof: boolean,
+  ): Promise<void> {
+    const pending = await tx.paymentSubmission.findFirst({
+      where: { billId, status: PaymentSubmissionStatus.PENDING_REVIEW },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, amount: true, paidOn: true },
+    });
+    if (!pending || confirmPendingProof) return;
+    throw new ConflictException({
+      message: 'A Residence Care proof for this bill is still awaiting review. Confirm to record this payment anyway.',
+      pendingProof: {
+        id: pending.id,
+        amount: pending.amount.toFixed(2),
+        paidOn: pending.paidOn.toISOString().slice(0, 10),
+      },
+    });
   }
 
   private async loadPayment(id: string): Promise<{ payment: Payment; propertyId: string }> {
@@ -334,4 +407,13 @@ function paymentMethodWord(method: PaymentMethod): string {
 
 function paymentLabel(amount: Prisma.Decimal, method: PaymentMethod): string {
   return `${paymentMethodWord(method)} ${amount.toFixed(2)}`;
+}
+
+function readIdempotencyKey(idempotencyKey: string | undefined): string | null {
+  const key = idempotencyKey?.trim() ?? '';
+  if (!key) return null;
+  if (key.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
+    throw new BadRequestException(`Idempotency-Key must be at most ${MAX_IDEMPOTENCY_KEY_LENGTH} characters.`);
+  }
+  return key;
 }

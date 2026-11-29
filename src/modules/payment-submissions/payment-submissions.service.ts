@@ -23,7 +23,9 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
+import { allocateAcknowledgementNo } from '../bills/acknowledgement-number';
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
+import { emailPaymentProofRejected, emailPaymentReceipt } from '../bills/payment-email';
 import {
   lockBill,
   PAYMENT_DESTINATION_INCLUDE,
@@ -275,10 +277,18 @@ export class PaymentSubmissionsService {
       throw new ConflictException('Only a pending submission can be cancelled');
     }
 
-    const updated = await this.tenantPrisma.client.paymentSubmission.update({
-      where: { id },
-      data: { status: PaymentSubmissionStatus.CANCELLED, cancelledAt: new Date() },
-      include: reviewInclude,
+    const updated = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      await lockSubmission(tx, this.tenantPrisma.organizationId, id);
+      const current = await tx.paymentSubmission.findFirst({ where: { id } });
+      if (!current) throw new NotFoundException('Payment submission not found');
+      if (current.status !== PaymentSubmissionStatus.PENDING_REVIEW) {
+        throw new ConflictException('Only a pending submission can be cancelled');
+      }
+      return tx.paymentSubmission.update({
+        where: { id },
+        data: { status: PaymentSubmissionStatus.CANCELLED, cancelledAt: new Date() },
+        include: reviewInclude,
+      });
     });
     return toSubmissionResponse(updated);
   }
@@ -320,6 +330,7 @@ export class PaymentSubmissionsService {
           method: PaymentMethod.ONLINE,
           destinationId: current.destinationId,
           referenceNo: current.referenceNo,
+          acknowledgementNo: await allocateAcknowledgementNo(tx, this.tenantPrisma.organizationId),
           notes: current.residentNote,
           receiptKey: current.proofKey,
           source: PaymentSource.SUBMISSION,
@@ -340,6 +351,7 @@ export class PaymentSubmissionsService {
       });
 
       await recomputeBillSettlement(tx, submission.billId);
+      await emailPaymentReceipt(tx, this.tenantPrisma.organizationId, payment);
       await this.audit.record(tx, {
         organizationId: this.tenantPrisma.organizationId,
         action: AuditAction.PAYMENT_SUBMISSION_APPROVED,
@@ -366,6 +378,7 @@ export class PaymentSubmissionsService {
     const submission = await this.getSubmission(id);
 
     const updated = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      await lockSubmission(tx, this.tenantPrisma.organizationId, id);
       const current = await tx.paymentSubmission.findFirst({ where: { id } });
       if (!current) throw new NotFoundException('Payment submission not found');
       if (current.status !== PaymentSubmissionStatus.PENDING_REVIEW) {
@@ -391,11 +404,26 @@ export class PaymentSubmissionsService {
         before: { status: 'Pending review' },
         after: { status: 'Rejected' },
       });
+      await emailPaymentProofRejected(tx, this.tenantPrisma.organizationId, {
+        id: rejected.id,
+        billId: rejected.billId,
+        amount: rejected.amount,
+        createdAt: rejected.createdAt,
+        rejectionReason: trimmed,
+      });
       return rejected;
     });
 
     return toSubmissionResponse(updated);
   }
+}
+
+async function lockSubmission(tx: Prisma.TransactionClient, organizationId: string, id: string): Promise<void> {
+  await tx.$executeRaw`
+    SELECT 1 FROM "payment_submissions"
+    WHERE "id" = ${id} AND "organization_id" = ${organizationId}
+    FOR UPDATE
+  `;
 }
 
 function submissionPropertyId(submission: { bill?: SubmissionBill }): string {

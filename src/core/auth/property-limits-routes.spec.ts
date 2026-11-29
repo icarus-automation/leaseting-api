@@ -58,6 +58,7 @@ const SCOPABLE_ROUTES: Record<string, Handling> = {
   'POST /residents/:residentId/portal-access/reset': 'checked',
   'POST /residents/:residentId/portal-access/disable': 'checked',
   'POST /residents/:residentId/portal-access/reactivate': 'checked',
+  'POST /members/:memberId/resend-invite': 'checked',
   'POST /leases': 'checked',
   'GET /leases': 'filtered',
   'GET /leases/:id': 'checked',

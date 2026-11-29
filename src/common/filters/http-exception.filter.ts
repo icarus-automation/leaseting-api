@@ -19,14 +19,21 @@ type ErrorBody = {
   code?: string;
   /** Facts about the refusal the client can act on, e.g. `{ memberCount: 3 }`. */
   details?: Record<string, unknown>;
+  /** A Residence Care proof that is still awaiting review. */
+  pendingProof?: { id: string; amount: string; paidOn: string };
   path: string;
   timestamp: string;
 };
 
-type NormalizedError = Pick<ErrorBody, 'message' | 'error' | 'code' | 'details'> & { status: number };
+type NormalizedError = Pick<ErrorBody, 'message' | 'error' | 'code' | 'details' | 'pendingProof'> & { status: number };
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+function isPendingProof(value: unknown): value is { id: string; amount: string; paidOn: string } {
+  if (!isPlainObject(value)) return false;
+  return typeof value.id === 'string' && typeof value.amount === 'string' && typeof value.paidOn === 'string';
+}
 
 @Catch()
 export class HttpExceptionFilter implements ExceptionFilter {
@@ -37,7 +44,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
 
-    const { status, message, error, code, details } = this.normalize(exception);
+    const { status, message, error, code, details, pendingProof } = this.normalize(exception);
 
     if (status >= 500) this.logger.error(exception);
 
@@ -58,6 +65,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       error,
       ...(code !== undefined && { code }),
       ...(details !== undefined && { details }),
+      ...(pendingProof !== undefined && { pendingProof }),
       path: request.url,
       timestamp: new Date().toISOString(),
     };
@@ -74,13 +82,20 @@ export class HttpExceptionFilter implements ExceptionFilter {
         return { status, message: res, error: exception.name };
       }
 
-      const body = res as { message?: string | string[]; error?: string; code?: unknown; details?: unknown };
+      const body = res as {
+        message?: string | string[];
+        error?: string;
+        code?: unknown;
+        details?: unknown;
+        pendingProof?: unknown;
+      };
       return {
         status,
         message: body.message ?? exception.message,
         error: body.error ?? exception.name,
         ...(typeof body.code === 'string' && { code: body.code }),
         ...(isPlainObject(body.details) && { details: body.details }),
+        ...(isPendingProof(body.pendingProof) && { pendingProof: body.pendingProof }),
       };
     }
 

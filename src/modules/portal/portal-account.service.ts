@@ -81,7 +81,12 @@ export async function deleteResidentLogin(
 ): Promise<{ before: string }> {
   const account = await tx.residentAccount.findUnique({
     where: { userId: login.userId },
-    select: { id: true, residentId: true, status: true, mustChangePassword: true },
+    select: {
+      id: true,
+      residentId: true,
+      status: true,
+      user: { select: { accounts: { where: { providerId: 'credential' }, select: { password: true }, take: 1 } } },
+    },
   });
   if (!account || account.residentId !== login.residentId) {
     throw new ForbiddenException('Residence Care access is not available');
@@ -100,5 +105,6 @@ export async function deleteResidentLogin(
     data: { appAccountDeletedAt: deletedAt },
   });
 
-  return { before: accessWords(account.status, account.mustChangePassword) };
+  const credential = account.user.accounts[0];
+  return { before: accessWords(account.status, credential !== undefined && credential.password === null) };
 }

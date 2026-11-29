@@ -17,7 +17,7 @@ import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Request } from 'express';
 
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
-import { RequirePermission } from '../../core/auth/require-permission.decorator';
+import { RequireAnyPermission, RequirePermission } from '../../core/auth/require-permission.decorator';
 import { ChangeMemberRoleDTO } from './dto/change-member-role.dto';
 import { FilterMembersDTO } from './dto/filter-members.dto';
 import { SetPropertyAccessDTO } from './dto/set-property-access.dto';
@@ -83,6 +83,28 @@ export class MembersController {
     @Session() session: UserSession,
   ): Promise<MemberResponse> {
     return this.membersService.reactivateMember(toAuditActor(session), memberId);
+  }
+
+  /** A fresh invite link. Residents need residents:manage_access. Other roles need members:invite. */
+  @Post(':memberId/resend-invite')
+  @HttpCode(HttpStatus.OK)
+  @RequireAnyPermission('residents:manage_access', 'members:invite')
+  async resendInvite(
+    @Param('memberId', ParseUUIDPipe) memberId: string,
+    @Session() session: UserSession,
+  ): Promise<{ ok: true }> {
+    return this.membersService.resendInvite(toAuditActor(session), memberId);
+  }
+
+  /** Emails a password reset. The service keeps this to owners and admins. */
+  @Post(':memberId/password-reset')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('members:update')
+  async sendMemberPasswordReset(
+    @Param('memberId', ParseUUIDPipe) memberId: string,
+    @Session() session: UserSession,
+  ): Promise<{ ok: true }> {
+    return this.membersService.sendMemberPasswordReset(toAuditActor(session), memberId);
   }
 
   /** Gated like a role change; the service lets only the owner through. */

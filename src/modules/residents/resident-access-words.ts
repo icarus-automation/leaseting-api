@@ -4,8 +4,8 @@ import { ResidentAccountStatus } from '@prisma/client';
 export const DELETED_BY_TENANT = 'Deleted by tenant';
 
 /** A resident account's state as the audit log words it. */
-export function accessWords(status: ResidentAccountStatus, mustChangePassword: boolean): string {
+export function accessWords(status: ResidentAccountStatus, invited = false): string {
   if (status === ResidentAccountStatus.DISABLED) return 'Disabled';
-  if (mustChangePassword) return 'Must change password';
+  if (invited) return 'Invited';
   return 'Active';
 }

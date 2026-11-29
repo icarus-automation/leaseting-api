@@ -158,6 +158,14 @@ CREATE POLICY "tenant_isolation" ON "soa_counters"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
+ALTER TABLE "acknowledgement_counters" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "acknowledgement_counters" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "acknowledgement_counters";
+CREATE POLICY "tenant_isolation" ON "acknowledgement_counters"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
 ALTER TABLE "sms_logs" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "sms_logs" FORCE ROW LEVEL SECURITY;
 

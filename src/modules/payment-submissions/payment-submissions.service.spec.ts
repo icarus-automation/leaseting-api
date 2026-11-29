@@ -12,7 +12,9 @@ describe('PaymentSubmissionsService', () => {
     $executeRaw: jest.fn(),
     payment: { create: jest.fn(), aggregate: jest.fn() },
     paymentSubmission: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
-    bill: { findFirstOrThrow: jest.fn(), update: jest.fn(), count: jest.fn() },
+    acknowledgementCounter: { upsert: jest.fn().mockResolvedValue({ value: 1 }) },
+    bill: { findFirst: jest.fn(), findFirstOrThrow: jest.fn(), findMany: jest.fn(), update: jest.fn(), count: jest.fn() },
+    organization: { findUnique: jest.fn() },
     kitEvent: { updateMany: jest.fn() },
   };
   const prisma = { $transaction: jest.fn((fn: (t: unknown) => unknown) => fn(tx)) };
@@ -86,7 +88,8 @@ describe('PaymentSubmissionsService', () => {
 
   it('cancels a pending submission without deleting history', async () => {
     client.paymentSubmission.findFirst.mockResolvedValue(submission);
-    client.paymentSubmission.update.mockResolvedValue({
+    tx.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.paymentSubmission.update.mockResolvedValue({
       ...submission,
       status: PaymentSubmissionStatus.CANCELLED,
       cancelledAt: new Date(),
@@ -367,5 +370,21 @@ describe('PaymentSubmissionsService', () => {
       where: { id: 'bill-1' },
       data: { status: 'PAID', paidAt: expect.any(Date) as Date },
     });
+  });
+
+  it('conflicts when the proof is no longer pending inside a rejection', async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.paymentSubmission.findFirst.mockResolvedValue({ ...submission, status: PaymentSubmissionStatus.APPROVED });
+
+    await expect(service.rejectSubmission('sub-1', 'Blurry photo', 'admin-1')).rejects.toBeInstanceOf(ConflictException);
+    expect(tx.paymentSubmission.update).not.toHaveBeenCalled();
+  });
+
+  it('conflicts when the proof is no longer pending inside a cancellation', async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.paymentSubmission.findFirst.mockResolvedValue({ ...submission, status: PaymentSubmissionStatus.REJECTED });
+
+    await expect(service.cancelResidentSubmission('resident-1', 'sub-1')).rejects.toBeInstanceOf(ConflictException);
+    expect(tx.paymentSubmission.update).not.toHaveBeenCalled();
   });
 });

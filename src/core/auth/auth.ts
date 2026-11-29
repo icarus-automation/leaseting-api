@@ -12,6 +12,7 @@ import { isAcceptInvitationSession } from './accept-invitation-session';
 import { fillGoogleRedirects, googleGuards, googleSocialProviders } from './google-auth';
 import { sendInvitationEmail } from './invitation-email.hook';
 import { DEACTIVATED_MEMBER_MESSAGE, INVITATION_LIFETIME_SECONDS } from './organization-roles';
+import { RESET_PASSWORD_EXPIRES_IN_SECONDS, deliverPasswordReset } from './request-password-reset';
 import { pinSessionData } from './session-pin';
 import { ORGANIZATION_ROLES, organizationAc } from './permissions';
 
@@ -112,6 +113,10 @@ export const auth = betterAuth({
     enabled: true,
     disableSignUp: true,
     requireEmailVerification: false,
+    resetPasswordTokenExpiresIn: RESET_PASSWORD_EXPIRES_IN_SECONDS,
+    sendResetPassword: async ({ user, token }) => {
+      await deliverPasswordReset(user, token);
+    },
   },
 
   disabledPaths: SERVICE_ONLY_ORGANIZATION_PATHS,
