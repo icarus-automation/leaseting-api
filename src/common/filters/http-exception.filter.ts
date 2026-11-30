@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+
 import {
   ArgumentsHost,
   Catch,
@@ -9,6 +11,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { Request, Response } from 'express';
 
+import type { RequestWithSession } from '../../core/auth/access-context.service';
 import { isSseResponse, writeSse } from '../http/sse';
 
 type ErrorBody = {
@@ -21,11 +24,38 @@ type ErrorBody = {
   details?: Record<string, unknown>;
   /** A Residence Care proof that is still awaiting review. */
   pendingProof?: { id: string; amount: string; paidOn: string };
+  /** On every 5xx: the code the server log carries next to the stack trace. */
+  reference?: string;
   path: string;
   timestamp: string;
 };
 
 type NormalizedError = Pick<ErrorBody, 'message' | 'error' | 'code' | 'details' | 'pendingProof'> & { status: number };
+
+const INTERNAL_ERROR = 'Internal Server Error';
+
+/** What a person sees for a failure on our side. Nothing about the cause leaves the server. */
+export const unexpectedErrorMessage = (reference: string): string =>
+  `Something went wrong on our side. Try again, and if it keeps happening, report reference ${reference}.`;
+
+/** Prisma refusals a person can act on. Every other Prisma error is a failure on our side. */
+const PRISMA_REFUSALS: Record<string, Omit<NormalizedError, 'code'>> = {
+  P2002: {
+    status: HttpStatus.CONFLICT,
+    message: 'This is already in use. Change it and try again.',
+    error: 'Conflict',
+  },
+  P2025: {
+    status: HttpStatus.NOT_FOUND,
+    message: 'This record no longer exists. Reload the page and try again.',
+    error: 'Not Found',
+  },
+  P2003: {
+    status: HttpStatus.BAD_REQUEST,
+    message: 'This refers to a record that no longer exists, or one that other records still use. Reload the page and try again.',
+    error: 'Bad Request',
+  },
+};
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -42,11 +72,15 @@ export class HttpExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
-    const request = ctx.getRequest<Request>();
+    const request = ctx.getRequest<Request & RequestWithSession>();
 
-    const { status, message, error, code, details, pendingProof } = this.normalize(exception);
+    const normalized = this.normalize(exception);
+    const { status, error, code, details, pendingProof } = normalized;
+    const isFailure = status >= 500;
+    const reference = newReference();
+    const message = normalized.message ?? unexpectedErrorMessage(reference);
 
-    if (status >= 500) this.logger.error(exception);
+    if (isFailure) this.logFailure(exception, request, reference);
 
     if (response.headersSent) {
       if (isSseResponse(response) && !response.writableEnded) {
@@ -66,6 +100,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       ...(code !== undefined && { code }),
       ...(details !== undefined && { details }),
       ...(pendingProof !== undefined && { pendingProof }),
+      ...(isFailure && { reference }),
       path: request.url,
       timestamp: new Date().toISOString(),
     };
@@ -73,7 +108,21 @@ export class HttpExceptionFilter implements ExceptionFilter {
     response.status(status).json(body);
   }
 
-  private normalize(exception: unknown): NormalizedError {
+  /** One line a reference can be searched by, then the stack. */
+  private logFailure(exception: unknown, request: Request & RequestWithSession, reference: string): void {
+    const who = [
+      request.session?.user?.id && `user ${request.session.user.id}`,
+      request.session?.session?.activeOrganizationId && `organization ${request.session.session.activeOrganizationId}`,
+    ].filter(Boolean);
+    const cause = exception instanceof Error ? `${exception.name}: ${exception.message}` : String(exception);
+    this.logger.error(
+      `[${reference}] ${request.method} ${request.url}${who.length ? ` (${who.join(', ')})` : ''} failed: ${cause}`,
+      exception instanceof Error ? exception.stack : undefined,
+    );
+  }
+
+  /** `message: null` means a failure on our side, worded with its reference by the caller. */
+  private normalize(exception: unknown): Omit<NormalizedError, 'message'> & { message: NormalizedError['message'] | null } {
     if (exception instanceof HttpException) {
       const res = exception.getResponse();
       const status = exception.getStatus();
@@ -99,8 +148,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
       };
     }
 
-    if (exception instanceof Prisma.PrismaClientKnownRequestError) {
-      return this.fromPrisma(exception);
+    if (exception instanceof Prisma.PrismaClientKnownRequestError && PRISMA_REFUSALS[exception.code]) {
+      return PRISMA_REFUSALS[exception.code];
     }
 
     if (exception instanceof Prisma.PrismaClientValidationError) {
@@ -111,54 +160,10 @@ export class HttpExceptionFilter implements ExceptionFilter {
       };
     }
 
-    if (exception instanceof Prisma.PrismaClientUnknownRequestError) {
-      return {
-        status: HttpStatus.INTERNAL_SERVER_ERROR,
-        message: 'Could not complete this request. Try again.',
-        error: 'Internal Server Error',
-      };
-    }
-
-    return {
-      status: HttpStatus.INTERNAL_SERVER_ERROR,
-      message: 'Internal server error',
-      error:
-        exception instanceof Error ? exception.name : 'Internal Server Error',
-    };
+    return { status: HttpStatus.INTERNAL_SERVER_ERROR, message: null, error: INTERNAL_ERROR };
   }
+}
 
-  private fromPrisma(e: Prisma.PrismaClientKnownRequestError) {
-    switch (e.code) {
-      case 'P2002':
-        return {
-          status: HttpStatus.CONFLICT,
-          message: 'Unique constraint violation',
-          error: 'Conflict',
-        };
-      case 'P2025':
-        return {
-          status: HttpStatus.NOT_FOUND,
-          message: 'Record not found',
-          error: 'Not Found',
-        };
-      case 'P2003':
-        return {
-          status: HttpStatus.BAD_REQUEST,
-          message: 'Foreign key constraint failed',
-          error: 'Bad Request',
-        };
-      case 'P2010':
-        return {
-          status: HttpStatus.INTERNAL_SERVER_ERROR,
-          message: 'Could not complete this request. Try again.',
-          error: 'Internal Server Error',
-        };
-      default:
-        return {
-          status: HttpStatus.INTERNAL_SERVER_ERROR,
-          message: 'Could not complete this request. Try again.',
-          error: 'Internal Server Error',
-        };
-    }
-  }
+function newReference(): string {
+  return randomBytes(4).toString('hex').toUpperCase();
 }
