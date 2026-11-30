@@ -48,6 +48,8 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   // Public: the emailed token is the credential, and the invitee has no session yet.
   'POST /invitations/preview': EVERY_SIGNED_IN_ROLE,
   'POST /invitations/accept': EVERY_SIGNED_IN_ROLE,
+  // Signed in: staff add a password to their own account. App-only accounts never lack one.
+  'POST /users/me/password': ['owner', 'admin', 'member'],
   'GET /audit-events': ['owner', 'admin'],
   'GET /audit-events/actors': ['owner', 'admin'],
   'GET /resident-documents/:id/file': ['owner', 'admin'],

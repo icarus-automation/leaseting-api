@@ -13,9 +13,13 @@ export class AcceptInvitationDTO extends InvitationTokenDTO {
   @MaxLength(80)
   name?: string;
 
-  /** A new account's password, or the existing account's current one. */
+  /**
+   * A new account's password, or the existing account's current one. Not
+   * needed when the caller is already signed in as the invited email.
+   */
+  @IsOptional()
   @IsString()
   @MinLength(8)
   @MaxLength(128)
-  password!: string;
+  password?: string;
 }

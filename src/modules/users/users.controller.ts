@@ -1,4 +1,16 @@
-import { Controller, ForbiddenException, Get, NotFoundException, Param, ParseUUIDPipe, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  HttpCode,
+  HttpStatus,
+  NotFoundException,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Req,
+} from '@nestjs/common';
 import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import { User } from '@prisma/client';
@@ -9,8 +21,11 @@ import { AllowAudience } from '../../core/auth/allow-audience.decorator';
 import { Audience } from '../../core/auth/organization-roles';
 import type { Permission } from '../../core/auth/permissions';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
+import { SignedIn } from '../../core/auth/signed-in.decorator';
 import { env } from '../../core/config/env.config';
 import type { PropertyAccessResponse } from '../members/property-access';
+import { AccountPasswordService } from './account-password.service';
+import { AddPasswordDTO } from './dto/add-password.dto';
 import { UsersService } from './users.service';
 
 export interface CurrentUserResponse {
@@ -29,6 +44,8 @@ export interface CurrentUserResponse {
   permissions: readonly Permission[];
   /** The properties the caller works with in the active organization. */
   propertyAccess: PropertyAccessResponse;
+  /** False for someone who signs in with Google only: settings offer "Add password". */
+  hasPassword: boolean;
   features: { sms: boolean };
 }
 
@@ -37,6 +54,7 @@ export class UsersController {
   constructor(
     private readonly usersService: UsersService,
     private readonly accessContext: AccessContextService,
+    private readonly accountPassword: AccountPasswordService,
   ) {}
 
   @Get('me')
@@ -59,10 +77,24 @@ export class UsersController {
       audience: access.audience,
       permissions: access.permissions,
       propertyAccess: await this.usersService.getPropertyAccess(access.organizationId, access.propertyScope),
+      hasPassword: await this.accountPassword.hasPassword(session.user.id),
       features: {
         sms: Boolean(env.SEMAPHORE_API_KEY),
       },
     };
+  }
+
+  /** Adds a password for someone who has none, e.g. after joining with Google. 409 when one is set. */
+  @Post('me/password')
+  @HttpCode(HttpStatus.OK)
+  @SignedIn()
+  async addPassword(
+    @Body() body: AddPasswordDTO,
+    @Session() session: UserSession,
+    @Req() request: RequestWithSession,
+  ): Promise<{ hasPassword: true }> {
+    await this.accountPassword.addPassword(session.user.id, request.headers, body.newPassword);
+    return { hasPassword: true };
   }
 
   @Get()

@@ -9,6 +9,7 @@ import { CreateInvitationDTO } from './dto/create-invitation.dto';
 import { InvitationTokenDTO } from './dto/invitation-token.dto';
 import {
   AcceptedInvitationResponse,
+  InvitationCaller,
   InvitationPreviewResponse,
   InvitationResponse,
   InvitationsService,
@@ -57,16 +58,28 @@ export class InvitationsController {
   }
 
   // Public: the emailed token is the credential. POST keeps it out of access logs.
+  // A session, when the browser has one, only tells whether it is the invitee's.
   @Post('preview')
   @HttpCode(HttpStatus.OK)
   @AllowAnonymous()
-  async previewInvitation(@Body() body: InvitationTokenDTO): Promise<InvitationPreviewResponse> {
-    return this.invitationsService.previewInvitation(body.token);
+  async previewInvitation(
+    @Body() body: InvitationTokenDTO,
+    @Session() session: UserSession | null,
+  ): Promise<InvitationPreviewResponse> {
+    return this.invitationsService.previewInvitation(body.token, callerOf(session));
   }
 
+  // Public too: a caller signed in as the invited email joins without a password.
   @Post('accept')
   @AllowAnonymous()
-  async acceptInvitation(@Body() body: AcceptInvitationDTO): Promise<AcceptedInvitationResponse> {
-    return this.invitationsService.acceptInvitation(body);
+  async acceptInvitation(
+    @Body() body: AcceptInvitationDTO,
+    @Session() session: UserSession | null,
+  ): Promise<AcceptedInvitationResponse> {
+    return this.invitationsService.acceptInvitation(body, callerOf(session));
   }
+}
+
+function callerOf(session: UserSession | null | undefined): InvitationCaller | null {
+  return session?.user?.id ? { id: session.user.id } : null;
 }

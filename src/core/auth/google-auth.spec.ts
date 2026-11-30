@@ -71,7 +71,7 @@ function harness(overrides: Partial<GoogleAuthStore> = {}) {
     listInvitationsForEmail: () => Promise.resolve([]),
     loadInvitation: () => Promise.resolve(null),
     signatureValid: () => true,
-    deleteGoogleAccountsSince: (userId) => {
+    discardGoogleSignIn: (userId) => {
       calls.deleted.push(userId);
       return Promise.resolve();
     },

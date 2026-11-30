@@ -1,7 +1,9 @@
 // Jest transform for the ESM-only Better Auth modules that specs load for real
 // (`better-auth/plugins/access`, the organization statements, and
 // `@better-auth/core/error`), so permission specs exercise Better Auth's own
-// `authorize` instead of a stand-in. TypeScript keeps a `.mjs` file as ESM, so
+// `authorize` instead of a stand-in. It also covers the ESM-only packages a
+// whole `betterAuth()` instance loads (`@noble/*`, `jose`, `better-call`, ...),
+// which the account password spec runs on the memory adapter. TypeScript keeps a `.mjs` file as ESM, so
 // the source is compiled under a `.js` name to get CommonJS output.
 // Plain JavaScript because jest loads transformers with Node's own require.
 const { createHash } = require('node:crypto');

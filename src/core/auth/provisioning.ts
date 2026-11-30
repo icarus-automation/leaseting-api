@@ -4,11 +4,30 @@ import { hashPassword } from 'better-auth/crypto';
 
 import { normalizePersonName } from '../../common/utils/person-name.util';
 
+/** Better Auth's provider id for email and password sign-in. */
+export const CREDENTIAL_PROVIDER_ID = 'credential';
+
 export interface NewCredentialUserInput {
   name: string;
   email: string;
   /** Omitted for an invited login. The person sets it from the emailed link. */
   password?: string;
+}
+
+/** Gives a user the email-and-password account Better Auth signs in with. */
+export async function createCredentialAccount(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  password?: string,
+): Promise<void> {
+  await tx.account.create({
+    data: {
+      userId,
+      accountId: userId,
+      providerId: CREDENTIAL_PROVIDER_ID,
+      password: password === undefined ? null : await hashPassword(password),
+    },
+  });
 }
 
 export async function createCredentialUser(
@@ -30,14 +49,6 @@ export async function createCredentialUser(
     },
   });
 
-  await tx.account.create({
-    data: {
-      userId: user.id,
-      accountId: user.id,
-      providerId: 'credential',
-      password: input.password === undefined ? null : await hashPassword(input.password),
-    },
-  });
-
+  await createCredentialAccount(tx, user.id, input.password);
   return user;
 }

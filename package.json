@@ -97,11 +97,12 @@
       "<rootDir>/../test/setup-env.ts"
     ],
     "transform": {
+      "node_modules[\\\\/](@noble|jose|better-call|rou3|@better-fetch|nanostores|kysely)[\\\\/].+\\.js$": "<rootDir>/../test/transforms/esm-to-cjs.transform.js",
       "^.+\\.(t|j)sx?$": "ts-jest",
       "^.+\\.mjs$": "<rootDir>/../test/transforms/esm-to-cjs.transform.js"
     },
     "transformIgnorePatterns": [
-      "/node_modules/(?!(better-auth|@better-auth)/)"
+      "/node_modules/(?!(better-auth|@better-auth|@noble|jose|better-call|rou3|@better-fetch|nanostores|kysely)/)"
     ],
     "moduleNameMapper": {
       "^@thallesp/nestjs-better-auth$": "<rootDir>/../test/mocks/nestjs-better-auth.mock.ts",

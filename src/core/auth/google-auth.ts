@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { getCurrentAuthContext } from '@better-auth/core/context';
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, Logger } from '@nestjs/common';
 import { AuditAction, AuditTargetType, MemberStatus, Prisma } from '@prisma/client';
 import { APIError, getOAuthState } from 'better-auth/api';
 
@@ -17,6 +17,7 @@ import { STAFF_EMAIL_MESSAGES, assertEmailCanJoinAsStaff } from '../../modules/m
 import { env } from '../config/env.config';
 import { prisma } from '../database/prisma.client';
 import { findCustomRoles, roleNameOf } from './custom-roles';
+import { GoogleConfig, isGoogleSignInEnabled } from './google-config';
 import { isInvitationTokenValid, readInvitationId } from './invitation-token';
 import { isDedicatedAppRole } from './organization-roles';
 import {
@@ -32,6 +33,8 @@ import {
  * The accept-invitation flag is a different store and is scoped with `run`.
  */
 const requestState = new AsyncLocalStorage<{ startedAt: Date; emailVerified?: boolean }>();
+
+const googleAuthLogger = new Logger('GoogleSignIn');
 
 interface GoogleOrganizationAuth {
   runInTransaction<T>(organizationId: string, fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T>;
@@ -91,7 +94,13 @@ export interface GoogleAuthStore {
   listInvitationsForEmail(email: string): Promise<GoogleInvitationFact[]>;
   loadInvitation(id: string): Promise<GoogleInvitationFact | null>;
   signatureValid(token: string, invitation: GoogleInvitationFact): boolean;
-  deleteGoogleAccountsSince(userId: string, since: Date): Promise<void>;
+  /**
+   * Undoes a refused sign-in: drops the Google accounts this request linked,
+   * then the user itself if that leaves it with no accounts and no
+   * memberships. Such a row could never sign in, and its mere presence would
+   * make the invite page ask for a password that does not exist.
+   */
+  discardGoogleSignIn(userId: string, since: Date): Promise<void>;
   completeInvitation(input: {
     userId: string;
     invitationId: string;
@@ -203,19 +212,32 @@ export function createGoogleGuards(store: GoogleAuthStore) {
       const { facts, user } = await factsFor(store, { email: '', userId: session.userId });
       const decision = decideGoogleSignIn(facts);
       if (decision.kind === 'refuse') {
-        await store.deleteGoogleAccountsSince(session.userId, requestStartedAt(store.now()));
+        await store.discardGoogleSignIn(session.userId, requestStartedAt(store.now()));
         refuse(decision.message);
       }
       if (!user) refuse(GOOGLE_SIGN_IN_ERROR.noAccess);
 
       if (decision.kind === 'accept-invitation') {
-        const completion = await store.completeInvitation({
-          userId: user.id,
-          invitationId: decision.invitationId,
-          organizationId: decision.organizationId,
-          email: normalizeEmail(user.email),
-          isNewAccount: !user.hasCredential && user.memberships.length === 0,
-        });
+        let completion: InvitationCompletion;
+        try {
+          completion = await store.completeInvitation({
+            userId: user.id,
+            invitationId: decision.invitationId,
+            organizationId: decision.organizationId,
+            email: normalizeEmail(user.email),
+            isNewAccount: !user.hasCredential && user.memberships.length === 0,
+          });
+        } catch (error) {
+          // The accept rolled back, so nothing joined: undo the account this request made too.
+          await store.discardGoogleSignIn(user.id, requestStartedAt(store.now()));
+          if (error instanceof APIError) throw error;
+          // Anything else would strand the browser on the API's error page instead of the invite.
+          googleAuthLogger.error(
+            `Google sign-in could not accept invitation ${decision.invitationId}`,
+            error instanceof Error ? error.stack : String(error),
+          );
+          refuse(GOOGLE_SIGN_IN_ERROR.inviteNotFinished);
+        }
         const memberId = completion.memberId;
         await store.recordGoogleLink({
           userId: user.id,
@@ -267,12 +289,13 @@ function decodeGoogleIdToken(idToken: string | undefined): { emailVerified: bool
   }
 }
 
-export function googleSocialProviders(config: { GOOGLE_CLIENT_ID?: string; GOOGLE_CLIENT_SECRET?: string }) {
-  if (!config.GOOGLE_CLIENT_ID || !config.GOOGLE_CLIENT_SECRET) return undefined;
+export function googleSocialProviders(config: GoogleConfig) {
+  if (!isGoogleSignInEnabled(config)) return undefined;
+  const { GOOGLE_CLIENT_ID: clientId = '', GOOGLE_CLIENT_SECRET: clientSecret = '' } = config;
   return {
     google: {
-      clientId: config.GOOGLE_CLIENT_ID,
-      clientSecret: config.GOOGLE_CLIENT_SECRET,
+      clientId,
+      clientSecret,
       getUserInfo: (token: { idToken?: string | null }) => {
         const profile = decodeGoogleIdToken(token.idToken ?? undefined);
         if (!profile) return Promise.resolve(null);
@@ -328,14 +351,31 @@ async function readTokenSources(): Promise<{ state: string | null; body: string 
   return { state, body: stringField(body?.additionalData?.invitationToken) };
 }
 
-async function isGoogleRequest(): Promise<boolean> {
-  const ctx = await getCurrentAuthContext().catch(() => null);
+const GOOGLE_PROVIDER_ID = 'google';
+
+/**
+ * True for the requests that finish a Google sign-in: the OAuth callback and
+ * an id-token sign-in. Better Auth names the callback by its route template,
+ * `/callback/:id`, with the provider in `params.id`, not by `/callback/google`.
+ */
+export function isGoogleAuthRequest(ctx: { path?: string; params?: unknown; body?: unknown } | null): boolean {
   const path = ctx?.path ?? '';
   if (!path) return false;
-  if (path === '/callback/google' || path.endsWith('/callback/google')) return true;
-  const body = ctx?.body as { provider?: string } | undefined;
-  return (path === '/sign-in/social' || path.endsWith('/sign-in/social')) && body?.provider === 'google';
+  if (path.endsWith('/callback/:id')) {
+    const params = ctx?.params as { id?: unknown } | undefined;
+    return params?.id === GOOGLE_PROVIDER_ID;
+  }
+  if (path.endsWith(`/callback/${GOOGLE_PROVIDER_ID}`)) return true;
+  const body = ctx?.body as { provider?: unknown } | undefined;
+  return path.endsWith('/sign-in/social') && body?.provider === GOOGLE_PROVIDER_ID;
 }
+
+async function isGoogleRequest(): Promise<boolean> {
+  return isGoogleAuthRequest(await getCurrentAuthContext().catch(() => null));
+}
+
+const isForeignKeyViolation = (error: unknown) =>
+  error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003';
 
 function messageOf(error: ConflictException): string {
   const body = error.getResponse();
@@ -369,17 +409,24 @@ export const googleGuards = createGoogleGuards({
     return prisma.invitation.findUnique({ where: { id }, select: INVITATION_FACT });
   },
   signatureValid: (token, invitation) => isInvitationTokenValid(token, invitation),
-  async deleteGoogleAccountsSince(userId, since) {
+  async discardGoogleSignIn(userId, since) {
     await prisma.account.deleteMany({
-      where: { userId, providerId: 'google', createdAt: { gte: since } },
+      where: { userId, providerId: GOOGLE_PROVIDER_ID, createdAt: { gte: since } },
     });
+    try {
+      await prisma.user.deleteMany({ where: { id: userId, accounts: { none: {} }, members: { none: {} } } });
+    } catch (error) {
+      // A row something else still points at stays; the refusal itself must still go out.
+      if (!isForeignKeyViolation(error)) throw error;
+      googleAuthLogger.warn(`Kept user ${userId} after a refused Google sign-in: other records still refer to it.`);
+    }
   },
   async completeInvitation(input) {
     const invitations = organizationAuth();
     const audit = new AuditEventsService({} as ConstructorParameters<typeof AuditEventsService>[0]);
     try {
       return await invitations.runInTransaction(input.organizationId, async (tx) => {
-        await tx.$queryRaw`SELECT id FROM users WHERE id = ${input.userId}::uuid FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM users WHERE id = ${input.userId} FOR UPDATE`;
         await assertEmailCanJoinAsStaff(tx, input.organizationId, input.email);
         const invited = await tx.invitation.findUniqueOrThrow({
           where: { id: input.invitationId },

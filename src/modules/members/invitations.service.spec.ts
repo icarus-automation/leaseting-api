@@ -13,7 +13,7 @@ import { createInvitationToken } from '../../core/auth/invitation-token';
 import type { OrganizationAuthService } from '../../core/auth/organization-auth.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 import type { AuditEventsService } from '../audit-events/audit-events.service';
-import { INVITATION_MESSAGES, InvitationsService } from './invitations.service';
+import { INVITATION_ERROR_CODES, INVITATION_MESSAGES, InvitationsService } from './invitations.service';
 import { INVITATION_ROLE_MESSAGES } from './invitation-acceptance';
 import { STAFF_EMAIL_MESSAGES } from './member-records';
 import { MEMBER_POLICY_MESSAGES } from './member-policy';
@@ -25,6 +25,7 @@ jest.mock('better-auth/crypto', () => ({
     Promise.resolve(hash === `hashed:${password}`),
   ),
 }));
+jest.mock('../../core/auth/google-config', () => ({ isGoogleSignInEnabled: jest.fn(() => true) }));
 
 const ORG = 'org-1';
 const ORGANIZATION_NAME = 'Brickstone Realty';
@@ -77,7 +78,18 @@ function setup({ actorRole = 'admin', actorPropertyIds = [] as string[] } = {}) 
     ),
   };
   const users: FakeUser[] = [];
-  const accounts: { userId: string; providerId: string; password: string }[] = [];
+  const accounts: { userId: string; providerId: string; password: string | null }[] = [];
+  /** A user row as INVITEE_SELECT reads it: its sign-in accounts and membership count. */
+  const withSignIn = (user: FakeUser | undefined) =>
+    user
+      ? {
+          ...user,
+          accounts: accounts
+            .filter((account) => account.userId === user.id)
+            .map(({ providerId, password }) => ({ providerId, password })),
+          _count: { members: user.members.length },
+        }
+      : null;
   const residents: { organizationId: string; email: string }[] = [];
 
   const invitationMatches = (invitation: FakeInvitation, where: Record<string, unknown>) =>
@@ -135,7 +147,7 @@ function setup({ actorRole = 'admin', actorPropertyIds = [] as string[] } = {}) 
     },
     user: {
       findUnique: jest.fn(({ where }: { where: { email: string } }) =>
-        Promise.resolve(users.find((user) => user.email === where.email) ?? null),
+        Promise.resolve(withSignIn(users.find((user) => user.email === where.email))),
       ),
       create: jest.fn(({ data }: { data: Omit<FakeUser, 'id' | 'members'> }) => {
         const user = { ...data, id: `user-${users.length + 1}`, members: [] };
@@ -150,7 +162,7 @@ function setup({ actorRole = 'admin', actorPropertyIds = [] as string[] } = {}) 
       findFirst: jest.fn(({ where }: { where: { userId: string } }) =>
         Promise.resolve(accounts.find((account) => account.userId === where.userId) ?? null),
       ),
-      create: jest.fn(({ data }: { data: { userId: string; providerId: string; password: string } }) => {
+      create: jest.fn(({ data }: { data: { userId: string; providerId: string; password: string | null } }) => {
         accounts.push(data);
         return Promise.resolve(data);
       }),
@@ -236,14 +248,41 @@ function setup({ actorRole = 'admin', actorPropertyIds = [] as string[] } = {}) 
     return { invitation, token: createInvitationToken(invitation) };
   };
 
-  const addUser = (email: string, members: FakeUser['members'] = [], password = 'existing-password') => {
+  /** A user with the given sign-in accounts: `password` for email and password, `google` for Google. */
+  const addUserWith = (
+    email: string,
+    signIn: { password?: string | null; google?: boolean },
+    members: FakeUser['members'] = [],
+  ) => {
     const user: FakeUser = { id: `user-${users.length + 1}`, name: 'Existing Person', email, emailVerified: true, members };
     users.push(user);
-    accounts.push({ userId: user.id, providerId: 'credential', password: `hashed:${password}` });
+    if (signIn.password !== undefined) {
+      accounts.push({
+        userId: user.id,
+        providerId: 'credential',
+        password: signIn.password === null ? null : `hashed:${signIn.password}`,
+      });
+    }
+    if (signIn.google) accounts.push({ userId: user.id, providerId: 'google', password: null });
     return user;
   };
+  const addUser = (email: string, members: FakeUser['members'] = [], password = 'existing-password') =>
+    addUserWith(email, { password }, members);
 
-  return { tx, organizationAuth, auditEvents, sendInvitationEmail, service, invitations, users, accounts, residents, addInvitation, addUser };
+  return {
+    tx,
+    organizationAuth,
+    auditEvents,
+    sendInvitationEmail,
+    service,
+    invitations,
+    users,
+    accounts,
+    residents,
+    addInvitation,
+    addUser,
+    addUserWith,
+  };
 }
 
 describe('InvitationsService', () => {
@@ -653,12 +692,114 @@ describe('InvitationsService', () => {
     });
   });
 
-  describe('previewInvitation', () => {
-    it('shows the organization and whether the email already has an account', async () => {
+  describe('accepting without a usable password', () => {
+    it('tells a wrong password apart from an account that has none', async () => {
+      const { organizationAuth, service, addInvitation, addUser, addUserWith } = setup();
+      addUser('pat@example.com');
+      const withPassword = addInvitation({ email: 'pat@example.com' });
+      addUserWith('gia@example.com', { google: true }, [{ organizationId: 'org-elsewhere', role: 'member', status: 'ACTIVE' }]);
+      const googleOnly = addInvitation({ email: 'gia@example.com' });
+
+      const wrong = await service.acceptInvitation({ token: withPassword.token, password: 'wrong-password' }).catch((e: unknown) => e);
+      const none = await service.acceptInvitation({ token: googleOnly.token, password: 'any-password' }).catch((e: unknown) => e);
+
+      expect(wrong).toBeInstanceOf(UnauthorizedException);
+      expect((wrong as UnauthorizedException).getResponse()).toMatchObject({
+        code: INVITATION_ERROR_CODES.wrongPassword,
+        message: INVITATION_MESSAGES.wrongPassword,
+      });
+      expect(none).toBeInstanceOf(BadRequestException);
+      expect((none as BadRequestException).getResponse()).toMatchObject({
+        code: INVITATION_ERROR_CODES.noPassword,
+        message: INVITATION_MESSAGES.noPassword,
+      });
+      expect(INVITATION_MESSAGES.noPassword).not.toBe(INVITATION_MESSAGES.wrongPassword);
+      expect(organizationAuth.acceptInvitation).not.toHaveBeenCalled();
+    });
+
+    it('says an invited login whose password was never set has none', async () => {
+      const { service, addInvitation, addUserWith } = setup();
+      addUserWith('owner@example.com', { password: null }, [{ organizationId: 'org-elsewhere', role: 'owner', status: 'ACTIVE' }]);
+      const { token } = addInvitation({ email: 'owner@example.com' });
+
+      await expect(service.acceptInvitation({ token, password: 'any-password' })).rejects.toThrow(INVITATION_MESSAGES.noPassword);
+    });
+
+    it('asks a password account for its password when none was sent', async () => {
       const { service, addInvitation, addUser } = setup();
+      addUser('pat@example.com');
+      const { token } = addInvitation({ email: 'pat@example.com' });
+
+      await expect(service.acceptInvitation({ token })).rejects.toThrow(
+        new BadRequestException(INVITATION_MESSAGES.passwordRequired),
+      );
+    });
+  });
+
+  describe('accepting while signed in', () => {
+    it('joins as the signed-in invitee with no password', async () => {
+      const { tx, organizationAuth, auditEvents, service, addInvitation, addUserWith } = setup();
+      const gia = addUserWith('gia@example.com', { google: true });
+      const { invitation, token } = addInvitation({ email: 'gia@example.com' });
+
+      await expect(service.acceptInvitation({ token }, { id: gia.id })).resolves.toMatchObject({
+        organizationId: ORG,
+        email: 'gia@example.com',
+        role: 'member',
+        isNewAccount: false,
+      });
+      expect(organizationAuth.acceptInvitation).toHaveBeenCalledWith(gia.id, invitation.id);
+      expect(tx.user.create).not.toHaveBeenCalled();
+      expect(auditEvents.record).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({ action: AuditAction.INVITATION_ACCEPTED, actor: expect.objectContaining({ id: gia.id }) as object }),
+      );
+    });
+
+    it('still asks for the password when the session belongs to someone else', async () => {
+      const { organizationAuth, service, addInvitation, addUser } = setup();
+      addUser('pat@example.com');
+      const { token } = addInvitation({ email: 'pat@example.com' });
+
+      await expect(service.acceptInvitation({ token }, { id: admin.id })).rejects.toThrow(INVITATION_MESSAGES.passwordRequired);
+      expect(organizationAuth.acceptInvitation).not.toHaveBeenCalled();
+    });
+
+    it('marks the email verified, which Better Auth needs before accepting', async () => {
+      const { tx, service, addInvitation, addUserWith } = setup();
+      const gia = addUserWith('gia@example.com', { google: true });
+      gia.emailVerified = false;
+      const { token } = addInvitation({ email: 'gia@example.com' });
+
+      await service.acceptInvitation({ token }, { id: gia.id });
+      expect(tx.user.update).toHaveBeenCalledWith({ where: { id: gia.id }, data: { emailVerified: true } });
+    });
+  });
+
+  describe('a leftover user row with no way to sign in', () => {
+    it('reads as a new account and becomes the invitee’s on accept', async () => {
+      const { tx, organizationAuth, service, users, accounts, addInvitation, addUserWith } = setup();
+      const leftover = addUserWith('fresh@example.com', {});
+      const { token } = addInvitation({ email: 'fresh@example.com' });
+
+      await expect(service.previewInvitation(token)).resolves.toMatchObject({ hasAccount: false, hasPassword: false });
+      await expect(
+        service.acceptInvitation({ token, name: 'fresh person', password: 'a-strong-password' }),
+      ).resolves.toMatchObject({ isNewAccount: true });
+
+      expect(tx.user.create).not.toHaveBeenCalled();
+      expect(users).toEqual([expect.objectContaining({ id: leftover.id, name: 'Fresh Person', emailVerified: true })]);
+      expect(accounts).toEqual([
+        expect.objectContaining({ userId: leftover.id, providerId: 'credential', password: 'hashed:a-strong-password' }),
+      ]);
+      expect(organizationAuth.acceptInvitation).toHaveBeenCalledWith(leftover.id, expect.any(String));
+    });
+  });
+
+  describe('previewInvitation', () => {
+    it('shows the organization for a new email, which sets a password or joins with Google', async () => {
+      const { service, addInvitation } = setup();
       const fresh = addInvitation({ email: 'fresh@example.com', role: 'admin' });
-      addUser('known@example.com');
-      const known = addInvitation({ email: 'known@example.com' });
 
       await expect(service.previewInvitation(fresh.token)).resolves.toEqual({
         organizationId: ORG,
@@ -668,8 +809,44 @@ describe('InvitationsService', () => {
         organizationName: ORGANIZATION_NAME,
         expiresAt: fresh.invitation.expiresAt,
         hasAccount: false,
+        hasPassword: false,
+        hasGoogle: false,
+        googleEnabled: true,
+        signedIn: false,
       });
-      await expect(service.previewInvitation(known.token)).resolves.toMatchObject({ hasAccount: true });
+    });
+
+    it('tells a password account from a Google-only one', async () => {
+      const { service, addInvitation, addUser, addUserWith } = setup();
+      addUser('pat@example.com');
+      addUserWith('both@example.com', { password: 'existing-password', google: true });
+      addUserWith('gia@example.com', { google: true }, [{ organizationId: 'org-elsewhere', role: 'member', status: 'ACTIVE' }]);
+
+      await expect(service.previewInvitation(addInvitation({ email: 'pat@example.com' }).token)).resolves.toMatchObject({
+        hasAccount: true,
+        hasPassword: true,
+        hasGoogle: false,
+      });
+      await expect(service.previewInvitation(addInvitation({ email: 'both@example.com' }).token)).resolves.toMatchObject({
+        hasAccount: true,
+        hasPassword: true,
+        hasGoogle: true,
+      });
+      await expect(service.previewInvitation(addInvitation({ email: 'gia@example.com' }).token)).resolves.toMatchObject({
+        hasAccount: true,
+        hasPassword: false,
+        hasGoogle: true,
+      });
+    });
+
+    it('says whether the caller is already signed in as the invited email', async () => {
+      const { service, addInvitation, addUserWith } = setup();
+      const gia = addUserWith('gia@example.com', { google: true });
+      const { token } = addInvitation({ email: 'gia@example.com' });
+
+      await expect(service.previewInvitation(token, { id: gia.id })).resolves.toMatchObject({ signedIn: true });
+      await expect(service.previewInvitation(token, { id: admin.id })).resolves.toMatchObject({ signedIn: false });
+      await expect(service.previewInvitation(token)).resolves.toMatchObject({ signedIn: false });
     });
   });
 

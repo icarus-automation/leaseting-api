@@ -12,7 +12,9 @@ import { verifyPassword } from 'better-auth/crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 
 import { normalizeEmail } from '../../common/utils/email.util';
+import { normalizePersonName } from '../../common/utils/person-name.util';
 import { CustomRoleReader, findCustomRoles, permissionsInOrganization, roleNameOf } from '../../core/auth/custom-roles';
+import { isGoogleSignInEnabled } from '../../core/auth/google-config';
 import { INVITATION_EMAIL_SENDER } from '../../core/auth/invitation-email.hook';
 import type { InvitationEmailSender } from '../../core/auth/invitation-email.hook';
 import { isInvitationTokenValid, readInvitationId } from '../../core/auth/invitation-token';
@@ -20,7 +22,7 @@ import { OrganizationAuthService } from '../../core/auth/organization-auth.servi
 import { INVITATION_LIFETIME_SECONDS } from '../../core/auth/organization-roles';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
-import { createCredentialUser } from '../../core/auth/provisioning';
+import { createCredentialAccount, createCredentialUser } from '../../core/auth/provisioning';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
@@ -28,6 +30,7 @@ import { findRoleGrant } from '../roles/role-records';
 import { AcceptInvitationDTO } from './dto/accept-invitation.dto';
 import { CreateInvitationDTO } from './dto/create-invitation.dto';
 import { applyInvitedPropertyAccess, assertInvitedRoleUsable } from './invitation-acceptance';
+import { INVITEE_SELECT, InviteeAccount, InviteeRow, inviteeAccountOf } from './invitee-account';
 import { MemberRecord, assertEmailCanJoinAsStaff, findActorMember } from './member-records';
 import { assertCanGiveProperties, assertCanInviteWithRole } from './member-policy';
 import {
@@ -73,8 +76,21 @@ export interface InvitationPreviewResponse {
   roleName: string | null;
   organizationName: string;
   expiresAt: Date;
-  /** True: ask for the account's current password. False: ask for a name and a new password. */
+  /** True: the email already has an account to sign in with. False: ask for a name and a new password. */
   hasAccount: boolean;
+  /** The account signs in with a password. False for a new email, and for a Google-only account. */
+  hasPassword: boolean;
+  /** The account has Google sign-in linked. */
+  hasGoogle: boolean;
+  /** Google sign-in is turned on, so "Join with Google" can work. */
+  googleEnabled: boolean;
+  /** The caller is already signed in as this email, so joining needs no password. */
+  signedIn: boolean;
+}
+
+/** The session behind a request, when there is one. */
+export interface InvitationCaller {
+  id: string;
 }
 
 export interface AcceptedInvitationResponse {
@@ -96,8 +112,17 @@ export const INVITATION_MESSAGES = {
   alreadyInvited: 'This email already has a pending invitation. Resend it instead.',
   expiredInvitationExists: 'This email has an expired invitation. Resend it, or revoke it before inviting again.',
   nameRequired: 'Enter your name to create your account.',
+  newPasswordRequired: 'Choose a password to create your account.',
+  passwordRequired: 'Enter your password to join.',
   wrongPassword: 'That password does not match the Leaseting account for this email.',
+  noPassword: 'This account has no password yet. Join with Google, or set a password first.',
   roleGone: "This invitation's role no longer exists. Revoke it and invite them again.",
+} as const;
+
+/** Codes the accept page tells the two password refusals apart by. */
+export const INVITATION_ERROR_CODES = {
+  wrongPassword: 'WRONG_PASSWORD',
+  noPassword: 'NO_PASSWORD',
 } as const;
 
 const INVITATION_SELECT = {
@@ -322,10 +347,15 @@ export class InvitationsService {
     });
   }
 
-  /** What the accept page shows before asking for a password. Public: the token is the credential. */
-  async previewInvitation(token: string): Promise<InvitationPreviewResponse> {
+  /**
+   * What the accept page shows before asking for anything: how this email
+   * signs in, and whether the caller is already signed in as it. Public: the
+   * token is the credential.
+   */
+  async previewInvitation(token: string, caller: InvitationCaller | null = null): Promise<InvitationPreviewResponse> {
     const invitation = await this.findAcceptableInvitation(token);
-    const account = await this.prisma.user.findUnique({ where: { email: invitation.email }, select: { id: true } });
+    const row = await this.prisma.user.findUnique({ where: { email: invitation.email }, select: INVITEE_SELECT });
+    const account = inviteeAccountOf(row);
     const role = invitation.role ?? '';
 
     return {
@@ -335,17 +365,25 @@ export class InvitationsService {
       roleName: roleNameOf(role, await findCustomRoles(this.prisma, invitation.organizationId, [role])),
       organizationName: invitation.organization.name,
       expiresAt: invitation.expiresAt,
-      hasAccount: Boolean(account),
+      hasAccount: account.kind === 'existing',
+      hasPassword: account.kind === 'existing' && account.passwordHash !== null,
+      hasGoogle: account.kind === 'existing' && account.hasGoogle,
+      googleEnabled: isGoogleSignInEnabled(),
+      signedIn: Boolean(row && caller?.id === row.id),
     };
   }
 
   /**
-   * Joins the organization. A new email gets an account with the given name
-   * and password; an existing account proves itself with its current
+   * Joins the organization. A caller signed in as the invited email joins as
+   * is. Otherwise a new email gets an account with the given name and
+   * password, and an existing account proves itself with its current
    * password. Better Auth then turns the invitation into the membership, and
    * the invitation's property limits move onto it.
    */
-  async acceptInvitation(body: AcceptInvitationDTO): Promise<AcceptedInvitationResponse> {
+  async acceptInvitation(
+    body: AcceptInvitationDTO,
+    caller: InvitationCaller | null = null,
+  ): Promise<AcceptedInvitationResponse> {
     const invitation = await this.findAcceptableInvitation(body.token);
     const { organizationId, email } = invitation;
 
@@ -353,13 +391,9 @@ export class InvitationsService {
       await assertEmailCanJoinAsStaff(tx, organizationId, email);
       await assertInvitedRoleUsable(tx, organizationId, invitation.role ?? '');
 
-      const existing = await tx.user.findUnique({
-        where: { email },
-        select: { id: true, name: true, email: true, emailVerified: true },
-      });
-      const user = existing
-        ? await this.confirmExistingAccount(tx, existing, body.password)
-        : await this.createInvitedAccount(tx, email, body);
+      const account = inviteeAccountOf(await tx.user.findUnique({ where: { email }, select: INVITEE_SELECT }));
+      const user = await this.joiningUser(tx, email, account, body, caller);
+      const isNewAccount = account.kind !== 'existing';
 
       const member = await this.organizationAuth.acceptInvitation(user.id, invitation.id);
       await applyInvitedPropertyAccess(tx, member.id, invitation.propertyIds);
@@ -374,7 +408,7 @@ export class InvitationsService {
           status: INVITATION_STATUS.accepted,
           role: member.role,
           roleName,
-          isNewAccount: !existing,
+          isNewAccount,
           propertyIds: invitation.propertyIds,
         },
       });
@@ -385,7 +419,7 @@ export class InvitationsService {
         email,
         role: member.role,
         roleName,
-        isNewAccount: !existing,
+        isNewAccount,
       };
     });
   }
@@ -485,25 +519,63 @@ export class InvitationsService {
     return invitation;
   }
 
+  /** The user who joins: the signed-in caller, a confirmed existing account, or a new one. */
+  private async joiningUser(
+    tx: Prisma.TransactionClient,
+    email: string,
+    account: InviteeAccount,
+    body: AcceptInvitationDTO,
+    caller: InvitationCaller | null,
+  ): Promise<{ id: string; name: string; email: string }> {
+    if (account.kind !== 'new' && caller?.id === account.user.id) return this.markEmailVerified(tx, account.user);
+    if (account.kind === 'existing') return this.confirmExistingAccount(tx, account, body.password);
+
+    if (!body.name) throw new BadRequestException(INVITATION_MESSAGES.nameRequired);
+    if (!body.password) throw new BadRequestException(INVITATION_MESSAGES.newPasswordRequired);
+    if (account.kind === 'unclaimed') return this.claimAccount(tx, account.user, body.name, body.password);
+    return createCredentialUser(tx, { name: body.name, email, password: body.password });
+  }
+
   private async confirmExistingAccount(
     tx: Prisma.TransactionClient,
-    user: { id: string; name: string; email: string; emailVerified: boolean },
-    password: string,
+    account: Extract<InviteeAccount, { kind: 'existing' }>,
+    password: string | undefined,
   ) {
-    const account = await tx.account.findFirst({
-      where: { userId: user.id, providerId: 'credential' },
-      select: { password: true },
-    });
-    const matches = account?.password ? await verifyPassword({ hash: account.password, password }) : false;
-    if (!matches) throw new UnauthorizedException(INVITATION_MESSAGES.wrongPassword);
+    if (!account.passwordHash) {
+      throw new BadRequestException({
+        error: 'Bad Request',
+        code: INVITATION_ERROR_CODES.noPassword,
+        message: INVITATION_MESSAGES.noPassword,
+      });
+    }
+    if (!password) throw new BadRequestException(INVITATION_MESSAGES.passwordRequired);
+    if (!(await verifyPassword({ hash: account.passwordHash, password }))) {
+      throw new UnauthorizedException({
+        error: 'Unauthorized',
+        code: INVITATION_ERROR_CODES.wrongPassword,
+        message: INVITATION_MESSAGES.wrongPassword,
+      });
+    }
+    return this.markEmailVerified(tx, account.user);
+  }
 
-    // Opening the emailed link proves the address, which Better Auth requires before accepting.
+  /** Opening the emailed link proves the address, which Better Auth requires before accepting. */
+  private async markEmailVerified(tx: Prisma.TransactionClient, user: InviteeRow) {
     if (!user.emailVerified) await tx.user.update({ where: { id: user.id }, data: { emailVerified: true } });
     return user;
   }
 
-  private async createInvitedAccount(tx: Prisma.TransactionClient, email: string, body: AcceptInvitationDTO) {
-    if (!body.name) throw new BadRequestException(INVITATION_MESSAGES.nameRequired);
-    return createCredentialUser(tx, { name: body.name, email, password: body.password });
+  /**
+   * Makes a leftover row with no way to sign in into the invitee's account.
+   * The emailed link proves the address, so it is the same as a new account.
+   */
+  private async claimAccount(tx: Prisma.TransactionClient, user: InviteeRow, name: string, password: string) {
+    const claimed = await tx.user.update({
+      where: { id: user.id },
+      data: { name: normalizePersonName(name), emailVerified: true },
+      select: { id: true, name: true, email: true },
+    });
+    await createCredentialAccount(tx, user.id, password);
+    return claimed;
   }
 }

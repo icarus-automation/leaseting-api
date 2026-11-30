@@ -14,6 +14,7 @@ import { DedicatedAppAudience, isDedicatedAppRole } from './organization-roles';
 import type { Permission } from './permissions';
 import { PERMISSION_MATCH_KEY, REQUIRED_PERMISSIONS_KEY } from './require-permission.decorator';
 import type { PermissionMatch } from './require-permission.decorator';
+import { SIGNED_IN_KEY } from './signed-in.decorator';
 
 type RouteHandler = ReturnType<ExecutionContext['getHandler']>;
 
@@ -23,6 +24,7 @@ export type RouteAccess =
   | { kind: 'public' }
   | { kind: 'platform' }
   | { kind: 'audience' }
+  | { kind: 'signed-in' }
   | { kind: 'undeclared' };
 
 /**
@@ -38,6 +40,8 @@ export function readRouteAccess(reflector: Reflector, handler: RouteHandler, con
 
   // Platform super admin routes: the Better Auth guard checks user.role.
   if (reflector.getAllAndOverride<string[]>('ROLES', targets)?.length) return { kind: 'platform' };
+
+  if (reflector.getAllAndOverride<boolean>(SIGNED_IN_KEY, targets)) return { kind: 'signed-in' };
 
   // Dedicated app routes: AudienceGuard lets the named audience in, and the
   // services behind them check the account.

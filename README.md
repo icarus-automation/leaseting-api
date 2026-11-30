@@ -101,6 +101,7 @@ Change the seed email/password in `prisma/seeds/index.ts` before using this in a
 | `POST` | `/api/v1/auth/sign-in/email` | Public | Login |
 | `GET` | `/api/v1/auth/get-session` | Session | Current session |
 | `GET` | `/api/v1/users/me` | Session | Current user |
+| `POST` | `/api/v1/users/me/password` | Session (staff) | Add a password to an account that has none, e.g. after joining with Google |
 | `GET` | `/api/v1/users` | `members:view` | List users in the active organization |
 | `GET` | `/api/v1/users/:id` | `members:view` | Get a user in the active organization |
 | `GET` | `/api/v1/members` | `members:view` | List, search and filter members, with property access and last active |

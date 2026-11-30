@@ -3,6 +3,7 @@ import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { AccessContextService } from '../../core/auth/access-context.service';
 import { ALL_PERMISSIONS, permissionsOf } from '../../core/auth/permissions';
 import { PropertyScope } from '../../core/auth/property-scope';
+import type { AccountPasswordService } from './account-password.service';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 
@@ -13,12 +14,20 @@ describe('UsersController', () => {
     findUserById: jest.fn(),
     getPropertyAccess: jest.fn().mockResolvedValue(EVERY_PROPERTY),
   };
+  const accountPassword = {
+    hasPassword: jest.fn().mockResolvedValue(true),
+    addPassword: jest.fn().mockResolvedValue(undefined),
+  };
 
   const controllerFor = (membership: { role: string; propertyIds?: string[] } | null) => {
     const prisma = {
       member: { findFirst: jest.fn().mockResolvedValue(membership && { propertyIds: [], ...membership }) },
     };
-    return new UsersController(usersService as unknown as UsersService, new AccessContextService(prisma as never));
+    return new UsersController(
+      usersService as unknown as UsersService,
+      new AccessContextService(prisma as never),
+      accountPassword as unknown as AccountPasswordService,
+    );
   };
 
   const getCurrentUser = (
@@ -86,6 +95,24 @@ describe('UsersController', () => {
     const [organizationId, scope] = usersService.getPropertyAccess.mock.calls[0] as [string, PropertyScope];
     expect(organizationId).toBe('org-1');
     expect(scope.propertyIds).toEqual(['property-a']);
+  });
+
+  it('says whether the caller has a password, so settings can offer to add one', async () => {
+    accountPassword.hasPassword.mockResolvedValueOnce(false);
+
+    await expect(getCurrentUser({ role: 'member' })).resolves.toMatchObject({ hasPassword: false });
+    expect(accountPassword.hasPassword).toHaveBeenCalledWith('u1');
+    await expect(getCurrentUser({ role: 'member' })).resolves.toMatchObject({ hasPassword: true });
+  });
+
+  it("adds a password to the caller's own account only", async () => {
+    const request = { headers: { authorization: 'Bearer token' } };
+    const session = { user: { id: 'u1' }, session: { activeOrganizationId: 'org-1' } };
+
+    await expect(
+      controllerFor({ role: 'member' }).addPassword({ newPassword: 'a-strong-password' }, session as never, request as never),
+    ).resolves.toEqual({ hasPassword: true });
+    expect(accountPassword.addPassword).toHaveBeenCalledWith('u1', request.headers, 'a-strong-password');
   });
 
   describe('permissions for each seeded account', () => {
