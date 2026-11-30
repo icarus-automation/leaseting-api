@@ -7,6 +7,7 @@ import { SetPropertyAccessDTO } from '../members/dto/set-property-access.dto';
 import { toAuditActor } from '../members/member-records';
 import { PropertyAccessResponse } from '../members/property-access';
 import { CreateParkingAttendantDTO } from './dto/create-parking-attendant.dto';
+import { SetParkingAttendantPermissionsDTO } from './dto/set-parking-attendant-permissions.dto';
 import { SetParkingAttendantPasswordDTO } from './dto/set-parking-attendant-password.dto';
 import { ParkingAttendantResponse, ParkingAttendantsService } from './parking-attendants.service';
 
@@ -44,6 +45,17 @@ export class ParkingAttendantsController {
     @Session() session: UserSession,
   ): Promise<ParkingAttendantResponse> {
     return this.parkingAttendantsService.setAttendantPropertyAccess(toAuditActor(session), id, body);
+  }
+
+  /** Nobody gives a permission they don't hold, so the one code an attendant takes is required here too. */
+  @Put(':id/permissions')
+  @RequirePermission('parking_attendants:manage', 'parking_passes:administer')
+  async setAttendantPermissions(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: SetParkingAttendantPermissionsDTO,
+    @Session() session: UserSession,
+  ): Promise<ParkingAttendantResponse> {
+    return this.parkingAttendantsService.setAttendantPermissions(toAuditActor(session), id, body);
   }
 
   @Post(':id/password')

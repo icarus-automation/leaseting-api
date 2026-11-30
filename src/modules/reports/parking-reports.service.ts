@@ -47,6 +47,7 @@ export class ParkingReportsService {
         billedMinutes: true,
         feeAmount: true,
         ratePlanName: true,
+        passId: true,
         exitShiftId: true,
         exitShift: { select: { openedAt: true } },
         exitAttendant: { select: { id: true, name: true } },
@@ -147,6 +148,7 @@ function toPaidExit(
     billedMinutes: number | null;
     feeAmount: Prisma.Decimal | null;
     ratePlanName: string | null;
+    passId: string | null;
     exitShiftId: string | null;
     exitShift: { openedAt: Date } | null;
     exitAttendant: { id: string; name: string } | null;
@@ -169,6 +171,7 @@ function toPaidExit(
     shiftId: session.exitShiftId,
     shiftOpenedAt: session.exitShift?.openedAt ?? null,
     ratePlanName: session.ratePlanName,
+    passId: session.passId,
   };
 }
 

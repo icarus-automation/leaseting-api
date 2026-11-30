@@ -77,6 +77,11 @@ model Member {
   // limited, whatever this holds. No foreign keys: Postgres has none for array
   // elements, and an archived property stays listed.
   propertyIds   String[]     @default([]) @map("property_ids")
+
+  // Permission codes given to this one account. Only parking attendants take any
+  // (PARKING_ATTENDANT_PERMISSIONS): their role grants none. Ignored for everyone else.
+  grantedPermissions String[] @default([]) @map("granted_permissions")
+
   // The last request this person made in this organization, recorded at most
   // every few minutes (MemberActivityService).
   lastActiveAt  DateTime?    @map("last_active_at")
@@ -207,6 +212,9 @@ enum AuditAction {
   PRIVACY_NOTICE_PUBLISHED
   PRIVACY_CONSENT_RECORDED
   RESIDENT_APP_ACCOUNT_DELETED
+  MEMBER_PERMISSIONS_CHANGED
+  PARKING_PASS_CARD_LINKED
+  PARKING_PASS_CARD_UNLINKED
 }
 
 enum AuditTargetType {

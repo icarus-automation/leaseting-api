@@ -132,6 +132,9 @@ const SCOPABLE_ROUTES: Record<string, Handling> = {
   'POST /parking-passes/:id/end': 'checked',
   'PATCH /parking-passes/:id/auto-renew': 'checked',
   'POST /parking-passes/:id/bills': 'checked',
+  'PUT /parking-passes/:id/card': 'checked',
+  'DELETE /parking-passes/:id/card': 'checked',
+  'PUT /parking-attendants/:id/permissions': 'checked',
   'POST /parking-pass-payments/:id/refunds': 'checked',
   'GET /properties/:propertyId/parking-pass-prices': 'checked',
   'GET /rate-plans': 'not-bound',
@@ -184,6 +187,7 @@ const OTHER_PROPERTY_BOUND_ROUTES: Record<string, Handling> = {
   'POST /parking-passes': 'checked',
   'POST /parking-passes/:id/renewals': 'checked',
   'GET /parking-passes/plate-check': 'checked',
+  'GET /parking-passes/card-check': 'checked',
   'PUT /properties/:propertyId/parking-pass-prices': 'checked',
 };
 

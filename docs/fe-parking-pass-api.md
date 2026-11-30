@@ -30,16 +30,19 @@ A renewal while the pass is `valid` starts the day after `paidUntil` and ends on
 
 ## Auth
 
-`parking_passes:sell` and `parking_passes:administer` belong to owner and admin. A custom role may be granted either. Members do not hold them. A parking attendant holds no permission codes and calls only the routes marked for the parking audience. Those routes still check the attendant's property limits.
+`parking_passes:sell` and `parking_passes:administer` belong to owner and admin. A custom role may be granted either. Members do not hold them. A parking attendant's role grants no permission codes. An attendant's account can be given `parking_passes:administer` (see Attendant permissions), which lets that account link cards and nothing else. Attendants call only the routes marked for the parking audience. Those routes still check the attendant's property limits.
 
 | Route | Who |
 | --- | --- |
 | `POST /parking-passes` | Parking audience, or staff with `parking_passes:sell` |
 | `POST /parking-passes/:id/renewals` | Parking audience, or staff with `parking_passes:sell` |
 | `GET /parking-passes/plate-check` | Parking audience, or staff with `parking:view` or `parking_passes:sell` |
+| `GET /parking-passes/card-check` | Parking audience, or staff with `parking:view` or `parking_passes:sell` |
 | `GET /parking-passes` | `parking:view` |
 | `GET /parking-passes/:id` | `parking:view` |
 | `PATCH /parking-passes/:id/plate` | `parking_passes:administer` |
+| `PUT /parking-passes/:id/card` | `parking_passes:administer`, staff or an attendant given it |
+| `DELETE /parking-passes/:id/card` | `parking_passes:administer`, staff only |
 | `POST /parking-passes/:id/end` | `parking_passes:administer` |
 | `PATCH /parking-passes/:id/auto-renew` | `parking_passes:administer` |
 | `POST /parking-passes/:id/bills` | `parking_passes:administer` |
@@ -50,8 +53,9 @@ A renewal while the pass is `valid` starts the day after `paidUntil` and ends on
 | `GET /reports/parking/pass-payments` | `reports:view` |
 | `GET /reports/parking/pass-bills` | `reports:view` |
 | `GET /portal/parking-passes` | Residence Care resident |
+| `PUT /parking-attendants/:id/permissions` | `parking_attendants:manage` and `parking_passes:administer` |
 
-Plate change, end, and refund each write one audit event in the same transaction. Sell, renew, auto-renew, and billing by hand do not.
+Plate change, card link and unlink, end, and refund each write one audit event in the same transaction. Sell, renew, auto-renew, and billing by hand do not.
 
 ## Prices
 
@@ -121,6 +125,7 @@ A vehicle type with no price is rejected. A second open pass for the same proper
   "autoRenew": false,
   "endedAt": null,
   "endReason": null,
+  "cardUid": "490FA779",
   "payments": [
     {
       "id": "c3d4e5f6-a7b8-4901-8c2d-3e4f5a6b7c8d",
@@ -145,7 +150,7 @@ A vehicle type with no price is rejected. A second open pass for the same proper
 }
 ```
 
-`method` is `CASH`, `CHECK`, or `ONLINE`. `valid` is false when the pass has ended or the reason would be `lapsed`.
+`method` is `CASH`, `CHECK`, or `ONLINE`. `valid` is false when the pass has ended or the reason would be `lapsed`. `cardUid` is the linked NFC card, or null.
 
 `autoRenew` is always false on a pass with no lease or ownership, since such a pass never gets a bill. A payment's `billId` is set when the month was paid through the pass's bill (see Pass bills). `openBills` lists the pass's unpaid PARKING_PASS bills, oldest due first:
 
@@ -193,6 +198,38 @@ One query reads the open pass by property and plate match key.
 
 `reason` `none` sets `valid` to false and `passId`, `holderName`, and `paidUntil` to null. `reason` `lapsed` returns the open pass with `valid` false.
 
+## Cards
+
+A card is identified by its UID only: 8 uppercase hex characters with no separators. A pass has at most one card, and a card is on at most one pass in the organization.
+
+`GET /parking-passes/card-check?propertyId=2b0d6a1e-7c3a-4f1e-9a11-0c5e2d8b7a01&cardUid=490FA779` answers like the plate check, plus `plateDisplay`. An unknown card, or a card on a pass at another property, is a 200 with `reason` `none` and nulls.
+
+```json
+{
+  "cardUid": "490FA779",
+  "reason": "valid",
+  "valid": true,
+  "passId": "8a1c0e44-1d2b-4c55-9e10-11a0b2c3d4e5",
+  "plateDisplay": "ABC-123",
+  "holderName": "Ada Santos",
+  "paidUntil": "2026-03-10"
+}
+```
+
+`PUT /parking-passes/:id/card` with `{ "cardUid": "490FA779" }` links the card, replacing any card the pass had, and returns `{ "passId", "cardUid" }`. Linking the card the pass already has is a 200. It is a 404 for an unknown pass, and a 409 for an ended pass or a card on another pass. The audit action is `PARKING_PASS_CARD_LINKED`.
+
+`DELETE /parking-passes/:id/card` unlinks it and returns the pass body. A pass with no card is returned unchanged. The audit action is `PARKING_PASS_CARD_UNLINKED`. Ending a pass also unlinks its card.
+
+### Attendant permissions
+
+`PUT /parking-attendants/:id/permissions` with `{ "permissions": ["parking_passes:administer"] }` replaces the codes on one attendant's account; `[]` takes them back. `:id` is the attendant's user id. `parking_passes:administer` is the only code an attendant may hold. The response is the attendant with `grantedPermissions`, and `GET /members` returns the same field. The terminal reads `permissions` from `GET /users/me` at sign-in. The audit action is `MEMBER_PERMISSIONS_CHANGED`.
+
+## Pass stays
+
+`POST /parking/sessions` takes an optional `passId`. The pass must be open, valid today, at the shift's property, and on the entered plate, or the entry is a 409 and no stay is created. Every session body returns `passId`.
+
+`GET /parking/sessions/:id/fee-preview` and `POST /parking/sessions/:id/exit` price a pass stay on the exit day. While the pass covers that day the fee is `0.00`, `billedMinutes` is 0, and `ratePlanName` is null, so the stay closes as `PAID` with no cash and needs no rate plan. Once the pass has lapsed or ended, the normal rate applies. `passId` stays on the stay either way.
+
 ## Plate change
 
 `PATCH /parking-passes/:id/plate`
@@ -209,7 +246,7 @@ The response is the pass body.
 
 `POST /parking-passes/:id/end`
 
-Admin only. The pass must still be open. Ending it does not refund a payment. It cancels the pass's unpaid bills (see Cancelling a pass bill). The audit action is `PARKING_PASS_ENDED` on target `PARKING_PASS`. Its `after` lists `cancelledBillIds` and `keptBillIds` when ending touched a bill. `reason` is 3 to 500 characters.
+Admin only. The pass must still be open. Ending it does not refund a payment. It unlinks the pass's card and cancels the pass's unpaid bills (see Cancelling a pass bill). The audit action is `PARKING_PASS_ENDED` on target `PARKING_PASS`. Its `after` lists `cancelledBillIds` and `keptBillIds` when ending touched a bill. `reason` is 3 to 500 characters.
 
 ```json
 { "reason": "Holder sold the car" }

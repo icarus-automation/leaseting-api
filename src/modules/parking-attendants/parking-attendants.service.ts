@@ -4,6 +4,7 @@ import { hashPassword } from 'better-auth/crypto';
 
 import { normalizeEmail } from '../../common/utils/email.util';
 import { PARKING_ATTENDANT_ROLE } from '../../core/auth/organization-roles';
+import { Permission, grantedPermissionsOf } from '../../core/auth/permissions';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { createCredentialUser } from '../../core/auth/provisioning';
@@ -24,6 +25,7 @@ import {
   toPropertyAccess,
 } from '../members/property-access';
 import { CreateParkingAttendantDTO } from './dto/create-parking-attendant.dto';
+import { SetParkingAttendantPermissionsDTO } from './dto/set-parking-attendant-permissions.dto';
 import { SetParkingAttendantPasswordDTO } from './dto/set-parking-attendant-password.dto';
 
 export type ParkingAttendantStatus = 'ACTIVE' | 'DISABLED';
@@ -36,6 +38,8 @@ export interface ParkingAttendantResponse {
   createdAt: Date;
   /** The properties whose terminals they may work. */
   propertyAccess: PropertyAccessResponse;
+  /** Codes given to this login on top of the role, which grants none. */
+  grantedPermissions: Permission[];
 }
 
 const ATTENDANT_FIELDS = {
@@ -46,17 +50,10 @@ const ATTENDANT_FIELDS = {
   createdAt: true,
 } as const;
 
-type AttendantUser = {
-  id: string;
-  name: string;
-  email: string;
-  banned: boolean | null;
-  createdAt: Date;
-};
-
 const MEMBERSHIP_FIELDS = {
   id: true,
   propertyIds: true,
+  grantedPermissions: true,
   user: { select: ATTENDANT_FIELDS },
 } satisfies Prisma.MemberSelect;
 
@@ -90,7 +87,7 @@ export class ParkingAttendantsService {
       orderBy: { user: { name: 'asc' } },
     });
     const refs = await this.propertyRefs(memberships.flatMap((membership) => membership.propertyIds));
-    return memberships.map((membership) => this.toResponse(membership.user, membership.propertyIds, refs));
+    return memberships.map((membership) => this.toResponse(membership, refs));
   }
 
   /** `propertyIds` limits the new login to those properties' terminals; within the creator's own. */
@@ -99,16 +96,16 @@ export class ParkingAttendantsService {
     const propertyIds = normalizePropertyIds(body.propertyIds ?? []);
     assertCanGiveProperties(await this.propertyScope.resolve(), propertyIds);
 
-    const { user, refs } = await runInTenantTransaction(this.prisma, organizationId, async (tx) => {
+    const { created, refs } = await runInTenantTransaction(this.prisma, organizationId, async (tx) => {
       await assertAssignableProperties(tx, organizationId, propertyIds);
-      const created = await createCredentialUser(tx, {
+      const user = await createCredentialUser(tx, {
         name: body.name.trim(),
         email: normalizeEmail(body.email),
         password: body.password,
       });
 
       const membership = await tx.member.create({
-        data: { organizationId, userId: created.id, role: PARKING_ATTENDANT_ROLE, propertyIds },
+        data: { organizationId, userId: user.id, role: PARKING_ATTENDANT_ROLE, propertyIds },
         select: MEMBERSHIP_FIELDS,
       });
 
@@ -123,10 +120,10 @@ export class ParkingAttendantsService {
           after: propertyAccessSnapshot(propertyIds, propertyRefs),
         });
       }
-      return { user: membership.user, refs: propertyRefs };
+      return { created: membership, refs: propertyRefs };
     });
 
-    return this.toResponse(user, propertyIds, refs);
+    return this.toResponse(created, refs);
   }
 
   async getAttendantPropertyAccess(id: string): Promise<PropertyAccessResponse> {
@@ -145,18 +142,13 @@ export class ParkingAttendantsService {
     const actorScope = await this.propertyScope.resolve();
 
     return runInTenantTransaction(this.prisma, organizationId, async (tx) => {
-      await tx.$queryRaw`
-        SELECT "id" FROM "members"
-        WHERE "user_id" = ${id} AND "organization_id" = ${organizationId} AND "role" = ${PARKING_ATTENDANT_ROLE}
-        FOR UPDATE
-      `;
-      const membership = await this.requireAttendantMembership(tx, id);
+      const membership = await this.lockAttendantMembership(tx, id);
       const current = normalizePropertyIds(membership.propertyIds);
       assertCanChangeAttendantPropertyAccess(actorScope, { propertyIds: current }, requested);
       await assertAssignableProperties(tx, organizationId, requested);
 
       const refs = await findPropertyRefs(tx, organizationId, [...current, ...requested], PropertyScope.ALL);
-      if (samePropertyIds(current, requested)) return this.toResponse(membership.user, current, refs);
+      if (samePropertyIds(current, requested)) return this.toResponse(membership, refs);
 
       await tx.member.update({ where: { id: membership.id }, data: { propertyIds: requested } });
       await this.auditEvents.record(tx, {
@@ -167,8 +159,41 @@ export class ParkingAttendantsService {
         before: propertyAccessSnapshot(current, refs),
         after: propertyAccessSnapshot(requested, refs),
       });
-      return this.toResponse(membership.user, requested, refs);
+      return this.toResponse({ ...membership, propertyIds: requested }, refs);
     });
+  }
+
+  /** Replaces the codes given to this login. `[]` takes them back. A no-op writes nothing. */
+  async setAttendantPermissions(
+    actor: AuditActor,
+    id: string,
+    body: SetParkingAttendantPermissionsDTO,
+  ): Promise<ParkingAttendantResponse> {
+    const organizationId = this.tenantPrisma.organizationId;
+    const requested = grantedPermissionsOf(PARKING_ATTENDANT_ROLE, body.permissions);
+    const actorScope = await this.propertyScope.resolve();
+
+    const updated = await runInTenantTransaction(this.prisma, organizationId, async (tx) => {
+      const membership = await this.lockAttendantMembership(tx, id);
+      // The code works at every property the attendant works, so the actor must cover them all.
+      assertCanChangeAttendantPropertyAccess(actorScope, membership, membership.propertyIds);
+
+      const current = grantedPermissionsOf(PARKING_ATTENDANT_ROLE, membership.grantedPermissions);
+      if (current.join() === requested.join()) return membership;
+
+      await tx.member.update({ where: { id: membership.id }, data: { grantedPermissions: requested } });
+      await this.auditEvents.record(tx, {
+        organizationId,
+        action: AuditAction.MEMBER_PERMISSIONS_CHANGED,
+        actor,
+        target: attendantTarget(membership),
+        before: { permissions: current },
+        after: { permissions: requested },
+      });
+      return { ...membership, grantedPermissions: requested };
+    });
+
+    return this.toResponse(updated, await this.propertyRefs(updated.propertyIds));
   }
 
   async setPassword(
@@ -186,7 +211,7 @@ export class ParkingAttendantsService {
       this.prisma.session.deleteMany({ where: { userId: id } }),
     ]);
 
-    return this.toResponse(membership.user, membership.propertyIds, await this.propertyRefs(membership.propertyIds));
+    return this.toResponse(membership, await this.propertyRefs(membership.propertyIds));
   }
 
   async disableParkingAttendant(id: string): Promise<ParkingAttendantResponse> {
@@ -202,7 +227,7 @@ export class ParkingAttendantsService {
       this.prisma.session.deleteMany({ where: { userId: id } }),
     ]);
 
-    return this.toResponse(user, membership.propertyIds, await this.propertyRefs(membership.propertyIds));
+    return this.toResponse({ ...membership, user }, await this.propertyRefs(membership.propertyIds));
   }
 
   async enableParkingAttendant(id: string): Promise<ParkingAttendantResponse> {
@@ -215,7 +240,17 @@ export class ParkingAttendantsService {
       select: ATTENDANT_FIELDS,
     });
 
-    return this.toResponse(user, membership.propertyIds, await this.propertyRefs(membership.propertyIds));
+    return this.toResponse({ ...membership, user }, await this.propertyRefs(membership.propertyIds));
+  }
+
+  /** Locks the membership row until commit, so two changes to one attendant run one after the other. */
+  private async lockAttendantMembership(tx: Prisma.TransactionClient, userId: string): Promise<AttendantMembership> {
+    await tx.$queryRaw`
+      SELECT "id" FROM "members"
+      WHERE "user_id" = ${userId} AND "organization_id" = ${this.tenantPrisma.organizationId} AND "role" = ${PARKING_ATTENDANT_ROLE}
+      FOR UPDATE
+    `;
+    return this.requireAttendantMembership(tx, userId);
   }
 
   private async requireAttendantMembership(
@@ -245,8 +280,7 @@ export class ParkingAttendantsService {
   }
 
   private toResponse(
-    user: AttendantUser,
-    propertyIds: readonly string[],
+    { user, propertyIds, grantedPermissions }: AttendantMembership,
     refs: ReadonlyMap<string, PropertyRef>,
   ): ParkingAttendantResponse {
     return {
@@ -256,6 +290,7 @@ export class ParkingAttendantsService {
       status: user.banned ? 'DISABLED' : 'ACTIVE',
       createdAt: user.createdAt,
       propertyAccess: toPropertyAccess(normalizePropertyIds(propertyIds), refs),
+      grantedPermissions: grantedPermissionsOf(PARKING_ATTENDANT_ROLE, grantedPermissions),
     };
   }
 }

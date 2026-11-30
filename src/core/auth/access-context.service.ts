@@ -6,7 +6,7 @@ import type { Request } from 'express';
 import { PrismaService } from '../database/prisma.service';
 import { findCustomRoles, roleNameOf, toCustomRoleMap } from './custom-roles';
 import { Audience, audienceOf } from './organization-roles';
-import { Permission, permissionsOf } from './permissions';
+import { Permission, grantedPermissionsOf, permissionsOf } from './permissions';
 import { PropertyScope } from './property-scope';
 
 export type RequestWithSession = Request & { session?: UserSession | null };
@@ -23,7 +23,10 @@ export interface AccessContext {
   /** The role's label or custom name, or null without a role. */
   roleName: string | null;
   audience: Audience;
-  /** Empty without an active organization: staff routes act on one. */
+  /**
+   * What the role grants, plus the codes given to a parking attendant's account.
+   * Empty without an active organization: staff routes act on one.
+   */
   permissions: readonly Permission[];
   /**
    * The properties the caller may work with in the active organization.
@@ -72,7 +75,7 @@ export class AccessContextService {
       where: organizationId
         ? { userId, organizationId, status: MemberStatus.ACTIVE }
         : { userId, status: MemberStatus.ACTIVE },
-      select: { role: true, organizationId: true, propertyIds: true },
+      select: { role: true, organizationId: true, propertyIds: true, grantedPermissions: true },
     });
     const role = membership?.role ?? null;
     // A custom role is read from the membership's own organization, so a
@@ -85,7 +88,12 @@ export class AccessContextService {
       role,
       roleName: roleNameOf(role, customRoles),
       audience: audienceOf(role),
-      permissions: isActiveHere ? permissionsOf(role, toCustomRoleMap(customRoles)) : [],
+      permissions: isActiveHere
+        ? [
+            ...permissionsOf(role, toCustomRoleMap(customRoles)),
+            ...grantedPermissionsOf(role, membership?.grantedPermissions ?? []),
+          ]
+        : [],
       propertyScope: isActiveHere ? PropertyScope.forMember(role, membership?.propertyIds ?? []) : PropertyScope.NONE,
     };
   }

@@ -16,6 +16,7 @@ describe('ParkingSessionsService', () => {
   const client = {
     vehicleType: { findFirst: jest.fn() },
     ratePlan: { findFirst: jest.fn() },
+    parkingPass: { findFirst: jest.fn() },
     parkingSession: {
       create: jest.fn(),
       findFirst: jest.fn(),
@@ -57,7 +58,21 @@ describe('ParkingSessionsService', () => {
     vehicleType: { id: 'veh-1', name: 'Car' },
     entryAttendant: { name: 'Ana Reyes' },
     exitAttendant: null,
+    passId: null as string | null,
   };
+
+  const PASS_ID = '0f5b2c1e-6a55-4a53-9a0e-2f7b3a1f7d11';
+  const passStay = { ...openSession, passId: PASS_ID };
+
+  /** Paid through 7 Sep 2026, Manila, with no grace days. */
+  const passCover = (overrides: Record<string, unknown> = {}) => ({
+    propertyId: 'prop-1',
+    plateKey: 'ABC1234',
+    paidUntil: new Date('2026-09-07T00:00:00Z'),
+    endedAt: null,
+    property: { parkingPassSettings: { graceDays: 0 } },
+    ...overrides,
+  });
 
   const hourlyPlan = {
     id: 'plan-1',
@@ -80,7 +95,7 @@ describe('ParkingSessionsService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    shifts.requireOpenShift.mockResolvedValue({ id: 'shift-1', terminalId: 'term-1' });
+    shifts.requireOpenShift.mockResolvedValue({ id: 'shift-1', terminalId: 'term-1', propertyId: 'prop-1' });
     parkingRules.getParkingRules.mockResolvedValue(rules);
     client.ratePlan.findFirst.mockResolvedValue(hourlyPlan);
   });
@@ -149,6 +164,63 @@ describe('ParkingSessionsService', () => {
           ATTENDANT,
         ),
       ).rejects.toBeInstanceOf(NotFoundException);
+      expect(client.parkingSession.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('entry on a monthly pass', () => {
+    const enter = (plateNumber = 'abc-1234') =>
+      service.openSession({ shiftId: 'shift-1', vehicleTypeId: 'veh-1', plateNumber, passId: PASS_ID }, ATTENDANT);
+
+    beforeEach(() => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-09-07T02:00:00Z'));
+      client.vehicleType.findFirst.mockResolvedValue({ id: 'veh-1', isArchived: false });
+      client.parkingSession.create.mockResolvedValue(passStay);
+      client.parkingPass.findFirst.mockResolvedValue(passCover());
+    });
+    afterEach(() => jest.useRealTimers());
+
+    it('links the stay to the pass and returns it', async () => {
+      const result = await enter();
+
+      const [[{ data }]] = client.parkingSession.create.mock.calls as [[{ data: { passId: string } }]];
+      expect(data.passId).toBe(PASS_ID);
+      expect(result.passId).toBe(PASS_ID);
+    });
+
+    it('still takes an entry with no pass, without looking one up', async () => {
+      client.parkingSession.create.mockResolvedValue(openSession);
+
+      const result = await service.openSession(
+        { shiftId: 'shift-1', vehicleTypeId: 'veh-1', plateNumber: 'ABC 1234' },
+        ATTENDANT,
+      );
+
+      expect(result.passId).toBeNull();
+      expect(client.parkingPass.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('covers the last grace day in Manila, and not the day after', async () => {
+      const graced = passCover({ property: { parkingPassSettings: { graceDays: 2 } } });
+      client.parkingPass.findFirst.mockResolvedValue(graced);
+
+      jest.setSystemTime(new Date('2026-09-09T15:59:00Z'));
+      await expect(enter()).resolves.toMatchObject({ passId: PASS_ID });
+
+      jest.setSystemTime(new Date('2026-09-09T16:00:00Z'));
+      await expect(enter()).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it.each([
+      ['an unknown pass', null],
+      ['a pass at another property', passCover({ propertyId: 'prop-2' })],
+      ['an ended pass', passCover({ endedAt: new Date('2026-09-01T00:00:00Z') })],
+      ['a pass on another plate', passCover({ plateKey: 'XYZ999' })],
+      ['a lapsed pass', passCover({ paidUntil: new Date('2026-09-06T00:00:00Z') })],
+    ])('answers 409 and creates no stay for %s', async (_case, pass) => {
+      client.parkingPass.findFirst.mockResolvedValue(pass);
+
+      await expect(enter()).rejects.toBeInstanceOf(ConflictException);
       expect(client.parkingSession.create).not.toHaveBeenCalled();
     });
   });
@@ -367,6 +439,97 @@ describe('ParkingSessionsService', () => {
         service.payExit('sess-1', { shiftId: 'shift-1', amountTendered: 200 }, ATTENDANT),
       ).rejects.toBeInstanceOf(ConflictException);
       expect(client.parkingSession.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('exit on a monthly pass', () => {
+    const paidData = () => {
+      const [[call]] = client.parkingSession.updateMany.mock.calls as [
+        [{ data: Record<string, unknown> & { feeAmount: Prisma.Decimal; changeGiven: Prisma.Decimal } }],
+      ];
+      return call.data;
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-09-07T04:30:00Z'));
+      client.parkingSession.findFirst.mockResolvedValue(passStay);
+      client.parkingSession.updateMany.mockResolvedValue({ count: 1 });
+      client.parkingSession.findFirstOrThrow.mockResolvedValue(passStay);
+      client.parkingPass.findFirst.mockResolvedValue(passCover());
+    });
+    afterEach(() => jest.useRealTimers());
+
+    it('quotes a covered stay at zero, with no rate plan', async () => {
+      await expect(service.previewFee('sess-1', {})).resolves.toMatchObject({
+        stayMinutes: 150,
+        billedMinutes: 0,
+        graceMinutes: 0,
+        ratePlanId: null,
+        ratePlanName: null,
+        feeAmount: '0.00',
+        passId: PASS_ID,
+      });
+    });
+
+    it('needs no rate plan or price, and ignores a chosen plan', async () => {
+      parkingRules.getParkingRules.mockResolvedValue({ ...rules, defaultTransientRatePlanId: null });
+
+      await expect(service.previewFee('sess-1', { ratePlanId: 'plan-2' })).resolves.toMatchObject({
+        feeAmount: '0.00',
+      });
+      expect(client.ratePlan.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('closes a covered stay as paid with a zero fee and no cash', async () => {
+      await service.payExit('sess-1', { shiftId: 'shift-1', amountTendered: 0 }, ATTENDANT);
+
+      const data = paidData();
+      expect(data).toMatchObject({
+        status: ParkingSessionStatus.PAID,
+        ratePlanId: null,
+        ratePlanName: null,
+        billedMinutes: 0,
+        exitShiftId: 'shift-1',
+      });
+      expect(data.feeAmount.toFixed(2)).toBe('0.00');
+      expect(data.changeGiven.toFixed(2)).toBe('0.00');
+    });
+
+    it.each([
+      ['lapsed', passCover({ paidUntil: new Date('2026-09-06T00:00:00Z') })],
+      ['ended', passCover({ endedAt: new Date('2026-09-07T03:00:00Z') })],
+    ])('charges the normal rate once the pass has %s, and still says it is a pass stay', async (_case, pass) => {
+      client.parkingPass.findFirst.mockResolvedValue(pass);
+
+      await expect(service.previewFee('sess-1', {})).resolves.toMatchObject({
+        billedMinutes: 135,
+        ratePlanName: 'Hourly',
+        feeAmount: '150.00',
+        passId: PASS_ID,
+      });
+      await expect(
+        service.payExit('sess-1', { shiftId: 'shift-1', amountTendered: 0 }, ATTENDANT),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(client.parkingSession.updateMany).not.toHaveBeenCalled();
+
+      await service.payExit('sess-1', { shiftId: 'shift-1', amountTendered: 200 }, ATTENDANT);
+      expect(paidData().feeAmount.toFixed(2)).toBe('150.00');
+    });
+
+    it('reads the exit day on the Manila clock', async () => {
+      // 11:59 PM on 7 Sep in Manila, then midnight.
+      jest.setSystemTime(new Date('2026-09-07T15:59:00Z'));
+      await expect(service.previewFee('sess-1', {})).resolves.toMatchObject({ feeAmount: '0.00' });
+
+      jest.setSystemTime(new Date('2026-09-07T16:00:00Z'));
+      await expect(service.previewFee('sess-1', {})).resolves.toMatchObject({ ratePlanName: 'Hourly' });
+    });
+
+    it('covers the exit again after a renewal', async () => {
+      client.parkingPass.findFirst.mockResolvedValue(passCover({ paidUntil: new Date('2026-10-07T00:00:00Z') }));
+      jest.setSystemTime(new Date('2026-09-20T04:30:00Z'));
+
+      await expect(service.previewFee('sess-1', {})).resolves.toMatchObject({ feeAmount: '0.00' });
     });
   });
 });

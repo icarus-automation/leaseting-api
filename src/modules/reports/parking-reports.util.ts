@@ -8,6 +8,7 @@ import { manilaTimestampLabel } from './report-format.util';
 const ZERO = new Prisma.Decimal(0);
 
 const UNASSIGNED = 'unassigned';
+const MONTHLY_PASS = 'monthly-pass';
 
 
 export interface PaidExit {
@@ -26,6 +27,7 @@ export interface PaidExit {
   shiftId: string | null;
   shiftOpenedAt: Date | null;
   ratePlanName: string | null;
+  passId: string | null;
 }
 
 export type ParkingRevenueGrouping =
@@ -136,11 +138,15 @@ const vehicleTypeKey = (exit: PaidExit): GroupKey => ({
   sublabel: null,
 });
 
-const ratePlanKey = (exit: PaidExit): GroupKey => ({
-  key: exit.ratePlanName ?? UNASSIGNED,
-  label: exit.ratePlanName ?? 'Rate plan not recorded',
-  sublabel: null,
-});
+/** An exit its pass covered was priced by no rate plan. */
+const ratePlanKey = (exit: PaidExit): GroupKey => {
+  if (!exit.ratePlanName && exit.passId) return { key: MONTHLY_PASS, label: 'Monthly pass', sublabel: null };
+  return {
+    key: exit.ratePlanName ?? UNASSIGNED,
+    label: exit.ratePlanName ?? 'Rate plan not recorded',
+    sublabel: null,
+  };
+};
 
 const shiftKey = (exit: PaidExit): GroupKey =>
   exit.shiftId && exit.shiftOpenedAt

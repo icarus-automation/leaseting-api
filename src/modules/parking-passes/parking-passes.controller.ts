@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Inject, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
@@ -10,12 +10,15 @@ import { RequirePermission } from '../../core/auth/require-permission.decorator'
 import { ChangeParkingPassPlateDTO } from './dto/change-parking-pass-plate.dto';
 import { CheckParkingPassDTO, FilterParkingPassesDTO } from './dto/filter-parking-passes.dto';
 import { EndParkingPassDTO } from './dto/end-parking-pass.dto';
+import { CheckParkingPassCardDTO, LinkParkingPassCardDTO } from './dto/parking-pass-card.dto';
 import { RefundParkingPassPaymentDTO } from './dto/refund-parking-pass-payment.dto';
 import { RenewParkingPassDTO } from './dto/renew-parking-pass.dto';
 import { ReplaceParkingPassPricesDTO } from './dto/replace-parking-pass-prices.dto';
 import { SellParkingPassDTO } from './dto/sell-parking-pass.dto';
 import { SetParkingPassAutoRenewDTO } from './dto/set-parking-pass-auto-renew.dto';
 import {
+  CardCheckResponse,
+  ParkingPassCardResponse,
   ParkingPassPricesResponse,
   ParkingPassRefundResponse,
   ParkingPassResponse,
@@ -60,6 +63,15 @@ export class ParkingPassesController {
     return this.passes.checkParkingPass(await this.actor(session), query.propertyId, query.plate);
   }
 
+  @Get('card-check')
+  @AllowAudience('parking')
+  async checkParkingPassCard(
+    @Session() session: UserSession,
+    @Query() query: CheckParkingPassCardDTO,
+  ): Promise<CardCheckResponse> {
+    return this.passes.checkParkingPassCard(await this.actor(session), query.propertyId, query.cardUid);
+  }
+
   @Get()
   @RequirePermission('parking:view')
   async getParkingPasses(@Query() query: FilterParkingPassesDTO): Promise<ParkingPassResponse[]> {
@@ -80,6 +92,27 @@ export class ParkingPassesController {
     @Body() body: ChangeParkingPassPlateDTO,
   ): Promise<ParkingPassResponse> {
     return this.passes.changeParkingPassPlate(await this.actor(session), id, body);
+  }
+
+  /** The terminal links cards, so the parking audience is let in. The permission still decides. */
+  @Put(':id/card')
+  @AllowAudience('parking')
+  @RequirePermission('parking_passes:administer')
+  async linkParkingPassCard(
+    @Session() session: UserSession,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: LinkParkingPassCardDTO,
+  ): Promise<ParkingPassCardResponse> {
+    return this.passes.linkParkingPassCard(await this.actor(session), id, body);
+  }
+
+  @Delete(':id/card')
+  @RequirePermission('parking_passes:administer')
+  async unlinkParkingPassCard(
+    @Session() session: UserSession,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<ParkingPassResponse> {
+    return this.passes.unlinkParkingPassCard(await this.actor(session), id);
   }
 
   @Post(':id/end')

@@ -30,6 +30,7 @@ const exit = (overrides: Partial<PaidExit> = {}): PaidExit => ({
   shiftId: 'shift-1',
   shiftOpenedAt: manila(3, 6),
   ratePlanName: 'Hourly',
+  passId: null,
   ...overrides,
 });
 
@@ -143,6 +144,21 @@ describe('parking-reports.util', () => {
       expect(rows.reduce((sum, row) => sum + Number(row.collected), 0).toFixed(2)).toBe(
         report.totals.collected,
       );
+    });
+
+    it('names an exit a monthly pass covered, and a lapsed one by the plan that priced it', () => {
+      const report = buildParkingRevenueReport(
+        [
+          exit({ id: 's1', ratePlanName: null, passId: 'pass-1', feeAmount: new Prisma.Decimal('0.00') }),
+          exit({ id: 's2', ratePlanName: 'Hourly', passId: 'pass-1', feeAmount: new Prisma.Decimal('50.00') }),
+        ],
+        WINDOW,
+      );
+
+      expect(report.breakdowns['rate-plan'].map((row) => [row.label, row.collected])).toEqual([
+        ['Hourly', '50.00'],
+        ['Monthly pass', '0.00'],
+      ]);
     });
 
     it('reads the period forwards by day and by cash everywhere else', () => {

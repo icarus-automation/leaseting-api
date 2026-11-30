@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { ParkingSessionStatus, Prisma } from '@prisma/client';
 
 import { claimExclusiveUpdate } from '../../common/utils/claim-exclusive-update.util';
+import { dateOnlyToday, manilaDateOnly } from '../../common/utils/date.util';
 import { ParkingFeePlan, computeParkingFee } from './parking-fee.util';
 import {
   generateTicketCode,
@@ -9,6 +10,7 @@ import {
 } from './parking-ticket-code.util';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { passCovers, plateMatchKey } from '../parking-passes/parking-pass.util';
 import { ParkingRulesService } from '../parking-rules/parking-rules.service';
 import { CreateParkingSessionDTO } from './dto/create-parking-session.dto';
 import { ExitParkingSessionDTO } from './dto/exit-parking-session.dto';
@@ -37,6 +39,8 @@ export interface ParkingSessionResponse {
   entryAttendantDisplayName: string;
   exitShiftId: string | null;
   exitAttendantDisplayName: string | null;
+  /** Set on a monthly pass stay, whatever it ends up costing. */
+  passId: string | null;
 }
 
 export interface ParkingFeeQuote {
@@ -50,9 +54,22 @@ export interface ParkingFeeQuote {
   stayMinutes: number;
   billedMinutes: number;
   graceMinutes: number;
-  ratePlanId: string;
-  ratePlanName: string;
+  /** Null with the name when a pass covers the stay: no rate plan priced it. */
+  ratePlanId: string | null;
+  ratePlanName: string | null;
   feeAmount: string;
+  /** Set on a monthly pass stay, whatever it costs. */
+  passId: string | null;
+}
+
+interface PricedStay {
+  exitAt: Date;
+  stayMinutes: number;
+  billedMinutes: number;
+  graceMinutes: number;
+  ratePlanId: string | null;
+  ratePlanName: string | null;
+  feeAmount: Prisma.Decimal;
 }
 
 const sessionInclude = {
@@ -74,6 +91,24 @@ const ratePlanInclude = {
     },
   },
   overtimeAmounts: { select: { vehicleTypeId: true, amount: true } },
+} as const;
+
+const passCoverSelect = {
+  propertyId: true,
+  plateKey: true,
+  paidUntil: true,
+  endedAt: true,
+  property: { select: { parkingPassSettings: { select: { graceDays: true } } } },
+} satisfies Prisma.ParkingPassSelect;
+
+type PassCover = Prisma.ParkingPassGetPayload<{ select: typeof passCoverSelect }>;
+
+/** Why a pass cannot let a vehicle in, worded for the guard. */
+const PASS_ENTRY_MESSAGES = {
+  notFound: 'No monthly pass was found at this property. Check the plate again.',
+  ended: 'This monthly pass has ended. Check the plate again.',
+  otherPlate: 'This monthly pass is for another plate. Check the plate again.',
+  lapsed: 'This monthly pass has lapsed. Check the plate again.',
 } as const;
 
 const TICKET_CODE_ATTEMPTS = 5;
@@ -107,6 +142,7 @@ export class ParkingSessionsService {
 
     const plateNumber = normalizePlate(body.plateNumber);
     if (!plateNumber) throw new BadRequestException('Enter a plate number');
+    if (body.passId) await this.assertPassCoversEntry(body.passId, shift.propertyId, plateNumber);
 
     for (let attempt = 1; attempt <= TICKET_CODE_ATTEMPTS; attempt += 1) {
       try {
@@ -119,6 +155,7 @@ export class ParkingSessionsService {
             vehicleTypeId: body.vehicleTypeId,
             entryShiftId: shift.id,
             entryAttendantId: attendantId,
+            passId: body.passId ?? null,
           },
           include: sessionInclude,
         });
@@ -180,6 +217,7 @@ export class ParkingSessionsService {
       ratePlanId: priced.ratePlanId,
       ratePlanName: priced.ratePlanName,
       feeAmount: priced.feeAmount.toFixed(2),
+      passId: session.passId,
     };
   }
 
@@ -227,19 +265,28 @@ export class ParkingSessionsService {
     return this.toSessionResponse(paid);
   }
 
+  /** A stay its pass still covers has no fee and needs no rate plan. Every other stay takes the normal rate. */
   private async priceStay(
     session: SessionWithContext,
     exitAt: Date,
     ratePlanIdOverride?: string,
-  ): Promise<{
-    exitAt: Date;
-    stayMinutes: number;
-    billedMinutes: number;
-    graceMinutes: number;
-    ratePlanId: string;
-    ratePlanName: string;
-    feeAmount: Prisma.Decimal;
-  }> {
+  ): Promise<PricedStay> {
+    const stayMinutes = Math.max(
+      0,
+      Math.floor((exitAt.getTime() - session.entryAt.getTime()) / MINUTE_MS),
+    );
+    if (session.passId && (await this.isCoveredByPass(session.passId, exitAt))) {
+      return {
+        exitAt,
+        stayMinutes,
+        billedMinutes: 0,
+        graceMinutes: 0,
+        ratePlanId: null,
+        ratePlanName: null,
+        feeAmount: new Prisma.Decimal(0),
+      };
+    }
+
     const rules = await this.parkingRules.getParkingRules();
     const ratePlanId = ratePlanIdOverride ?? rules.defaultTransientRatePlanId;
     if (!ratePlanId) {
@@ -281,11 +328,6 @@ export class ParkingSessionsService {
       );
     }
 
-    const stayMinutes = Math.max(
-      0,
-      Math.floor((exitAt.getTime() - session.entryAt.getTime()) / MINUTE_MS),
-    );
-
     return {
       exitAt,
       stayMinutes,
@@ -295,6 +337,22 @@ export class ParkingSessionsService {
       ratePlanName: plan.name,
       feeAmount: new Prisma.Decimal(fee.toFixed(2)),
     };
+  }
+
+  /** The pass was checked a moment ago; a 409 here means it does not fit this entry after all. */
+  private async assertPassCoversEntry(passId: string, propertyId: string, plateNumber: string): Promise<void> {
+    const pass = await this.findPassCover(passId);
+    const problem = passEntryProblem(pass, propertyId, plateNumber, dateOnlyToday());
+    if (problem) throw new ConflictException(problem);
+  }
+
+  private async isCoveredByPass(passId: string, at: Date): Promise<boolean> {
+    const pass = await this.findPassCover(passId);
+    return pass !== null && pass.endedAt === null && coversDay(pass, new Date(manilaDateOnly(at)));
+  }
+
+  private async findPassCover(passId: string): Promise<PassCover | null> {
+    return this.tenantPrisma.client.parkingPass.findFirst({ where: { id: passId }, select: passCoverSelect });
   }
 
   private async requireOpenSession(id: string): Promise<SessionWithContext> {
@@ -336,8 +394,26 @@ export class ParkingSessionsService {
       entryAttendantDisplayName: session.entryAttendant.name,
       exitShiftId: session.exitShiftId,
       exitAttendantDisplayName: session.exitAttendant?.name ?? null,
+      passId: session.passId,
     };
   }
+}
+
+function coversDay(pass: PassCover, day: Date): boolean {
+  return passCovers(pass.paidUntil, pass.property.parkingPassSettings?.graceDays ?? 0, day);
+}
+
+function passEntryProblem(
+  pass: PassCover | null,
+  propertyId: string,
+  plateNumber: string,
+  today: Date,
+): string | null {
+  if (!pass || pass.propertyId !== propertyId) return PASS_ENTRY_MESSAGES.notFound;
+  if (pass.endedAt) return PASS_ENTRY_MESSAGES.ended;
+  if (pass.plateKey !== plateMatchKey(plateNumber)) return PASS_ENTRY_MESSAGES.otherPlate;
+  if (!coversDay(pass, today)) return PASS_ENTRY_MESSAGES.lapsed;
+  return null;
 }
 
 function toFeeAmount(row: { vehicleTypeId: string; amount: Prisma.Decimal }) {

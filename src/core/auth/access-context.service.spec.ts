@@ -28,7 +28,7 @@ describe('AccessContextService', () => {
     });
     expect(prisma.member.findFirst).toHaveBeenCalledWith({
       where: { userId: 'user-1', organizationId: 'org-1', status: 'ACTIVE' },
-      select: { role: true, organizationId: true, propertyIds: true },
+      select: { role: true, organizationId: true, propertyIds: true, grantedPermissions: true },
     });
     // A system role needs no custom role lookup.
     expect(prisma.organizationRole.findMany).not.toHaveBeenCalled();
@@ -119,7 +119,7 @@ describe('AccessContextService', () => {
     });
     expect(prisma.member.findFirst).toHaveBeenCalledWith({
       where: { userId: 'user-1', status: 'ACTIVE' },
-      select: { role: true, organizationId: true, propertyIds: true },
+      select: { role: true, organizationId: true, propertyIds: true, grantedPermissions: true },
     });
   });
 
@@ -141,6 +141,30 @@ describe('AccessContextService', () => {
       audience: 'parking',
       permissions: [],
     });
+  });
+
+  it('adds the codes given to an attendant, and only those an attendant may hold', async () => {
+    prisma.member.findFirst.mockResolvedValue({
+      role: 'parking_attendant',
+      organizationId: 'org-1',
+      grantedPermissions: ['parking_passes:administer', 'payments:void'],
+    });
+
+    await expect(service.resolve(requestFor('org-1') as never)).resolves.toMatchObject({
+      audience: 'parking',
+      permissions: ['parking_passes:administer'],
+    });
+    await expect(service.resolve(requestFor() as never)).resolves.toMatchObject({ permissions: [] });
+  });
+
+  it('ignores codes stored on a membership that is not an attendant', async () => {
+    prisma.member.findFirst.mockResolvedValue({
+      role: 'resident',
+      organizationId: 'org-1',
+      grantedPermissions: ['parking_passes:administer'],
+    });
+
+    await expect(service.resolve(requestFor('org-1') as never)).resolves.toMatchObject({ permissions: [] });
   });
 
   describe('a member deactivated in one organization', () => {

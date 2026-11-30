@@ -22,6 +22,7 @@ import { inferPassPaymentMethod } from '../payment-destinations/payment-method.r
 import { ChangeParkingPassPlateDTO } from './dto/change-parking-pass-plate.dto';
 import { EndParkingPassDTO } from './dto/end-parking-pass.dto';
 import { FilterParkingPassesDTO } from './dto/filter-parking-passes.dto';
+import { LinkParkingPassCardDTO } from './dto/parking-pass-card.dto';
 import { PassPaymentFieldsDTO } from './dto/pass-payment-fields.dto';
 import { RefundParkingPassPaymentDTO } from './dto/refund-parking-pass-payment.dto';
 import { RenewParkingPassDTO } from './dto/renew-parking-pass.dto';
@@ -128,13 +129,14 @@ export interface ParkingPassResponse {
   autoRenew: boolean;
   endedAt: Date | null;
   endReason: string | null;
+  /** UID of the linked NFC card, or null. */
+  cardUid: string | null;
   payments: ParkingPassPaymentResponse[];
   /** Unpaid PARKING_PASS bills, oldest due first. */
   openBills: ParkingPassBillResponse[];
 }
 
-export interface PlateCheckResponse {
-  plateKey: string;
+interface PassCheck {
   reason: PlateCheckReason;
   valid: boolean;
   passId: string | null;
@@ -142,8 +144,24 @@ export interface PlateCheckResponse {
   paidUntil: string | null;
 }
 
+export interface PlateCheckResponse extends PassCheck {
+  plateKey: string;
+}
+
+export interface CardCheckResponse extends PassCheck {
+  cardUid: string;
+  /** The plate on the pass, which the terminal sends as the entry's plate. */
+  plateDisplay: string | null;
+}
+
+export interface ParkingPassCardResponse {
+  passId: string;
+  cardUid: string;
+}
+
 const DUPLICATE_PLATE = 'This plate already has a pass at this property.';
 const PASS_ENDED = 'This pass has ended.';
+const CARD_ON_ANOTHER_PASS = 'This card is already on another pass.';
 /** The month's money sits on its bill's payments, and bills have no credit or adjustment yet. */
 export const BILL_PAID_REFUND_UNSUPPORTED = {
   error: 'Conflict',
@@ -182,6 +200,16 @@ const passInclude = {
 } satisfies Prisma.ParkingPassInclude;
 
 type PassRow = Prisma.ParkingPassGetPayload<{ include: typeof passInclude }>;
+
+const passCheckSelect = {
+  id: true,
+  plateDisplay: true,
+  holderName: true,
+  paidUntil: true,
+  property: { select: { parkingPassSettings: { select: { graceDays: true } } } },
+} satisfies Prisma.ParkingPassSelect;
+
+type PassCheckRow = Prisma.ParkingPassGetPayload<{ select: typeof passCheckSelect }>;
 
 interface HolderLink {
   leaseId: string | null;
@@ -303,26 +331,25 @@ export class ParkingPassesService {
     const plateKey = this.requirePlateKey(plate);
     const pass = await this.tenantPrisma.client.parkingPass.findFirst({
       where: { propertyId, plateKey, endedAt: null },
-      select: {
-        id: true,
-        holderName: true,
-        paidUntil: true,
-        property: { select: { parkingPassSettings: { select: { graceDays: true } } } },
-      },
+      select: passCheckSelect,
     });
-    const reason = plateCheckReason(
-      pass ? { paidUntil: pass.paidUntil } : null,
-      pass?.property.parkingPassSettings?.graceDays ?? 0,
-      today,
-    );
-    return {
-      plateKey,
-      reason,
-      valid: reason === 'valid',
-      passId: pass?.id ?? null,
-      holderName: pass?.holderName ?? null,
-      paidUntil: pass ? dayIso(pass.paidUntil) : null,
-    };
+    return { plateKey, ...toPassCheck(pass, today) };
+  }
+
+  /** The open pass at this property that a tapped card is linked to. An unknown card is `none`, not a 404. */
+  async checkParkingPassCard(
+    actor: PassActor,
+    propertyId: string,
+    cardUid: string,
+    today = dateOnlyToday(),
+  ): Promise<CardCheckResponse> {
+    this.assertCanCheck(actor);
+    await this.propertyScope.assertProperty(propertyId);
+    const pass = await this.tenantPrisma.client.parkingPass.findFirst({
+      where: { propertyId, cardUid, endedAt: null },
+      select: passCheckSelect,
+    });
+    return { cardUid, plateDisplay: pass?.plateDisplay ?? null, ...toPassCheck(pass, today) };
   }
 
   /** A linked pass starts with auto-renew on, and its next month's bill is raised in the same transaction. */
@@ -466,7 +493,66 @@ export class ParkingPassesService {
     }
   }
 
-  /** Ending cancels the pass's unpaid bills. One with payments or a submission stays open for review. */
+  /**
+   * Links a card and replaces the one the pass had. The unique index on the organization
+   * and card keeps a card on one pass, also when two terminals link it at once.
+   */
+  async linkParkingPassCard(
+    actor: PassActor,
+    id: string,
+    body: LinkParkingPassCardDTO,
+  ): Promise<ParkingPassCardResponse> {
+    const pass = await this.requirePass(id);
+    const { cardUid } = body;
+    try {
+      await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+        await lockParkingPass(tx, pass.id);
+        const current = await tx.parkingPass.findUniqueOrThrow({
+          where: { id: pass.id },
+          select: { cardUid: true, endedAt: true },
+        });
+        if (current.endedAt) throw new ConflictException(PASS_ENDED);
+        if (current.cardUid === cardUid) return;
+        await tx.parkingPass.update({ where: { id: pass.id }, data: { cardUid } });
+        await this.audit.record(tx, {
+          organizationId: this.tenantPrisma.organizationId,
+          action: AuditAction.PARKING_PASS_CARD_LINKED,
+          actor: this.auditActor(actor),
+          target: { type: AuditTargetType.PARKING_PASS, id: pass.id, label: pass.plateDisplay },
+          before: { cardUid: current.cardUid },
+          after: { cardUid },
+        });
+      });
+    } catch (error) {
+      throw mapPrismaWriteError(error, CARD_ON_ANOTHER_PASS);
+    }
+    return { passId: pass.id, cardUid };
+  }
+
+  /** A pass with no card is returned as it is. */
+  async unlinkParkingPassCard(actor: PassActor, id: string, today = dateOnlyToday()): Promise<ParkingPassResponse> {
+    const pass = await this.requirePass(id);
+    const updated = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      await lockParkingPass(tx, pass.id);
+      const current = await tx.parkingPass.findUniqueOrThrow({ where: { id: pass.id }, include: passInclude });
+      if (!current.cardUid) return current;
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.PARKING_PASS_CARD_UNLINKED,
+        actor: this.auditActor(actor),
+        target: { type: AuditTargetType.PARKING_PASS, id: pass.id, label: current.plateDisplay },
+        before: { cardUid: current.cardUid },
+        after: { cardUid: null },
+      });
+      return tx.parkingPass.update({ where: { id: pass.id }, data: { cardUid: null }, include: passInclude });
+    });
+    return toPassResponse(updated, today);
+  }
+
+  /**
+   * Ending unlinks the pass's card, so the card can go on another pass, and cancels its
+   * unpaid bills. One with payments or a submission stays open for review.
+   */
   async endParkingPass(actor: PassActor, id: string, body: EndParkingPassDTO, today = dateOnlyToday()): Promise<ParkingPassResponse> {
     const pass = await this.requirePass(id);
     if (pass.endedAt) throw new ConflictException(PASS_ENDED);
@@ -478,7 +564,7 @@ export class ParkingPassesService {
       if (current.endedAt) throw new ConflictException(PASS_ENDED);
       await tx.parkingPass.update({
         where: { id: pass.id },
-        data: { endedAt, endReason: reason, endedById: actor.id },
+        data: { endedAt, endReason: reason, endedById: actor.id, cardUid: null },
       });
       const bills = await syncParkingPassBills(tx, pass.id, today);
       await this.audit.record(tx, {
@@ -486,7 +572,7 @@ export class ParkingPassesService {
         action: AuditAction.PARKING_PASS_ENDED,
         actor: this.auditActor(actor),
         target: { type: AuditTargetType.PARKING_PASS, id: pass.id, label: pass.plateDisplay },
-        before: { endedAt: null },
+        before: { endedAt: null, ...(pass.cardUid && { cardUid: pass.cardUid }) },
         after: {
           endedAt: endedAt.toISOString(),
           endReason: reason,
@@ -733,6 +819,17 @@ export class ParkingPassesService {
   }
 }
 
+function toPassCheck(pass: PassCheckRow | null, today: Date): PassCheck {
+  const reason = plateCheckReason(pass, pass?.property.parkingPassSettings?.graceDays ?? 0, today);
+  return {
+    reason,
+    valid: reason === 'valid',
+    passId: pass?.id ?? null,
+    holderName: pass?.holderName ?? null,
+    paidUntil: pass ? dayIso(pass.paidUntil) : null,
+  };
+}
+
 function toPassResponse(row: PassRow, today: Date): ParkingPassResponse {
   const graceDays = row.property.parkingPassSettings?.graceDays ?? 0;
   const valid = row.endedAt === null && passCovers(row.paidUntil, graceDays, today);
@@ -755,6 +852,7 @@ function toPassResponse(row: PassRow, today: Date): ParkingPassResponse {
     autoRenew: linked && row.autoRenew,
     endedAt: row.endedAt,
     endReason: row.endReason,
+    cardUid: row.cardUid,
     payments: row.payments.map((payment) => {
       const refunded = payment.refunds.reduce((sum, refund) => sum.add(refund.amount), ZERO);
       return {

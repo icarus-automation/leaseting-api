@@ -273,7 +273,7 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
   'parking_passes:administer': {
     group: 'parking',
     label: 'Administer parking passes',
-    description: 'Change a pass plate, end a pass, and refund a pass payment.',
+    description: 'Change a pass plate or card, end a pass, and refund a pass payment.',
     scopable: true,
     grantable: true,
   },
@@ -408,6 +408,18 @@ const MEMBER_PERMISSIONS: readonly Permission[] = [
   'members:view',
   'roles:view',
 ];
+
+/**
+ * What one parking attendant's account may be given. Their role grants nothing, and
+ * AudienceGuard still keeps them off every route that does not allow the parking audience.
+ */
+export const PARKING_ATTENDANT_PERMISSIONS: readonly Permission[] = ['parking_passes:administer'];
+
+/** The codes stored on a membership that count: only an attendant takes any. */
+export function grantedPermissionsOf(role: string | null | undefined, stored: readonly string[]): Permission[] {
+  if (role !== PARKING_ATTENDANT_ROLE) return [];
+  return PARKING_ATTENDANT_PERMISSIONS.filter((code) => stored.includes(code));
+}
 
 type MutableStatement = Record<string, string[]>;
 

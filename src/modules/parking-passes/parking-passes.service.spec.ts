@@ -1,15 +1,19 @@
-import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { AuditAction, AuditTargetType, PaymentMethod, Prisma } from '@prisma/client';
 import { Reflector } from '@nestjs/core';
 
+import { ALLOWED_AUDIENCES_KEY } from '../../core/auth/allow-audience.decorator';
 import { readRouteAccess } from '../../core/auth/permission.guard';
-import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
+import { limitedTo, propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 import { collectRoutes } from '../../core/auth/route-inventory';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { AuditEventsService } from '../audit-events/audit-events.service';
 import { destinationResponse, paymentDestinationsServiceFor } from '../payment-destinations/payment-destinations.fixture';
 import { PAYMENT_METHOD_ERRORS } from '../payment-destinations/payment-method.rules';
+import { CheckParkingPassCardDTO, LinkParkingPassCardDTO } from './dto/parking-pass-card.dto';
 import { ParkingPassPaymentsController, ParkingPassesController } from './parking-passes.controller';
 import { ParkingPassesService, PassActor } from './parking-passes.service';
 
@@ -107,6 +111,7 @@ function passRow(overrides: Record<string, unknown> = {}) {
     paidUntil,
     endedAt: null,
     endReason: null,
+    cardUid: null,
     property: { id: propertyId, name: 'Brickstone', parkingPassSettings: { graceDays: 0 } },
     vehicleType: { id: carId, name: 'Car' },
     payments: [],
@@ -183,6 +188,207 @@ describe('ParkingPassesService', () => {
       });
       const graced = await service.checkParkingPass(admin, propertyId, 'ABC123', new Date('2026-03-01T00:00:00.000Z'));
       expect(graced.reason).toBe('valid');
+    });
+  });
+
+  describe('checkParkingPassCard', () => {
+    const cardUid = '490FA779';
+    const afterPaidUntil = new Date('2026-03-01T00:00:00.000Z');
+
+    beforeEach(() => db.parkingPass.findFirst.mockResolvedValue(passRow({ cardUid })));
+
+    it('answers a valid card with its pass and the plate to enter', async () => {
+      await expect(service.checkParkingPassCard(attendant, propertyId, cardUid, today)).resolves.toEqual({
+        cardUid,
+        reason: 'valid',
+        valid: true,
+        passId: 'pass-1',
+        plateDisplay: 'ABC-123',
+        holderName: 'Ada',
+        paidUntil: '2026-02-28',
+      });
+      expect(db.parkingPass.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { propertyId, cardUid, endedAt: null } }),
+      );
+    });
+
+    it('answers a lapsed pass with the same details, and stays valid through grace', async () => {
+      await expect(
+        service.checkParkingPassCard(attendant, propertyId, cardUid, afterPaidUntil),
+      ).resolves.toMatchObject({ reason: 'lapsed', valid: false, passId: 'pass-1', plateDisplay: 'ABC-123' });
+
+      db.parkingPass.findFirst.mockResolvedValue(
+        passRow({ cardUid, property: { parkingPassSettings: { graceDays: 1 } } }),
+      );
+      await expect(
+        service.checkParkingPassCard(attendant, propertyId, cardUid, afterPaidUntil),
+      ).resolves.toMatchObject({ reason: 'valid', valid: true });
+    });
+
+    it('answers an unknown card with none, not a 404', async () => {
+      db.parkingPass.findFirst.mockResolvedValue(null);
+
+      await expect(service.checkParkingPassCard(attendant, propertyId, cardUid, today)).resolves.toEqual({
+        cardUid,
+        reason: 'none',
+        valid: false,
+        passId: null,
+        plateDisplay: null,
+        holderName: null,
+        paidUntil: null,
+      });
+    });
+
+    it('refuses a property outside the attendant, and staff who may not see passes', async () => {
+      const limited = new ParkingPassesService(
+        {} as PrismaService,
+        { client: db, organizationId: 'org-1' } as unknown as TenantPrismaService,
+        propertyScopeServiceFor(limitedTo(otherPropertyId)),
+        paymentDestinationsServiceFor(effectiveDestinations),
+        audit as unknown as AuditEventsService,
+      );
+
+      await expect(limited.checkParkingPassCard(attendant, propertyId, cardUid, today)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      await expect(
+        service.checkParkingPassCard({ ...member, permissions: [] }, propertyId, cardUid, today),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(db.parkingPass.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('takes a card UID as 8 uppercase hex characters only', async () => {
+      const errorsFor = (value: unknown) => validate(plainToInstance(LinkParkingPassCardDTO, { cardUid: value }));
+
+      await expect(errorsFor(cardUid)).resolves.toEqual([]);
+      for (const bad of ['490fa779', '49:0F:A7:79', '490FA77', '490FA7790', '490FA77G', '', undefined]) {
+        await expect(errorsFor(bad)).resolves.toHaveLength(1);
+      }
+      await expect(
+        validate(plainToInstance(CheckParkingPassCardDTO, { cardUid, propertyId: carId })),
+      ).resolves.toEqual([]);
+    });
+  });
+
+  describe('cards', () => {
+    const cardUid = '490FA779';
+    const passWithCard = (current: string | null) => {
+      db.parkingPass.findFirst.mockResolvedValue(passRow({ cardUid: current }));
+      db.parkingPass.findUniqueOrThrow.mockResolvedValue(passRow({ cardUid: current }));
+    };
+
+    it('links a card to a pass and audits it', async () => {
+      passWithCard(null);
+
+      await expect(service.linkParkingPassCard(attendant, 'pass-1', { cardUid })).resolves.toEqual({
+        passId: 'pass-1',
+        cardUid,
+      });
+      expect(db.parkingPass.update).toHaveBeenCalledWith({ where: { id: 'pass-1' }, data: { cardUid } });
+      expect(asRecord(callArg(audit.record, 0, 1))).toMatchObject({
+        action: AuditAction.PARKING_PASS_CARD_LINKED,
+        actor: { id: attendant.id },
+        target: { type: AuditTargetType.PARKING_PASS, id: 'pass-1', label: 'ABC-123' },
+        before: { cardUid: null },
+        after: { cardUid },
+      });
+    });
+
+    it('replaces the card the pass had', async () => {
+      passWithCard('DEADBEEF');
+
+      await service.linkParkingPassCard(admin, 'pass-1', { cardUid });
+
+      expect(db.parkingPass.update).toHaveBeenCalledWith({ where: { id: 'pass-1' }, data: { cardUid } });
+      expect(asRecord(callArg(audit.record, 0, 1))).toMatchObject({
+        before: { cardUid: 'DEADBEEF' },
+        after: { cardUid },
+      });
+    });
+
+    it('answers the card a pass already has without writing anything', async () => {
+      passWithCard(cardUid);
+
+      await expect(service.linkParkingPassCard(admin, 'pass-1', { cardUid })).resolves.toEqual({
+        passId: 'pass-1',
+        cardUid,
+      });
+      expect(db.parkingPass.update).not.toHaveBeenCalled();
+      expect(audit.record).not.toHaveBeenCalled();
+    });
+
+    it('refuses a card that is on another pass', async () => {
+      passWithCard(null);
+      db.parkingPass.update.mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError('taken', { code: 'P2002', clientVersion: 'test' }),
+      );
+
+      const link = service.linkParkingPassCard(admin, 'pass-1', { cardUid });
+      await expect(link).rejects.toBeInstanceOf(ConflictException);
+      await expect(link).rejects.toThrow('This card is already on another pass.');
+      expect(audit.record).not.toHaveBeenCalled();
+    });
+
+    it('refuses an ended pass, a missing pass, and a pass outside the caller properties', async () => {
+      db.parkingPass.findFirst.mockResolvedValue(passRow());
+      db.parkingPass.findUniqueOrThrow.mockResolvedValue(passRow({ endedAt: today }));
+      await expect(service.linkParkingPassCard(admin, 'pass-1', { cardUid })).rejects.toBeInstanceOf(ConflictException);
+
+      db.parkingPass.findFirst.mockResolvedValue(null);
+      await expect(service.linkParkingPassCard(admin, 'pass-9', { cardUid })).rejects.toBeInstanceOf(NotFoundException);
+
+      const limited = new ParkingPassesService(
+        {} as PrismaService,
+        { client: db, organizationId: 'org-1' } as unknown as TenantPrismaService,
+        propertyScopeServiceFor(limitedTo(otherPropertyId)),
+        paymentDestinationsServiceFor(effectiveDestinations),
+        audit as unknown as AuditEventsService,
+      );
+      db.parkingPass.findFirst.mockResolvedValue(passRow());
+      await expect(limited.linkParkingPassCard(admin, 'pass-1', { cardUid })).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(limited.unlinkParkingPassCard(admin, 'pass-1')).rejects.toBeInstanceOf(ForbiddenException);
+      expect(db.parkingPass.update).not.toHaveBeenCalled();
+    });
+
+    it('unlinks a card, audits it, and leaves a pass without one alone', async () => {
+      passWithCard(cardUid);
+      db.parkingPass.update.mockResolvedValueOnce(passRow());
+
+      await expect(service.unlinkParkingPassCard(admin, 'pass-1', today)).resolves.toMatchObject({ cardUid: null });
+      expect(db.parkingPass.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'pass-1' }, data: { cardUid: null } }),
+      );
+      expect(asRecord(callArg(audit.record, 0, 1))).toMatchObject({
+        action: AuditAction.PARKING_PASS_CARD_UNLINKED,
+        before: { cardUid },
+        after: { cardUid: null },
+      });
+
+      jest.clearAllMocks();
+      passWithCard(null);
+      await expect(service.unlinkParkingPassCard(admin, 'pass-1', today)).resolves.toMatchObject({ cardUid: null });
+      expect(db.parkingPass.update).not.toHaveBeenCalled();
+      expect(audit.record).not.toHaveBeenCalled();
+    });
+
+    it('frees the card when its pass ends', async () => {
+      passWithCard(cardUid);
+
+      await service.endParkingPass(admin, 'pass-1', { reason: 'Sold the car' }, today);
+
+      expect(db.parkingPass.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ cardUid: null }) as object }),
+      );
+      expect(asRecord(callArg(audit.record, -1, 1))).toMatchObject({
+        action: AuditAction.PARKING_PASS_ENDED,
+        before: { endedAt: null, cardUid },
+      });
+    });
+
+    it('shows the linked card on the pass', async () => {
+      passWithCard(cardUid);
+
+      await expect(service.getParkingPass('pass-1', today)).resolves.toMatchObject({ cardUid });
     });
   });
 
@@ -472,6 +678,24 @@ describe('parking pass routes', () => {
       kind: 'permission',
       permissions: ['parking_passes:administer'],
     });
+  });
+
+  it('keeps card link and unlink on the administer permission, and lets the terminal link only', () => {
+    const routes = collectRoutes([ParkingPassesController]);
+    const find = (key: string) => {
+      const route = routes.find((item) => item.key === key);
+      if (!route) throw new Error(key);
+      return route;
+    };
+    const administer = { kind: 'permission', permissions: ['parking_passes:administer'] };
+    const audiences = (key: string) => reflector.get<string[] | undefined>(ALLOWED_AUDIENCES_KEY, find(key).handler);
+
+    for (const key of ['PUT /parking-passes/:id/card', 'DELETE /parking-passes/:id/card']) {
+      const route = find(key);
+      expect(readRouteAccess(reflector, route.handler, route.controller)).toEqual(administer);
+    }
+    expect(audiences('PUT /parking-passes/:id/card')).toEqual(['parking']);
+    expect(audiences('DELETE /parking-passes/:id/card')).toBeUndefined();
   });
 
   it('keeps auto-renew and billing by hand on the administer permission', () => {

@@ -9,6 +9,7 @@ import {
   audienceOf,
   isDedicatedAppRole,
 } from '../../core/auth/organization-roles';
+import { Permission, grantedPermissionsOf } from '../../core/auth/permissions';
 import type { AuditActor } from '../audit-events/audit-events.service';
 import { PropertyAccessResponse, PropertyRef, effectivePropertyIds, toPropertyAccess } from './property-access';
 
@@ -18,6 +19,7 @@ export const MEMBER_SELECT = {
   status: true,
   deactivatedAt: true,
   propertyIds: true,
+  grantedPermissions: true,
   lastActiveAt: true,
   createdAt: true,
   user: {
@@ -58,6 +60,8 @@ export interface MemberResponse {
   joinedAt: Date;
   /** Staff and parking attendants. Owners and residents are never limited. */
   propertyAccess: PropertyAccessResponse;
+  /** Codes given to a parking attendant's account. Empty for everyone else, whose role decides. */
+  grantedPermissions: Permission[];
   /** Their most recent activity in this organization; null if they never signed in. */
   lastActiveAt: Date | null;
 }
@@ -108,6 +112,7 @@ export function toMemberResponse(member: MemberRecord, presentation: MemberPrese
     deactivatedAt: member.deactivatedAt,
     joinedAt: member.createdAt,
     propertyAccess: toPropertyAccess(effectivePropertyIds(member.role, member.propertyIds), presentation.propertyRefs),
+    grantedPermissions: grantedPermissionsOf(member.role, member.grantedPermissions),
     lastActiveAt: latestOf(member.lastActiveAt, presentation.lastSessionAt),
   };
 }

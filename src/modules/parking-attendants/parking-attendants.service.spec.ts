@@ -1,10 +1,13 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 
 import { PARKING_ATTENDANT_ROLE } from '../../core/auth/organization-roles';
-import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
+import { limitedTo, propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 import { createCredentialUser } from '../../core/auth/provisioning';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { SetParkingAttendantPermissionsDTO } from './dto/set-parking-attendant-permissions.dto';
 import {
   PARKING_ATTENDANT_DISABLED_REASON,
   ParkingAttendantsService,
@@ -62,7 +65,7 @@ describe('ParkingAttendantsService', () => {
   });
 
   /** The membership row the service reads: its id, property limits, and user. */
-  const membership = (user = attendant()) => ({ id: 'member-1', propertyIds: [], user });
+  const membership = (user = attendant()) => ({ id: 'member-1', propertyIds: [], grantedPermissions: [], user });
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -204,6 +207,76 @@ describe('ParkingAttendantsService', () => {
       await expect(service.setAttendantPropertyAccess(actor, 'user-9', { propertyIds: [] })).rejects.toThrow(
         NotFoundException,
       );
+    });
+  });
+
+  describe('permissions', () => {
+    const administer = ['parking_passes:administer'];
+
+    it('gives an attendant a permission and records the change', async () => {
+      tx.member.findFirst.mockResolvedValue(membership());
+
+      const result = await service.setAttendantPermissions(actor, 'user-1', { permissions: administer });
+
+      expect(tx.member.update).toHaveBeenCalledWith({
+        where: { id: 'member-1' },
+        data: { grantedPermissions: administer },
+      });
+      expect(result.grantedPermissions).toEqual(administer);
+      expect(auditEvents.record).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({
+          action: 'MEMBER_PERMISSIONS_CHANGED',
+          actor,
+          before: { permissions: [] },
+          after: { permissions: administer },
+        }),
+      );
+    });
+
+    it('takes it back, and writes nothing when nothing changes', async () => {
+      tx.member.findFirst.mockResolvedValue({ ...membership(), grantedPermissions: administer });
+
+      await service.setAttendantPermissions(actor, 'user-1', { permissions: administer });
+      expect(tx.member.update).not.toHaveBeenCalled();
+      expect(auditEvents.record).not.toHaveBeenCalled();
+
+      const result = await service.setAttendantPermissions(actor, 'user-1', { permissions: [] });
+      expect(tx.member.update).toHaveBeenCalledWith({ where: { id: 'member-1' }, data: { grantedPermissions: [] } });
+      expect(result.grantedPermissions).toEqual([]);
+    });
+
+    it('refuses someone who does not cover every property the attendant works', async () => {
+      const limited = new ParkingAttendantsService(
+        prisma as unknown as PrismaService,
+        { organizationId: 'org-1' } as unknown as TenantPrismaService,
+        propertyScopeServiceFor(limitedTo('property-a')),
+        auditEvents as never,
+      );
+      tx.member.findFirst.mockResolvedValue(membership());
+
+      await expect(
+        limited.setAttendantPermissions(actor, 'user-1', { permissions: administer }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(tx.member.update).not.toHaveBeenCalled();
+    });
+
+    it('answers 404 for someone who is not an attendant here', async () => {
+      tx.member.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.setAttendantPermissions(actor, 'user-9', { permissions: administer }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('accepts only a permission an attendant may hold', async () => {
+      const errorsFor = (permissions: unknown) =>
+        validate(plainToInstance(SetParkingAttendantPermissionsDTO, { permissions }));
+
+      await expect(errorsFor(administer)).resolves.toEqual([]);
+      await expect(errorsFor([])).resolves.toEqual([]);
+      await expect(errorsFor(['payments:void'])).resolves.toHaveLength(1);
+      await expect(errorsFor('parking_passes:administer')).resolves.toHaveLength(1);
     });
   });
 

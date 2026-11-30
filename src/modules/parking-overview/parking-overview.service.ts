@@ -47,6 +47,8 @@ export interface ParkingOverviewSessionResponse {
   voidedReason: string | null;
   voidedById: string | null;
   voidedByName: string | null;
+  /** Set on a monthly pass stay. */
+  passId: string | null;
 }
 
 export interface ParkingOverviewShiftResponse {
@@ -333,6 +335,7 @@ function toSessionResponse(session: SessionWithContext): ParkingOverviewSessionR
     voidedReason: session.voidedReason,
     voidedById: session.voidedBy?.id ?? null,
     voidedByName: session.voidedBy?.name ?? null,
+    passId: session.passId,
   };
 }
 

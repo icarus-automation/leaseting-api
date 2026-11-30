@@ -25,7 +25,7 @@ export interface CurrentUserResponse {
   /** The role's label or custom name. */
   organizationRoleName: string | null;
   audience: Audience;
-  /** Permission codes in the active organization. Empty for app-only accounts. */
+  /** Permission codes in the active organization. App-only accounts hold none, except those given to an attendant. */
   permissions: readonly Permission[];
   /** The properties the caller works with in the active organization. */
   propertyAccess: PropertyAccessResponse;

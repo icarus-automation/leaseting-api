@@ -31,6 +31,7 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'PUT /members/:memberId/property-access': ['owner', 'admin'],
   'GET /parking-attendants/:id/property-access': ['owner', 'admin'],
   'PUT /parking-attendants/:id/property-access': ['owner', 'admin'],
+  'PUT /parking-attendants/:id/permissions': ['owner', 'admin'],
   'PATCH /members/:memberId/role': ['owner', 'admin'],
   'POST /members/:memberId/deactivate': ['owner', 'admin'],
   'POST /members/:memberId/reactivate': ['owner', 'admin'],
@@ -67,17 +68,21 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   // Read-only counts for the rent and dues runs, open to whoever may start them.
   'GET /bills/rent-run/preview': ['owner', 'admin', 'member'],
   'GET /bills/dues-run/preview': ['owner', 'admin', 'member'],
-  // The guard lets staff through. The service keeps sell, renew, and plate check
-  // to a parking attendant or someone holding the matching permission.
+  // The guard lets staff through. The service keeps sell, renew, and the plate and card
+  // checks to a parking attendant or someone holding the matching permission.
   'POST /parking-passes': ['owner', 'admin', 'member', 'parking_attendant'],
   'POST /parking-passes/:id/renewals': ['owner', 'admin', 'member', 'parking_attendant'],
   'GET /parking-passes/plate-check': ['owner', 'admin', 'member', 'parking_attendant'],
+  'GET /parking-passes/card-check': ['owner', 'admin', 'member', 'parking_attendant'],
   'GET /parking-passes': ['owner', 'admin', 'member'],
   'GET /parking-passes/:id': ['owner', 'admin', 'member'],
   'PATCH /parking-passes/:id/plate': ['owner', 'admin'],
   'POST /parking-passes/:id/end': ['owner', 'admin'],
   'PATCH /parking-passes/:id/auto-renew': ['owner', 'admin'],
   'POST /parking-passes/:id/bills': ['owner', 'admin'],
+  // An attendant links a card only when their account was given parking_passes:administer.
+  'PUT /parking-passes/:id/card': ['owner', 'admin'],
+  'DELETE /parking-passes/:id/card': ['owner', 'admin'],
   'POST /parking-pass-payments/:id/refunds': ['owner', 'admin'],
   'GET /properties/:propertyId/parking-pass-prices': ['owner', 'admin', 'member'],
   'PUT /properties/:propertyId/parking-pass-prices': ['owner', 'admin', 'member'],
@@ -122,6 +127,8 @@ interface Caller {
   activeOrganizationId?: string | null;
   /** The organization's custom roles: stored Better Auth statements by role id. */
   customRoles?: Record<string, Record<string, string[]>>;
+  /** Codes stored on the caller's own membership. */
+  grantedPermissions?: string[];
 }
 
 /**
@@ -146,12 +153,24 @@ function betterAuthGuardAllows(route: Route, caller: Required<Caller>): boolean 
 
 /** Replays the global guard chain for one signed-in caller. */
 async function canCall(route: Route, caller: Caller): Promise<boolean> {
-  const resolved: Required<Caller> = { userRole: 'user', activeOrganizationId: 'org-1', customRoles: {}, ...caller };
+  const resolved: Required<Caller> = {
+    userRole: 'user',
+    activeOrganizationId: 'org-1',
+    customRoles: {},
+    grantedPermissions: [],
+    ...caller,
+  };
   if (!betterAuthGuardAllows(route, resolved)) return false;
 
   const prisma = {
     member: {
-      findFirst: jest.fn().mockResolvedValue(resolved.role ? { role: resolved.role, organizationId: 'org-1' } : null),
+      findFirst: jest
+        .fn()
+        .mockResolvedValue(
+          resolved.role
+            ? { role: resolved.role, organizationId: 'org-1', grantedPermissions: resolved.grantedPermissions }
+            : null,
+        ),
     },
     organizationRole: {
       findMany: jest.fn().mockResolvedValue(
@@ -380,6 +399,43 @@ describe('role parity with the @OrgRoles baseline', () => {
 
       const callable = await routesCallableBy({ role: CUSTOM_ROLE_ID });
       expect(callable.filter((key) => staffRouteKeys.has(key))).toEqual([]);
+    });
+  });
+
+  describe('an attendant given parking_passes:administer', () => {
+    const routesCallableBy = async (caller: Caller): Promise<string[]> => {
+      const callable: string[] = [];
+      for (const route of routes) if (await canCall(route, caller)) callable.push(route.key);
+      return callable;
+    };
+    const attendantRoutes = () =>
+      routes
+        .filter((route) => allowedByRoute.get(route.key)?.includes('parking_attendant'))
+        .map((route) => route.key);
+
+    it('links a card, and reaches no other route that code opens for staff', async () => {
+      const callable = await routesCallableBy({
+        role: 'parking_attendant',
+        grantedPermissions: ['parking_passes:administer'],
+      });
+
+      expect(callable.filter((key) => !attendantRoutes().includes(key))).toEqual(['PUT /parking-passes/:id/card']);
+    });
+
+    it('gains nothing from a code attendants are never given', async () => {
+      await expect(
+        routesCallableBy({ role: 'parking_attendant', grantedPermissions: ['parking_attendants:manage', 'parking:void'] }),
+      ).resolves.toEqual(attendantRoutes());
+    });
+
+    it('means nothing on any other role', async () => {
+      for (const role of ['member', 'resident'] as const) {
+        const own = routes.filter((route) => allowedByRoute.get(route.key)?.includes(role)).map((route) => route.key);
+
+        await expect(
+          routesCallableBy({ role, grantedPermissions: ['parking_passes:administer'] }),
+        ).resolves.toEqual(own);
+      }
     });
   });
 

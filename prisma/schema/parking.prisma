@@ -244,6 +244,11 @@ model ParkingSession {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
+  // The monthly pass this vehicle came in on. The stay has no fee while that pass still
+  // covers the exit day, and the normal rate once it has lapsed or ended.
+  passId String?      @map("pass_id")
+  pass   ParkingPass? @relation(fields: [passId], references: [id], onDelete: Restrict)
+
   organizationId   String          @map("organization_id")
   organization     Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   terminalId       String          @map("terminal_id")
@@ -271,6 +276,7 @@ model ParkingSession {
   @@index([vehicleTypeId])
   @@index([ratePlanId])
   @@index([voidedById])
+  @@index([passId])
   @@map("parking_sessions")
 }
 
@@ -328,6 +334,9 @@ model ParkingPass {
   // A linked pass keeps its next month waiting as a PARKING_PASS bill while
   // this is on. An unlinked pass never gets a bill, whatever this says.
   autoRenew     Boolean   @default(true) @map("auto_renew")
+  // UID of the linked NFC card, 8 uppercase hex characters. Ending the pass clears it,
+  // so a card is on at most one pass in the organization.
+  cardUid       String?   @map("card_uid")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -347,7 +356,9 @@ model ParkingPass {
 
   payments ParkingPassPayment[]
   bills    Bill[]
+  sessions ParkingSession[]
 
+  @@unique([organizationId, cardUid])
   @@index([organizationId])
   @@index([propertyId, plateKey])
   @@index([vehicleTypeId])

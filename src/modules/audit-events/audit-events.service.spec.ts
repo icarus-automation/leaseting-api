@@ -205,7 +205,13 @@ describe('AuditEventsService', () => {
         where: {
           organizationId: 'org-1',
           action: {
-            in: ['PARKING_PASS_PLATE_CHANGED', 'PARKING_PASS_ENDED', 'PARKING_PASS_REFUNDED'],
+            in: [
+              'PARKING_PASS_PLATE_CHANGED',
+              'PARKING_PASS_ENDED',
+              'PARKING_PASS_REFUNDED',
+              'PARKING_PASS_CARD_LINKED',
+              'PARKING_PASS_CARD_UNLINKED',
+            ],
           },
         },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
