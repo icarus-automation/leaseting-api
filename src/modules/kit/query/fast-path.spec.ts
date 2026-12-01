@@ -1,18 +1,23 @@
-import { BillStatus, BillType } from '@prisma/client';
+import { BillStatus, BillType, ChargeItemSystemKey } from '@prisma/client';
 
 import { fastParse } from './fast-path';
-import type { GridReferences } from './grid-query.types';
+import type { GridId, GridReferences } from './grid-query.types';
 
 const references: GridReferences = {
   properties: [
     { id: 'p-1', name: 'Mabini Residences', city: 'Manila' },
     { id: 'p-2', name: 'Rizal Heights', city: 'Quezon City' },
   ],
+  charges: [
+    { name: 'Late fee', systemKey: ChargeItemSystemKey.LATE_FEE },
+    { name: 'Key Deposit', systemKey: null },
+    { name: 'Monthly parking', systemKey: null },
+  ],
 };
 
 const today = new Date('2026-08-24T00:00:00.000Z');
 
-function parse(grid: 'residents' | 'bills' | 'leases', text: string) {
+function parse(grid: GridId, text: string) {
   return fastParse(grid, text, references, today);
 }
 

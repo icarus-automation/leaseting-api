@@ -47,6 +47,7 @@ describe('tenant RLS policies', () => {
     'parking_pass_refunds',
     'late_fee_rules',
     'maintenance_requests',
+    'maintenance_request_rounds',
     'unit_ownerships',
     'audit_events',
     'privacy_notice_versions',
@@ -252,10 +253,55 @@ describe('tenant RLS policies', () => {
     });
   });
 
-  it('refuses a maintenance request whose status skips a step or carries more than three photos', () => {
-    expect(sql).toContain('maintenance_requests_status_is_consistent');
-    expect(sql).toContain(`("status" = 'RESOLVED' AND "started_at" IS NOT NULL AND "resolved_at" IS NOT NULL)`);
-    expect(sql).toContain('maintenance_requests_at_most_three_photos');
-    expect(sql).toContain('cardinality("photo_keys") <= 3');
+  describe('maintenance request checks', () => {
+    const rule = (name: string) =>
+      block(sql, `ALTER TABLE "maintenance_requests" ADD CONSTRAINT "${name}"`, ');');
+
+    it('refuses a status that skips a step, and lets a reopened request keep its last round', () => {
+      const check = rule('maintenance_requests_status_is_consistent');
+
+      expect(check).toContain(`("status" = 'RESOLVED' AND "started_at" IS NOT NULL AND "resolved_at" IS NOT NULL)`);
+      expect(check).toContain(
+        `("status" = 'OPEN' AND "started_at" IS NOT NULL AND "resolved_at" IS NOT NULL AND "reopened_at" IS NOT NULL)`,
+      );
+    });
+
+    it('wants a reason for a staff cancellation and a note for a reopening', () => {
+      expect(rule('maintenance_requests_cancellation_is_complete')).toContain(
+        '("cancelled_by_resident" OR "cancel_reason" IS NOT NULL)',
+      );
+      expect(rule('maintenance_requests_reopening_has_note')).toContain(
+        '("reopened_at" IS NULL) = ("reopen_note" IS NULL)',
+      );
+    });
+
+    it('caps every photo set at three', () => {
+      const check = rule('maintenance_requests_at_most_three_photos');
+
+      expect(check).toContain('cardinality("photo_keys") <= 3');
+      expect(check).toContain('cardinality("resolution_photo_keys") <= 3');
+      expect(check).toContain('cardinality("reopen_photo_keys") <= 3');
+    });
+
+    it.each([
+      'maintenance_requests_status_is_consistent',
+      'maintenance_requests_cancellation_is_complete',
+      'maintenance_requests_reopening_has_note',
+      'maintenance_requests_at_most_three_photos',
+    ])('ships %s as written here in the latest migration that adds it', (name) => {
+      const start = `ALTER TABLE "maintenance_requests" ADD CONSTRAINT "${name}"`;
+      const applying = migrationsSql().filter((migration) => migration.includes(start));
+
+      expect(block(applying[applying.length - 1], start, ');')).toBe(rule(name));
+    });
+
+    it('adds the CANCELLED value in an earlier migration than the check that names it', () => {
+      const migrations = migrationsSql();
+      const adds = migrations.findIndex((sql) => sql.includes(`"MaintenanceRequestStatus" ADD VALUE 'CANCELLED'`));
+      const names = migrations.findIndex((sql) => sql.includes('maintenance_requests_cancellation_is_complete'));
+
+      expect(adds).toBeGreaterThan(-1);
+      expect(names).toBeGreaterThan(adds);
+    });
   });
 });

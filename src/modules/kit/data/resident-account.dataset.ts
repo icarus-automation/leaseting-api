@@ -10,6 +10,7 @@ import {
   paymentMethodWithDestination,
 } from '../../reports/report-format.util';
 import { formatValue } from './dataset-format.util';
+import { billEntity, tenantEntity, withEntities } from './kit-entity';
 import {
   type DatasetRow,
   dateSchema,
@@ -162,9 +163,17 @@ async function accountRows(query: AccountQuery, resident: AccountResident): Prom
     unitNo: lease?.unit.unitNo ?? null,
   };
 
+  // The tenant, then the bills they still owe, oldest due first, ride on their first row.
+  const entities = [
+    tenantEntity({ id: resident.id, name: identity.residentName, unitNo: identity.unitNo }),
+    ...[...outstanding]
+      .sort((left, right) => left.dueDate.getTime() - right.dueDate.getTime())
+      .map((bill) => billEntity({ id: bill.billId, ...bill, amount: bill.amount.minus(bill.paid), paid: false, asOf })),
+  ];
+
   if (payments.length === 0) {
     return [
-      {
+      withEntities({
         ...identity,
         balanceAsOf: asOf,
         currentBalance: balance,
@@ -174,11 +183,11 @@ async function accountRows(query: AccountQuery, resident: AccountResident): Prom
         billDueDate: null,
         method: null,
         referenceNo: null,
-      },
+      }, entities),
     ];
   }
 
-  return payments.map((payment, index) => ({
+  const rows: DatasetRow[] = payments.map((payment, index) => ({
     ...identity,
     balanceAsOf: index === 0 ? asOf : null,
     currentBalance: index === 0 ? balance : null,
@@ -189,4 +198,6 @@ async function accountRows(query: AccountQuery, resident: AccountResident): Prom
     method: paymentMethodWithDestination(payment.method, payment.destination?.displayName),
     referenceNo: payment.referenceNo,
   }));
+  withEntities(rows[0], entities);
+  return rows;
 }

@@ -7,16 +7,17 @@ import {
   dateFilter,
   defineGrid,
   flagFilter,
-  formatPeso,
   moneyFilter,
   textFilter,
 } from '../grid-query.types';
-import { applyDateWindow, applyFilter, createTranslation } from '../grid-translation.util';
+import { applyAmountBounds, applyDateWindow, applyFilter, createTranslation } from '../grid-translation.util';
 import { applyProperty } from '../property-match.util';
+import { applyCharge } from '../charge-match.util';
 
 const schema = z.object({
   resident: textFilter,
   property: textFilter,
+  charge: textFilter,
   status: z.enum(BillStatus).optional().catch(undefined),
   type: z.enum(BillType).optional().catch(undefined),
   overdue: flagFilter,
@@ -46,6 +47,8 @@ export const billsGrid = defineGrid({
   fieldDocs: [
     'resident — part of the billed tenant\'s name',
     'property — the property or city the unit is in, as the user said it',
+    'charge — a named charge on the bill, as the user said it: "Late fee", "Key Deposit", "Monthly parking".',
+    '  A late fee or penalty is a charge, not lateness: "late fees" sets charge, never overdue.',
     'status — UNPAID | PAID',
     `type — ${Object.values(BillType).join(' | ')}`,
     'overdue — true for "late", "overdue", "past due"',
@@ -61,6 +64,8 @@ export const billsGrid = defineGrid({
     '  -> {"type":"ELECTRICITY","dueFrom":"2026-08-01","dueTo":"2026-08-31"}',
     '"what is late" -> {"overdue":true}',
     '"rent under 5k for santos" -> {"type":"RENT","amountMax":5000,"resident":"santos"}',
+    '"Late fee" -> {"charge":"Late fee"}',
+    '"unpaid late fees for santos" -> {"charge":"Late fee","status":"UNPAID","resident":"santos"}',
   ].join('\n'),
 
   translate(parsed, references): GridTranslation {
@@ -68,6 +73,7 @@ export const billsGrid = defineGrid({
 
     if (parsed.resident) applyFilter(translation, 'q', parsed.resident, 'Tenant');
     applyProperty(translation, parsed.property, references);
+    applyCharge(translation, parsed.charge, references);
 
     if (parsed.type) {
       applyFilter(translation, 'type', parsed.type, 'Type', billTypeLabel(parsed.type));
@@ -79,7 +85,7 @@ export const billsGrid = defineGrid({
       applyDateWindow(translation, { from: parsed.dueFrom, to: parsed.dueTo }, DUE_WINDOW_LABELS);
     }
 
-    applyAmounts(parsed, translation);
+    applyAmountBounds(translation, parsed.amountMin, parsed.amountMax);
 
     if (parsed.hasReading) {
       applyFilter(translation, 'hasReading', true, 'Detail', 'Has meter reading');
@@ -101,14 +107,5 @@ function applyStatus(parsed: Parsed, translation: GridTranslation): void {
   if (parsed.status) {
     const label = parsed.status === BillStatus.PAID ? 'Paid' : 'Unpaid';
     applyFilter(translation, 'status', parsed.status, 'Status', label);
-  }
-}
-
-function applyAmounts(parsed: Parsed, translation: GridTranslation): void {
-  if (parsed.amountMin !== undefined && parsed.amountMin > 0) {
-    applyFilter(translation, 'amountMin', parsed.amountMin, 'Amount from', formatPeso(parsed.amountMin));
-  }
-  if (parsed.amountMax !== undefined && parsed.amountMax > 0) {
-    applyFilter(translation, 'amountMax', parsed.amountMax, 'Amount up to', formatPeso(parsed.amountMax));
   }
 }

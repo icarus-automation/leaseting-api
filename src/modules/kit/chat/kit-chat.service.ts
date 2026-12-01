@@ -11,6 +11,7 @@ import { runInTenantTransaction } from '../../../core/database/tenant-context';
 import { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
 import { buildDigest } from '../data/dataset-digest.util';
 import type { DataPlan } from '../data/data-plan';
+import type { KitEntity } from '../data/kit-entity';
 import { KitDataService, type KitReadOutcome, type ResidentTarget } from '../data/kit-data.service';
 import { CHAT_ROW_LIMIT } from '../data/row-limits.const';
 import {
@@ -61,6 +62,7 @@ import {
   unavailableReply,
 } from './kit-known-ask';
 import type { KitStreamEmit } from './kit-chat-stream';
+import { readEntities, replyEntities } from './kit-entities.util';
 
 const HISTORY_LIMIT = 20;
 
@@ -140,6 +142,8 @@ export interface KitChatMessageResponse {
   content: string;
   /** What an assistant reply cites; its `[n]` markers point into this list. */
   sources: KitSource[];
+  /** Records the reply's reads returned, for the client to show as chips. Empty for none. */
+  entities: KitEntity[];
   createdAt: Date;
   document?: KitDocumentResponse | null;
 }
@@ -160,11 +164,18 @@ const MESSAGE_SELECT = {
   role: true,
   content: true,
   sources: true,
+  entities: true,
   createdAt: true,
   document: { select: DOCUMENT_SELECT },
 } as const;
 
-type StoredMessage = Omit<KitChatMessageResponse, 'sources'> & { sources?: Prisma.JsonValue };
+type StoredMessage = Omit<KitChatMessageResponse, 'sources' | 'entities'> & {
+  sources?: Prisma.JsonValue;
+  entities?: Prisma.JsonValue;
+};
+
+/** A reply ready to save: its settled text and sources, and the records its reads returned. */
+type SettledReply = KitReply & { entities: KitEntity[] };
 
 @Injectable()
 export class KitChatService {
@@ -212,7 +223,7 @@ export class KitChatService {
       plan.mode === 'reply'
         ? plan.reply
         : await this.answer({ organizationId, ask, history: [], pages: pagesOf(author), ...plan });
-    return this.saveStartedChat(author, ask, resolveReply(`${greeting}${answer}`, plan, pagesOf(author)));
+    return this.saveStartedChat(author, ask, resolveReply(`${greeting}${answer}`, plan, author));
   }
 
   async startConversationStream(
@@ -246,7 +257,7 @@ export class KitChatService {
     const conversation = await this.saveStartedChat(
       author,
       ask,
-      resolveReply(`${greeting}${answer}`, plan, pagesOf(author)),
+      resolveReply(`${greeting}${answer}`, plan, author),
     );
     emit({ event: 'done', data: { status: 'complete', conversation } });
   }
@@ -269,7 +280,7 @@ export class KitChatService {
       plan.mode === 'reply'
         ? plan.reply
         : await this.answer({ organizationId, ask, history: history.messages, pages: pagesOf(author), ...plan });
-    return this.saveSentMessage(conversationId, ask, resolveReply(reply, plan, pagesOf(author)));
+    return this.saveSentMessage(conversationId, ask, resolveReply(reply, plan, author));
   }
 
   async sendMessageStream(
@@ -303,7 +314,7 @@ export class KitChatService {
             abortSignal,
           );
     if (reply === null || abortSignal?.aborted) return;
-    const message = await this.saveSentMessage(conversationId, ask, resolveReply(reply, plan, pagesOf(author)));
+    const message = await this.saveSentMessage(conversationId, ask, resolveReply(reply, plan, author));
     emit({ event: 'done', data: { status: 'complete', message, messages: [message] } });
   }
 
@@ -328,7 +339,7 @@ export class KitChatService {
     const history = await this.historyFor(source.conversationId, author.id);
     const plan = await this.planDocument(organizationId, ask, history, command);
     if (plan.mode === 'reply') {
-      return this.saveSentMessage(source.conversationId, ask, resolveReply(plan.reply, plan, pagesOf(author)));
+      return this.saveSentMessage(source.conversationId, ask, resolveReply(plan.reply, plan, author));
     }
 
     const [first] = await this.sendWithDocument(source.conversationId, author, ask, plan, history);
@@ -535,7 +546,7 @@ export class KitChatService {
     return reply;
   }
 
-  private saveStartedChat(author: KitChatAuthor, ask: KitAsk, reply: KitReply): Promise<KitConversationDetail> {
+  private saveStartedChat(author: KitChatAuthor, ask: KitAsk, reply: SettledReply): Promise<KitConversationDetail> {
     const organizationId = this.tenantPrisma.organizationId;
     const [askedAt, answeredAt] = turnTimes(1);
     return runInTenantTransaction(this.prisma, organizationId, async (tx) => {
@@ -555,6 +566,7 @@ export class KitChatService {
             role: KitChatRole.ASSISTANT,
             content: reply.content,
             sources: toSourcesJson(reply.sources),
+            entities: toEntitiesJson(reply.entities),
             createdAt: answeredAt,
           },
         ],
@@ -568,7 +580,7 @@ export class KitChatService {
     });
   }
 
-  private saveSentMessage(conversationId: string, ask: KitAsk, reply: KitReply): Promise<KitChatMessageResponse> {
+  private saveSentMessage(conversationId: string, ask: KitAsk, reply: SettledReply): Promise<KitChatMessageResponse> {
     const organizationId = this.tenantPrisma.organizationId;
     const [askedAt, answeredAt] = turnTimes(1);
     return runInTenantTransaction(this.prisma, organizationId, async (tx) => {
@@ -582,6 +594,7 @@ export class KitChatService {
           role: KitChatRole.ASSISTANT,
           content: reply.content,
           sources: toSourcesJson(reply.sources),
+          entities: toEntitiesJson(reply.entities),
           createdAt: answeredAt,
         },
         select: MESSAGE_SELECT,
@@ -690,7 +703,7 @@ export class KitChatService {
       messageId: message.id,
       instruction: command.instruction,
     });
-    return { ...message, sources: [], document };
+    return { ...message, sources: [], entities: [], document };
   }
 
   private startGenerations(
@@ -807,10 +820,15 @@ function turnTimes(replies: number): Date[] {
 
 /**
  * A reply as saved: its markers settled against the sources this turn could
- * cite. A canned reply can cite only the fixed sources, a chat reply its guide too.
+ * cite (a canned reply only the fixed sources, a chat reply its guide too), and
+ * the records this turn's read returned that the asker can open.
  */
-function resolveReply(text: string, plan: ChatAskPlan | ReplyAskPlan, pages: readonly KitAppPage[]): KitReply {
-  return citeReply(text, citableSources(plan.mode === 'chat' ? plan.guide : undefined, pages));
+function resolveReply(text: string, plan: ChatAskPlan | ReplyAskPlan, author: KitChatAuthor): SettledReply {
+  const pages = pagesOf(author);
+  return {
+    ...citeReply(text, citableSources(plan.mode === 'chat' ? plan.guide : undefined, pages)),
+    entities: plan.mode === 'chat' ? replyEntities(plan.outcome, author.permissions) : [],
+  };
 }
 
 /**
@@ -825,9 +843,18 @@ function toSourcesJson(sources: readonly KitSource[]): Prisma.InputJsonValue {
   return sources.map((source) => ({ ...source }));
 }
 
-/** A saved message for the client, its sources checked on the way out. */
-function toMessageResponse<T extends StoredMessage>(message: T): T & { sources: KitSource[] } {
-  return { ...message, sources: readSources(message.sources) };
+/** Optional fields left unset are left out, since JSON has no undefined. */
+function toEntitiesJson(entities: readonly KitEntity[]): Prisma.InputJsonValue {
+  return entities.map((entity) =>
+    Object.fromEntries(Object.entries(entity).filter(([, value]) => value !== undefined)),
+  );
+}
+
+/** A saved message for the client, its sources and entities checked on the way out. */
+function toMessageResponse<T extends StoredMessage>(
+  message: T,
+): T & { sources: KitSource[]; entities: KitEntity[] } {
+  return { ...message, sources: readSources(message.sources), entities: readEntities(message.entities) };
 }
 
 function assertInstruction(command: DocumentCommand): void {

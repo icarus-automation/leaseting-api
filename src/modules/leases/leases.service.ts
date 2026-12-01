@@ -3,6 +3,7 @@ import { AuditAction, AuditTargetType, BillStatus, BillType, PricingBasis, Prism
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
+import { containsText, everyTerm, personNameTerm } from '../../common/utils/text-search.util';
 import { activeLeaseFilter } from './lease-filters.util';
 import {
   LeaseRentCharge,
@@ -108,6 +109,11 @@ function buildEndDateWhere(query: FilterLeasesDTO, today: Date): Prisma.LeaseWhe
   };
 }
 
+/** A word of the search box: in the tenant's name or the unit number. */
+function leaseSearchTerm(term: string): Prisma.LeaseWhereInput {
+  return { OR: [{ resident: personNameTerm(term) }, { unit: { unitNo: containsText(term) } }] };
+}
+
 function buildLeaseWhere(query: FilterLeasesDTO, today: Date): Prisma.LeaseWhereInput {
   const conditions: Prisma.LeaseWhereInput[] = [];
   if (query.active === true) conditions.push(activeLeaseFilter(today));
@@ -116,18 +122,14 @@ function buildLeaseWhere(query: FilterLeasesDTO, today: Date): Prisma.LeaseWhere
   const endDate = buildEndDateWhere(query, today);
   if (Object.keys(endDate).length > 0) conditions.push(endDate);
 
+  // Under AND: a unit number search would otherwise collide with the property filter's `unit`.
+  const search = everyTerm(query.q, leaseSearchTerm);
+  if (search) conditions.push(search);
+
   return {
     ...(query.unitId && { unitId: query.unitId }),
     ...(query.residentId && { residentId: query.residentId }),
     ...(query.propertyId && { unit: { propertyId: query.propertyId } }),
-    ...(query.q && {
-      resident: {
-        OR: [
-          { firstName: { contains: query.q, mode: 'insensitive' as const } },
-          { lastName: { contains: query.q, mode: 'insensitive' as const } },
-        ],
-      },
-    }),
     ...(conditions.length > 0 && { AND: conditions }),
   };
 }

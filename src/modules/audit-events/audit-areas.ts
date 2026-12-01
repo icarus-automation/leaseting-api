@@ -15,6 +15,7 @@ export const AUDIT_AREAS = [
   'payments',
   'properties',
   'units',
+  'maintenance',
   'settings',
 ] as const;
 
@@ -72,6 +73,10 @@ export const AUDIT_ACTION_AREA = {
   [AuditAction.UNIT_CREATED]: 'units',
   [AuditAction.UNIT_EDITED]: 'units',
   [AuditAction.UNIT_ARCHIVED]: 'units',
+  [AuditAction.MAINTENANCE_REQUEST_STARTED]: 'maintenance',
+  [AuditAction.MAINTENANCE_REQUEST_RESOLVED]: 'maintenance',
+  [AuditAction.MAINTENANCE_REQUEST_CANCELLED]: 'maintenance',
+  [AuditAction.MAINTENANCE_REQUEST_REOPENED]: 'maintenance',
   [AuditAction.ORGANIZATION_UPDATED]: 'settings',
   [AuditAction.PAYMENT_DESTINATION_CREATED]: 'settings',
   [AuditAction.PAYMENT_DESTINATION_EDITED]: 'settings',

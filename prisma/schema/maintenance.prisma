@@ -2,6 +2,7 @@ enum MaintenanceRequestStatus {
   OPEN
   IN_PROGRESS
   RESOLVED
+  CANCELLED
 }
 
 // Prisma has no CHECK concept. Status/timestamp consistency and the
@@ -17,23 +18,44 @@ model MaintenanceRequest {
   resolvedAt     DateTime?                @map("resolved_at")
   idempotencyKey String?                  @map("idempotency_key")
 
+  // Reopening leaves the start and resolution above and below as they were, so
+  // on a reopened request they describe the last round until the next one
+  // overwrites them. Each earlier round is kept in MaintenanceRequestRound.
+  resolutionPhotoKeys String[] @default([]) @map("resolution_photo_keys")
+
+  cancelledAt         DateTime? @map("cancelled_at")
+  cancelReason        String?   @map("cancel_reason")
+  // Stored, not derived: the user behind it can be deleted later.
+  cancelledByResident Boolean   @default(false) @map("cancelled_by_resident")
+
+  reopenedAt         DateTime? @map("reopened_at")
+  reopenNote         String?   @map("reopen_note")
+  reopenPhotoKeys    String[]  @default([]) @map("reopen_photo_keys")
+  reopenedByResident Boolean   @default(false) @map("reopened_by_resident")
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  organizationId   String         @map("organization_id")
-  organization     Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  residentId       String         @map("resident_id")
-  resident         Resident       @relation(fields: [residentId], references: [id], onDelete: Restrict)
-  leaseId          String?        @map("lease_id")
-  lease            Lease?         @relation(fields: [leaseId], references: [id], onDelete: Restrict)
-  ownershipId      String?        @map("ownership_id")
-  ownership        UnitOwnership? @relation(fields: [ownershipId], references: [id], onDelete: Restrict)
-  unitId           String         @map("unit_id")
-  unit             Unit           @relation(fields: [unitId], references: [id], onDelete: Restrict)
-  startedByUserId  String?        @map("started_by_user_id")
-  startedBy        User?          @relation("MaintenanceRequestStartedBy", fields: [startedByUserId], references: [id], onDelete: SetNull)
-  resolvedByUserId String?        @map("resolved_by_user_id")
-  resolvedBy       User?          @relation("MaintenanceRequestResolvedBy", fields: [resolvedByUserId], references: [id], onDelete: SetNull)
+  organizationId    String         @map("organization_id")
+  organization      Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  residentId        String         @map("resident_id")
+  resident          Resident       @relation(fields: [residentId], references: [id], onDelete: Restrict)
+  leaseId           String?        @map("lease_id")
+  lease             Lease?         @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  ownershipId       String?        @map("ownership_id")
+  ownership         UnitOwnership? @relation(fields: [ownershipId], references: [id], onDelete: Restrict)
+  unitId            String         @map("unit_id")
+  unit              Unit           @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  startedByUserId   String?        @map("started_by_user_id")
+  startedBy         User?          @relation("MaintenanceRequestStartedBy", fields: [startedByUserId], references: [id], onDelete: SetNull)
+  resolvedByUserId  String?        @map("resolved_by_user_id")
+  resolvedBy        User?          @relation("MaintenanceRequestResolvedBy", fields: [resolvedByUserId], references: [id], onDelete: SetNull)
+  cancelledByUserId String?        @map("cancelled_by_user_id")
+  cancelledBy       User?          @relation("MaintenanceRequestCancelledBy", fields: [cancelledByUserId], references: [id], onDelete: SetNull)
+  reopenedByUserId  String?        @map("reopened_by_user_id")
+  reopenedBy        User?          @relation("MaintenanceRequestReopenedBy", fields: [reopenedByUserId], references: [id], onDelete: SetNull)
+
+  rounds MaintenanceRequestRound[]
 
   @@unique([residentId, idempotencyKey])
   @@index([organizationId, status, createdAt])
@@ -43,5 +65,39 @@ model MaintenanceRequest {
   @@index([unitId])
   @@index([startedByUserId])
   @@index([resolvedByUserId])
+  @@index([cancelledByUserId])
+  @@index([reopenedByUserId])
   @@map("maintenance_requests")
+}
+
+// A finished round of work: written once, when a resolved request is reopened,
+// with the start and resolution that round had and the reopening that ended it.
+model MaintenanceRequestRound {
+  id                  String   @id @default(uuid())
+  startedAt           DateTime @map("started_at")
+  resolvedAt          DateTime @map("resolved_at")
+  resolveNote         String?  @map("resolve_note")
+  resolutionPhotoKeys String[] @default([]) @map("resolution_photo_keys")
+  reopenedAt          DateTime @map("reopened_at")
+  reopenNote          String   @map("reopen_note")
+  reopenPhotoKeys     String[] @default([]) @map("reopen_photo_keys")
+  reopenedByResident  Boolean  @map("reopened_by_resident")
+
+  organizationId   String             @map("organization_id")
+  organization     Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  requestId        String             @map("request_id")
+  request          MaintenanceRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  startedByUserId  String?            @map("started_by_user_id")
+  startedBy        User?              @relation("MaintenanceRequestRoundStartedBy", fields: [startedByUserId], references: [id], onDelete: SetNull)
+  resolvedByUserId String?            @map("resolved_by_user_id")
+  resolvedBy       User?              @relation("MaintenanceRequestRoundResolvedBy", fields: [resolvedByUserId], references: [id], onDelete: SetNull)
+  reopenedByUserId String?            @map("reopened_by_user_id")
+  reopenedBy       User?              @relation("MaintenanceRequestRoundReopenedBy", fields: [reopenedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([requestId, reopenedAt])
+  @@index([startedByUserId])
+  @@index([resolvedByUserId])
+  @@index([reopenedByUserId])
+  @@map("maintenance_request_rounds")
 }

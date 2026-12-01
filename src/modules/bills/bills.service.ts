@@ -3,6 +3,7 @@ import { AuditAction, AuditTargetType, BillStatus, BillType, PricingBasis, Prism
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
+import { containsText, everyTerm, personNameTerm, singularTerm } from '../../common/utils/text-search.util';
 import { overdueBillFilter } from '../leases/lease-filters.util';
 import { isoDay, money, changedFields } from '../audit-events/audit-display';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
@@ -21,7 +22,7 @@ import {
   leaseBillSource,
   ownershipBillSource,
 } from './bill-source';
-import { MANUAL_BILL_TYPE_MESSAGE, MANUAL_BILL_TYPES, billLabel } from './bill-type-labels.const';
+import { MANUAL_BILL_TYPE_MESSAGE, MANUAL_BILL_TYPES, billLabel, billTypesLabelled } from './bill-type-labels.const';
 import { manualBillChargeRefusal } from '../charge-items/charge-item.rules';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from './confirmed-payment.const';
 import {
@@ -166,13 +167,29 @@ function billAmountFields(body: CreateBillDTO): { amount: Prisma.Decimal | numbe
   return body.utilityDetail ? utilityBillFields(body.utilityDetail) : { amount: body.amount };
 }
 
-function residentNameWhere(q: string): Prisma.ResidentWhereInput {
-  return {
-    OR: [
-      { firstName: { contains: q, mode: 'insensitive' as const } },
-      { lastName: { contains: q, mode: 'insensitive' as const } },
-    ],
-  };
+/**
+ * One word in a bill's label: its charge name, or the type's label when it has
+ * none, so "late fees" finds "Late fee" and "parking pass" finds a pass bill
+ * from before charge names were snapshotted.
+ */
+function billLabelTerm(term: string): Prisma.BillWhereInput[] {
+  const word = singularTerm(term);
+  const types = billTypesLabelled(word);
+  return [{ chargeName: containsText(word) }, ...(types.length ? [{ chargeName: null, type: { in: types } }] : [])];
+}
+
+/** A word of the search box: in the tenant's name, the bill's label, or its notes. */
+function billSearchTerm(term: string): Prisma.BillWhereInput {
+  return { OR: [{ resident: personNameTerm(term) }, ...billLabelTerm(term), { notes: containsText(term) }] };
+}
+
+/** Under AND so they never replace the property filter's own OR. */
+function buildBillSearchWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
+  const clauses = [
+    everyTerm(query.q, billSearchTerm),
+    everyTerm(query.charge, (term) => ({ OR: billLabelTerm(term) })),
+  ].filter((clause) => clause !== null);
+  return clauses.length ? { AND: clauses } : {};
 }
 
 function buildDueDateWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
@@ -201,13 +218,13 @@ function buildBillWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
     ...(query.leaseId && { leaseId: query.leaseId }),
     ...(query.ownershipId && { ownershipId: query.ownershipId }),
     ...(query.residentId && { residentId: query.residentId }),
-    ...(query.q && { resident: residentNameWhere(query.q) }),
     ...(query.propertyId && billSourceUnitWhere({ propertyId: query.propertyId })),
     ...(query.status && { status: query.status }),
     ...(query.type && { type: query.type }),
     ...(query.hasReading && { utilityDetail: { not: Prisma.DbNull } }),
     ...(Object.keys(amountBounds).length > 0 && { amount: amountBounds }),
     ...buildDueDateWhere(query),
+    ...buildBillSearchWhere(query),
   };
 }
 

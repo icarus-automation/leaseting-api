@@ -4,6 +4,7 @@ import { daysBetweenUtc } from '../../../common/utils/date.util';
 import { fetchOutstandingBills } from '../../reports/receivables.query';
 import { billTypeLabel } from '../../reports/report-format.util';
 import { formatValue, toNumber } from './dataset-format.util';
+import { billEntity, tenantEntity, withEntities } from './kit-entity';
 import {
   dateSchema,
   defineDataset,
@@ -74,19 +75,27 @@ export const unpaidBillsDataset = defineDataset({
     });
 
     return bills
-      .map((bill) => ({
-        residentName: bill.residentName,
-        contactNo: bill.contactNo,
-        propertyName: bill.propertyName,
-        unitNo: bill.unitNo,
-        billType: billTypeLabel(bill.type),
-        dueDate: bill.dueDate,
-        daysOverdue: daysBetweenUtc(bill.dueDate, asOf),
-        amount: toNumber(bill.amount),
-        paid: toNumber(bill.paid),
-        balance: toNumber(bill.amount.minus(bill.paid)),
-        notes: bill.notes,
-      }))
+      .map((bill) =>
+        withEntities(
+          {
+            residentName: bill.residentName,
+            contactNo: bill.contactNo,
+            propertyName: bill.propertyName,
+            unitNo: bill.unitNo,
+            billType: billTypeLabel(bill.type),
+            dueDate: bill.dueDate,
+            daysOverdue: daysBetweenUtc(bill.dueDate, asOf),
+            amount: toNumber(bill.amount),
+            paid: toNumber(bill.paid),
+            balance: toNumber(bill.amount.minus(bill.paid)),
+            notes: bill.notes,
+          },
+          [
+            billEntity({ id: bill.billId, ...bill, amount: bill.amount.minus(bill.paid), paid: false, asOf }),
+            tenantEntity({ id: bill.residentId, name: bill.residentName, unitNo: bill.unitNo }),
+          ],
+        ),
+      )
       .filter(
         (row) =>
           row.daysOverdue >= (filters.minDaysOverdue ?? Number.NEGATIVE_INFINITY) &&

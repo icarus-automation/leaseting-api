@@ -53,6 +53,7 @@ model Organization {
   paymentDestinations         PaymentDestination[]
   paymentSubmissions          PaymentSubmission[]
   maintenanceRequests         MaintenanceRequest[]
+  maintenanceRequestRounds    MaintenanceRequestRound[]
   privacyNoticeVersions       PrivacyNoticeVersion[]
   privacyConsents             PrivacyConsent[]
 
@@ -215,6 +216,10 @@ enum AuditAction {
   MEMBER_PERMISSIONS_CHANGED
   PARKING_PASS_CARD_LINKED
   PARKING_PASS_CARD_UNLINKED
+  MAINTENANCE_REQUEST_STARTED
+  MAINTENANCE_REQUEST_RESOLVED
+  MAINTENANCE_REQUEST_CANCELLED
+  MAINTENANCE_REQUEST_REOPENED
 }
 
 enum AuditTargetType {
@@ -240,6 +245,7 @@ enum AuditTargetType {
   PROPERTY_TYPE
   PRIVACY_NOTICE
   PRIVACY_CONSENT
+  MAINTENANCE_REQUEST
 }
 
 // Append-only: a trigger (prisma/rls/tenant-policies.sql) rejects UPDATE and

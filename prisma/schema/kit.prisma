@@ -89,6 +89,11 @@ model KitMessage {
   // markers in `content` point into this list, 1-based.
   sources Json @default("[]")
 
+  // Records the reply's data reads returned, as [{ type, id, label, sublabel?,
+  // status?, propertyId?, unitId? }], for the client's chips. Never written
+  // from the model's text. Older rows read as [].
+  entities Json @default("[]")
+
   createdAt DateTime @default(now()) @map("created_at")
 
   organizationId String          @map("organization_id")

@@ -63,6 +63,16 @@ function buildRequest(
     startedByUserId: staffUserId,
     resolvedAt,
     resolvedByUserId: staffUserId,
+    cancelledAt: null,
+    cancelReason: null,
+    cancelledByUserId: null,
+    cancelledByResident: false,
+    reopenedAt: null,
+    reopenNote: null,
+    reopenPhotoKeys: [],
+    reopenedByUserId: null,
+    reopenedByResident: false,
+    resolutionPhotoKeys: [],
     createdAt: filedAt,
     updatedAt: resolvedAt,
   };
@@ -91,6 +101,7 @@ async function ensureDemoRequest(
   });
   const data = buildRequest(request, organizationId, lease, staffUserId);
   if (existing) {
+    await tx.maintenanceRequestRound.deleteMany({ where: { requestId: existing.id } });
     await tx.maintenanceRequest.update({ where: { id: existing.id }, data });
     return 'refreshed';
   }

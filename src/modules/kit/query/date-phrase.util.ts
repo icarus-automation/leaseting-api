@@ -49,6 +49,16 @@ export function readDateWindow(text: string, today: Date): DateWindow | null {
   return null;
 }
 
+/** "today" or "yesterday" as a one-day window. */
+export function readDayWord(text: string, today: Date): DateWindow | null {
+  if (/\btoday\b/i.test(text)) return { from: iso(today), to: iso(today) };
+  if (/\byesterday\b/i.test(text)) {
+    const day = iso(addDaysUtc(today, -1));
+    return { from: day, to: day };
+  }
+  return null;
+}
+
 export function readHorizonDays(text: string, maxDays: number): number | null {
   const days = /\b(?:next|within|in|expiring in) (?:the )?(\d{1,3}) days?\b/i.exec(text);
   if (days) return clamp(Number(days[1]), maxDays);

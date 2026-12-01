@@ -24,8 +24,15 @@ describe('buildMaintenanceRequestPhotosPipe', () => {
     }
   });
 
+  it('says which files are allowed, and how large', () => {
+    expect(validators[0].buildErrorMessage(declared('image/png'))).toBe('Each photo must be 10 MB or less.');
+    for (const validator of validators.slice(1)) {
+      expect(validator.buildErrorMessage(declared('video/mp4'))).toBe('Photos must be JPG, PNG, or WebP images.');
+    }
+  });
+
   it('refuses a declared type that would be served back as something other than an image', async () => {
-    for (const type of ['text/html', 'image/svg+xml', 'application/octet-stream']) {
+    for (const type of ['text/html', 'image/svg+xml', 'application/octet-stream', 'video/mp4', 'application/pdf']) {
       await expect(declaredType.isValid(declared(type))).resolves.toBe(false);
     }
   });

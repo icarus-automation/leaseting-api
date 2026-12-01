@@ -19,26 +19,31 @@ model User {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  sessions                    Session[]
-  accounts                    Account[]
-  members                     Member[]
-  invitations                 Invitation[]
-  dismissedKitEvents          KitEvent[]
-  kitConversations            KitConversation[]
-  residentAccount             ResidentAccount?
-  recordedPayments            Payment[]            @relation("PaymentRecordedBy")
-  voidedPayments              Payment[]            @relation("PaymentVoidedBy")
-  reviewedSubmissions         PaymentSubmission[]  @relation("SubmissionReviewedBy")
-  parkingShifts               ParkingShift[]       @relation("ParkingShiftAttendant")
-  confirmedParkingShifts      ParkingShift[]       @relation("ParkingShiftConfirmedBy")
-  parkingEntries              ParkingSession[]     @relation("ParkingSessionEntryAttendant")
-  parkingExits                ParkingSession[]     @relation("ParkingSessionExitAttendant")
-  voidedParkingSessions       ParkingSession[]     @relation("ParkingSessionVoidedBy")
-  startedMaintenanceRequests  MaintenanceRequest[] @relation("MaintenanceRequestStartedBy")
-  resolvedMaintenanceRequests MaintenanceRequest[] @relation("MaintenanceRequestResolvedBy")
-  endedParkingPasses          ParkingPass[]        @relation("ParkingPassEndedBy")
-  takenParkingPassPayments    ParkingPassPayment[] @relation("ParkingPassPaymentTakenBy")
-  refundedParkingPasses       ParkingPassRefund[]  @relation("ParkingPassRefundedBy")
+  sessions                     Session[]
+  accounts                     Account[]
+  members                      Member[]
+  invitations                  Invitation[]
+  dismissedKitEvents           KitEvent[]
+  kitConversations             KitConversation[]
+  residentAccount              ResidentAccount?
+  recordedPayments             Payment[]                 @relation("PaymentRecordedBy")
+  voidedPayments               Payment[]                 @relation("PaymentVoidedBy")
+  reviewedSubmissions          PaymentSubmission[]       @relation("SubmissionReviewedBy")
+  parkingShifts                ParkingShift[]            @relation("ParkingShiftAttendant")
+  confirmedParkingShifts       ParkingShift[]            @relation("ParkingShiftConfirmedBy")
+  parkingEntries               ParkingSession[]          @relation("ParkingSessionEntryAttendant")
+  parkingExits                 ParkingSession[]          @relation("ParkingSessionExitAttendant")
+  voidedParkingSessions        ParkingSession[]          @relation("ParkingSessionVoidedBy")
+  startedMaintenanceRequests   MaintenanceRequest[]      @relation("MaintenanceRequestStartedBy")
+  resolvedMaintenanceRequests  MaintenanceRequest[]      @relation("MaintenanceRequestResolvedBy")
+  cancelledMaintenanceRequests MaintenanceRequest[]      @relation("MaintenanceRequestCancelledBy")
+  reopenedMaintenanceRequests  MaintenanceRequest[]      @relation("MaintenanceRequestReopenedBy")
+  startedMaintenanceRounds     MaintenanceRequestRound[] @relation("MaintenanceRequestRoundStartedBy")
+  resolvedMaintenanceRounds    MaintenanceRequestRound[] @relation("MaintenanceRequestRoundResolvedBy")
+  reopenedMaintenanceRounds    MaintenanceRequestRound[] @relation("MaintenanceRequestRoundReopenedBy")
+  endedParkingPasses           ParkingPass[]             @relation("ParkingPassEndedBy")
+  takenParkingPassPayments     ParkingPassPayment[]      @relation("ParkingPassPaymentTakenBy")
+  refundedParkingPasses        ParkingPassRefund[]       @relation("ParkingPassRefundedBy")
 
   @@map("users")
 }

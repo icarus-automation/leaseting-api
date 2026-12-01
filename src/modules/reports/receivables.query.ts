@@ -36,6 +36,7 @@ export async function fetchOutstandingBills(
     select: {
       id: true,
       type: true,
+      chargeName: true,
       amount: true,
       dueDate: true,
       notes: true,
@@ -44,7 +45,7 @@ export async function fetchOutstandingBills(
       ownershipId: true,
       payments: { where: { paidOn: { lte: asOf }, ...CONFIRMED_PAYMENT_WHERE }, select: { amount: true } },
       resident: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
-      ...billSourceUnitSelect({ id: true, unitNo: true, property: { select: { name: true } } }),
+      ...billSourceUnitSelect({ id: true, unitNo: true, propertyId: true, property: { select: { name: true } } }),
     },
   });
 
@@ -61,7 +62,9 @@ export async function fetchOutstandingBills(
         unitId: unit.id,
         unitNo: unit.unitNo,
         propertyName: unit.property.name,
+        propertyId: unit.propertyId,
         type: bill.type,
+        chargeName: bill.chargeName,
         dueDate: bill.dueDate,
         amount: bill.amount,
         paid: bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0)),

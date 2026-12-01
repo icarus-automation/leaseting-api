@@ -1,7 +1,8 @@
 import { Logger } from '@nestjs/common';
 
 import { EmailService } from '../email/email.service';
-import { createInvitationEmailSender } from './invitation-email.hook';
+import type { CustomRoleReader, CustomRoleRecord } from './custom-roles';
+import { UNKNOWN_ROLE_LABEL, createInvitationEmailSender } from './invitation-email.hook';
 import { isInvitationTokenValid } from './invitation-token';
 
 const FROM = 'Leaseting <no-reply@mail.leaseting.com>';
@@ -11,9 +12,16 @@ const invitation = {
   expiresAt: new Date('2026-11-06T09:00:00.000Z'),
 };
 
+const CUSTOM_ROLE_ID = 'cdd3e554-f32e-43a1-884b-97bb49163f82';
+
+function rolesOf(records: Partial<CustomRoleRecord>[]): CustomRoleReader & { findMany: jest.Mock } {
+  const findMany = jest.fn().mockResolvedValue(records);
+  return { organizationRole: { findMany }, findMany };
+}
+
 const invitationEmail = {
   email: 'new.hire@example.com',
-  organization: { name: 'Brickstone Realty', contactEmail: 'office@brickstone.test' },
+  organization: { id: 'org-1', name: 'Brickstone Realty', contactEmail: 'office@brickstone.test' },
   invitation,
   inviter: { user: { name: 'Olive Owner' } },
 };
@@ -34,7 +42,7 @@ describe('invitation email', () => {
       >()
       .mockResolvedValue({ data: { id: 'email-1' }, error: null });
 
-    await createInvitationEmailSender(new EmailService({ emails: { send } }, FROM))(invitationEmail);
+    await createInvitationEmailSender(new EmailService({ emails: { send } }, FROM), rolesOf([]))(invitationEmail);
 
     expect(send).toHaveBeenCalledTimes(1);
     const [payload, options] = send.mock.calls[0];
@@ -63,9 +71,9 @@ describe('invitation email', () => {
     const send = jest
       .fn<Promise<{ data: { id: string }; error: null }>, [{ replyTo?: string }]>()
       .mockResolvedValue({ data: { id: 'email-1' }, error: null });
-    await createInvitationEmailSender(new EmailService({ emails: { send } }, FROM))({
+    await createInvitationEmailSender(new EmailService({ emails: { send } }, FROM), rolesOf([]))({
       ...invitationEmail,
-      organization: { name: 'Brickstone Realty', contactEmail: null },
+      organization: { id: 'org-1', name: 'Brickstone Realty', contactEmail: null },
     });
 
     expect(send.mock.calls[0][0]).not.toHaveProperty('replyTo');
@@ -78,7 +86,43 @@ describe('invitation email', () => {
     });
 
     await expect(
-      createInvitationEmailSender(new EmailService({ emails: { send } }, FROM))(invitationEmail),
+      createInvitationEmailSender(new EmailService({ emails: { send } }, FROM), rolesOf([]))(invitationEmail),
     ).resolves.toBeUndefined();
+  });
+
+  it('sends a custom role by its name, never its id', async () => {
+    const send = jest.fn().mockResolvedValue({ data: { id: 'email-1' }, error: null });
+    const roles = rolesOf([{ role: CUSTOM_ROLE_ID, name: 'Leasing Officer' }]);
+
+    await createInvitationEmailSender(new EmailService({ emails: { send } }, FROM), roles)({
+      ...invitationEmail,
+      invitation: { ...invitation, role: CUSTOM_ROLE_ID },
+    });
+
+    expect(roles.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { organizationId: 'org-1', role: { in: [CUSTOM_ROLE_ID] } } }),
+    );
+    expect((send.mock.calls as [[{ template: { variables: Record<string, string> } }]])[0][0].template.variables.ROLE_LABEL).toBe(
+      'Leasing Officer',
+    );
+  });
+
+  it.each([
+    ['the role no longer exists', rolesOf([])],
+    [
+      'the lookup fails',
+      { organizationRole: { findMany: jest.fn().mockRejectedValue(new Error('connection reset')) } },
+    ],
+  ])('falls back to a readable label when %s', async (_case, roles: CustomRoleReader) => {
+    const send = jest.fn().mockResolvedValue({ data: { id: 'email-1' }, error: null });
+
+    await createInvitationEmailSender(new EmailService({ emails: { send } }, FROM), roles)({
+      ...invitationEmail,
+      invitation: { ...invitation, role: CUSTOM_ROLE_ID },
+    });
+
+    const variables = (send.mock.calls as [[{ template: { variables: Record<string, string> } }]])[0][0].template.variables;
+    expect(variables.ROLE_LABEL).toBe(UNKNOWN_ROLE_LABEL);
+    expect(JSON.stringify(variables)).not.toContain(CUSTOM_ROLE_ID);
   });
 });

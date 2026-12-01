@@ -18,6 +18,7 @@ import {
 import { money } from '../audit-events/audit-display';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
+import { assertDateOrder, containsText, everyTerm, personNameTerm } from '../../common/utils/text-search.util';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
@@ -38,6 +39,45 @@ import {
 import { destinationPayee } from '../payment-destinations/payment-destinations.service';
 import { CreatePaymentSubmissionDTO } from './dto/create-payment-submission.dto';
 import { FilterPaymentSubmissionsDTO } from './dto/filter-payment-submissions.dto';
+
+/** A word of the search box: in the tenant's name, the reference number, or the destination or account name. */
+function submissionSearchTerm(term: string): Prisma.PaymentSubmissionWhereInput {
+  return {
+    OR: [
+      { resident: personNameTerm(term) },
+      { referenceNo: containsText(term) },
+      { destinationName: containsText(term) },
+      { accountName: containsText(term) },
+    ],
+  };
+}
+
+/** Bill and search filters sit under AND: each would otherwise replace another's `bill` or OR. */
+function buildSubmissionWhere(query: FilterPaymentSubmissionsDTO): Prisma.PaymentSubmissionWhereInput {
+  const amount = {
+    ...(query.amountMin !== undefined && { gte: query.amountMin }),
+    ...(query.amountMax !== undefined && { lte: query.amountMax }),
+  };
+  const clauses = [
+    query.propertyId ? { bill: billSourceUnitWhere({ propertyId: query.propertyId }) } : null,
+    query.billType ? { bill: { type: query.billType } } : null,
+    everyTerm(query.q, submissionSearchTerm),
+  ].filter((clause) => clause !== null);
+
+  return {
+    ...(query.status && { status: query.status }),
+    ...(query.residentId && { residentId: query.residentId }),
+    ...(query.billId && { billId: query.billId }),
+    ...(Object.keys(amount).length > 0 && { amount }),
+    ...((query.paidFrom || query.paidTo) && {
+      paidOn: {
+        ...(query.paidFrom && { gte: new Date(query.paidFrom) }),
+        ...(query.paidTo && { lte: new Date(query.paidTo) }),
+      },
+    }),
+    ...(clauses.length > 0 && { AND: clauses }),
+  };
+}
 
 export interface PaymentSubmissionResponse {
   id: string;
@@ -137,14 +177,10 @@ export class PaymentSubmissionsService {
   ) {}
 
   async getAllSubmissions(query: FilterPaymentSubmissionsDTO): Promise<PaginatedResponse<PaymentSubmissionResponse>> {
+    assertDateOrder(query.paidFrom, query.paidTo, ['paidFrom', 'paidTo']);
     const scope = await this.propertyScope.resolve();
     if (query.propertyId) scope.assertIncludes(query.propertyId);
-    const where: Prisma.PaymentSubmissionWhereInput = scope.paymentSubmissionWhere({
-      ...(query.status && { status: query.status }),
-      ...(query.residentId && { residentId: query.residentId }),
-      ...(query.billId && { billId: query.billId }),
-      ...(query.propertyId && { bill: billSourceUnitWhere({ propertyId: query.propertyId }) }),
-    });
+    const where: Prisma.PaymentSubmissionWhereInput = scope.paymentSubmissionWhere(buildSubmissionWhere(query));
 
     const [rows, total] = await Promise.all([
       this.tenantPrisma.client.paymentSubmission.findMany({

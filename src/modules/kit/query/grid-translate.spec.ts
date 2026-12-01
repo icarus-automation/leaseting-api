@@ -1,4 +1,4 @@
-import { BillType } from '@prisma/client';
+import { BillType, ChargeItemSystemKey } from '@prisma/client';
 
 import { gridGrammar } from './grid-catalog';
 import type { GridReferences } from './grid-query.types';
@@ -7,6 +7,11 @@ const references: GridReferences = {
   properties: [
     { id: 'p-1', name: 'Mabini Residences', city: 'Manila' },
     { id: 'p-2', name: 'Rizal Heights', city: 'Quezon City' },
+  ],
+  charges: [
+    { name: 'Late fee', systemKey: ChargeItemSystemKey.LATE_FEE },
+    { name: 'Key Deposit', systemKey: null },
+    { name: 'Monthly parking', systemKey: null },
   ],
 };
 
@@ -33,6 +38,7 @@ describe('tenants grammar', () => {
         { id: 'p-1', name: 'One', city: 'Manila' },
         { id: 'p-2', name: 'Two', city: 'Manila' },
       ],
+      charges: [],
     };
     expect(grammar.translate({ property: 'Manila' }, twoInOneCity).filters).toEqual({});
   });

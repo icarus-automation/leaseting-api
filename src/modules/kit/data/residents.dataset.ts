@@ -16,6 +16,7 @@ import {
   residentsPhrase,
   scopeSchema,
 } from './dataset.types';
+import { tenantEntity, unitEntity, withEntities } from './kit-entity';
 
 const params = z.object({
   scope: scopeSchema,
@@ -95,7 +96,7 @@ export const residentsDataset = defineDataset({
             monthlyRent: true,
             dueDay: true,
             terminatedAt: true,
-            unit: { select: { unitNo: true, property: { select: { name: true } } } },
+            unit: { select: { id: true, unitNo: true, propertyId: true, property: { select: { name: true } } } },
           },
         },
       },
@@ -110,8 +111,9 @@ export const residentsDataset = defineDataset({
             candidate.endDate >= today,
         ) ?? resident.leases[0];
 
-      return {
-        residentName: fullName(resident),
+      const residentName = fullName(resident);
+      return withEntities({
+        residentName,
         contactNo: resident.contactNo,
         email: resident.email,
         propertyName: lease?.unit.property.name ?? null,
@@ -122,7 +124,12 @@ export const residentsDataset = defineDataset({
         dueDay: lease?.dueDay ?? null,
         balance: balances.get(resident.id) ?? 0,
         status: residentStatus(resident.isArchived, Boolean(lease), lease?.endDate ?? null, today),
-      };
+      }, [
+        tenantEntity({ id: resident.id, name: residentName, unitNo: lease?.unit.unitNo }),
+        lease
+          ? unitEntity({ ...lease.unit, propertyName: lease.unit.property.name })
+          : null,
+      ]);
     });
   },
 });

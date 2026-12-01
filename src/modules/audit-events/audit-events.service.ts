@@ -3,6 +3,7 @@ import { AuditAction, AuditTargetType, Prisma } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { manilaDayRange } from '../../common/utils/date.util';
+import { containsText, everyTerm } from '../../common/utils/text-search.util';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { actionsForArea, areaOf, AuditArea } from './audit-areas';
@@ -104,7 +105,7 @@ export class AuditEventsService {
         ? { action: query.action }
         : query.area && { action: { in: actionsForArea(query.area) } }),
       ...(query.propertyId && { propertyId: query.propertyId }),
-      ...(q && { targetLabel: { contains: q, mode: 'insensitive' } }),
+      ...searchWhere(q, query.actor),
       ...((query.from || query.to) && {
         createdAt: {
           ...(query.from && { gte: manilaDayRange(query.from, query.from).start }),
@@ -146,6 +147,18 @@ export class AuditEventsService {
         : [],
     );
   }
+}
+
+/**
+ * Target and actor words, under AND: a limited viewer's visibility is an OR
+ * on the same object, which a second OR would replace.
+ */
+function searchWhere(target: string | undefined, actor: string | undefined): Prisma.AuditEventWhereInput {
+  const clauses = [
+    everyTerm(target, (term) => ({ targetLabel: containsText(term) })),
+    everyTerm(actor, (term) => ({ OR: [{ actorName: containsText(term) }, { actorEmail: containsText(term) }] })),
+  ].filter((clause) => clause !== null);
+  return clauses.length ? { AND: clauses } : {};
 }
 
 function visibleTo(organizationId: string, viewerScope: PropertyScope): Prisma.AuditEventWhereInput {

@@ -1,18 +1,22 @@
 import { AuditAction } from '@prisma/client';
-import { IsEnum, IsIn, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
+import { IsEnum, IsIn, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 
+import { IsDateOnly } from '../../../common/dto/date-only.decorator';
 import { PaginationQueryDTO } from '../../../common/dto/pagination-query.dto';
 import { AUDIT_AREAS } from '../audit-areas';
 import type { AuditArea } from '../audit-areas';
-
-const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
-const DATE_ONLY_MESSAGE = '$property must be a date like 2026-10-30';
 
 export class FilterAuditEventsDTO extends PaginationQueryDTO {
   /** User id of whoever made the change. */
   @IsOptional()
   @IsUUID()
   actorId?: string;
+
+  /** Words in the name or email of whoever made the change. Every word must match. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  actor?: string;
 
   @IsOptional()
   @IsIn([...AUDIT_AREAS])
@@ -29,15 +33,15 @@ export class FilterAuditEventsDTO extends PaginationQueryDTO {
 
   /** First Manila day to include. */
   @IsOptional()
-  @Matches(DATE_ONLY, { message: DATE_ONLY_MESSAGE })
+  @IsDateOnly()
   from?: string;
 
   /** Last Manila day to include. */
   @IsOptional()
-  @Matches(DATE_ONLY, { message: DATE_ONLY_MESSAGE })
+  @IsDateOnly()
   to?: string;
 
-  /** Case-insensitive match on the target's name. */
+  /** Words in the target's name. Every word must match. */
   @IsOptional()
   @IsString()
   @MaxLength(120)

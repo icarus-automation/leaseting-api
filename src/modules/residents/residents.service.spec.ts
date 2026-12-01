@@ -74,22 +74,41 @@ describe('ResidentsService', () => {
     expect(storage.deleteObject).toHaveBeenCalledWith('residents/photo.png');
   });
 
-  it('filters name search case-insensitively', async () => {
+  it('filters name search case-insensitively, every word in the first name, last name or email', async () => {
     client.resident.findMany.mockResolvedValue([]);
     client.resident.count.mockResolvedValue(0);
 
-    await service.getAllResidents({ page: 1, limit: 10, q: 'bello' });
+    await service.getAllResidents({ page: 1, limit: 10, q: 'Juan  Bello' });
 
+    const wordMatch = (word: string) => ({
+      OR: [
+        { OR: [{ firstName: { contains: word, mode: 'insensitive' } }, { lastName: { contains: word, mode: 'insensitive' } }] },
+        { email: { contains: word, mode: 'insensitive' } },
+      ],
+    });
     expect(client.resident.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({
-          OR: [
-            { firstName: { contains: 'bello', mode: 'insensitive' } },
-            { lastName: { contains: 'bello', mode: 'insensitive' } },
-          ],
-        }) as object,
+        where: expect.objectContaining({ AND: [{ AND: [wordMatch('juan'), wordMatch('bello')] }] }) as object,
       }),
     );
+  });
+
+  it('keeps the name search when a property is picked too', async () => {
+    client.resident.findMany.mockResolvedValue([]);
+    client.resident.count.mockResolvedValue(0);
+
+    await service.getAllResidents({
+      page: 1,
+      limit: 10,
+      q: 'bello',
+      propertyId: '6f1c2c64-8a4f-4c1e-9d3e-2b7a0d1e5f10',
+    });
+
+    const where = (client.resident.findMany.mock.calls as [[{ where: { AND: object[]; OR?: unknown } }]])[0][0].where;
+    expect(where.OR).toBeUndefined();
+    expect(where.AND).toHaveLength(2);
+    expect(JSON.stringify(where.AND[0])).toContain('bello');
+    expect(JSON.stringify(where.AND[1])).toContain('6f1c2c64-8a4f-4c1e-9d3e-2b7a0d1e5f10');
   });
 
   it('rejects archiving a tenant with an active lease', async () => {

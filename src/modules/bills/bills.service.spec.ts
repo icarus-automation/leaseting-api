@@ -47,6 +47,50 @@ describe('BillsService', () => {
     expect(client.bill.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'bill-1' } }));
     expect(client.bill.count).toHaveBeenCalledWith({ where: { id: 'bill-1' } });
   });
+  describe('search', () => {
+    const labelTerm = (word: string, types: BillType[]) => [
+      { chargeName: { contains: word, mode: 'insensitive' } },
+      ...(types.length ? [{ chargeName: null, type: { in: types } }] : []),
+    ];
+
+    beforeEach(() => {
+      client.bill.findMany.mockResolvedValue([]);
+      client.bill.count.mockResolvedValue(0);
+    });
+
+    it('finds "Late fee" bills by charge name, not by lateness', async () => {
+      await service.getAllBills({ page: 1, limit: 10, q: 'Late fees' });
+
+      const where = (client.bill.findMany.mock.lastCall as [{ where: Prisma.BillWhereInput }])[0].where;
+      expect(where).not.toHaveProperty('dueDate');
+      expect(where).not.toHaveProperty('status');
+      const [late, fees] = ((where.AND as Prisma.BillWhereInput[])[0].AND as { OR: object[] }[]).map((term) => term.OR);
+      expect(late).toEqual(expect.arrayContaining(labelTerm('late', [])));
+      expect(fees).toEqual(expect.arrayContaining(labelTerm('fee', [])));
+      expect(late).toEqual(expect.arrayContaining([{ notes: { contains: 'late', mode: 'insensitive' } }]));
+    });
+
+    it('matches a type label for bills with no charge name', async () => {
+      await service.getAllBills({ page: 1, limit: 10, charge: 'parking pass' });
+
+      const where = (client.bill.findMany.mock.lastCall as [{ where: Prisma.BillWhereInput }])[0].where;
+      expect(where.AND).toEqual([
+        { AND: [{ OR: labelTerm('parking', [BillType.PARKING_PASS]) }, { OR: labelTerm('pas', [BillType.PARKING_PASS]) }] },
+      ]);
+    });
+
+    it('keeps the search beside the property filter instead of replacing its OR', async () => {
+      await service.getAllBills({ page: 1, limit: 10, q: 'santos', propertyId: 'property-1' });
+
+      const where = (client.bill.findMany.mock.lastCall as [{ where: Prisma.BillWhereInput }])[0].where;
+      expect(where.OR).toEqual([
+        { lease: { unit: { propertyId: 'property-1' } } },
+        { ownership: { unit: { propertyId: 'property-1' } } },
+      ]);
+      expect(JSON.stringify(where.AND)).toContain('santos');
+    });
+  });
+
   /** Where a bill sits: the property checks read it through its lease. */
   const billLease = { unit: { propertyId: 'property-1', property: { id: 'property-1', name: 'Brickstone' } } };
   const paidBill = { id: 'bill-1', status: BillStatus.PAID, amount, payments: [], lease: billLease };

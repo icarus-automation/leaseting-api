@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { BILL_TYPE_LABELS } from '../bills/bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
+import { assertDateOrder, containsText, everyTerm, personNameTerm } from '../../common/utils/text-search.util';
 import { toRentCharges } from '../leases/lease-rent-charges.util';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -39,6 +40,44 @@ export interface SoaResponse {
     resident: { id: string; firstName: string; lastName: string };
     unit: { id: string; unitNo: string; property: { id: string; name: string } };
   } | null;
+}
+
+/** A statement's lease or ownership matches `where`. */
+function soaSourceWhere(where: Prisma.LeaseWhereInput & Prisma.UnitOwnershipWhereInput): Prisma.SoaStatementWhereInput {
+  return { OR: [{ lease: where }, { ownership: where }] };
+}
+
+/** A word of the search box: in the SOA number, the tenant's name or the unit number. */
+function soaSearchTerm(term: string): Prisma.SoaStatementWhereInput {
+  return {
+    OR: [
+      { soaNo: containsText(term) },
+      soaSourceWhere({ resident: personNameTerm(term) }),
+      soaSourceWhere({ unit: { unitNo: containsText(term) } }),
+    ],
+  };
+}
+
+/** Each source filter is an OR across lease and ownership, so they all sit under AND. */
+function buildSoaWhere(query: FilterSoaDTO): Prisma.SoaStatementWhereInput {
+  const clauses = [
+    query.residentId ? soaSourceWhere({ residentId: query.residentId }) : null,
+    query.propertyId ? soaSourceWhere({ unit: { propertyId: query.propertyId } }) : null,
+    everyTerm(query.q, soaSearchTerm),
+  ].filter((clause) => clause !== null);
+
+  return {
+    ...(query.leaseId && { leaseId: query.leaseId }),
+    ...(query.ownershipId && { ownershipId: query.ownershipId }),
+    ...(query.smsStatus && { smsStatus: query.smsStatus }),
+    ...((query.statementFrom || query.statementTo) && {
+      statementDate: {
+        ...(query.statementFrom && { gte: new Date(query.statementFrom) }),
+        ...(query.statementTo && { lte: new Date(query.statementTo) }),
+      },
+    }),
+    ...(clauses.length > 0 && { AND: clauses }),
+  };
 }
 
 const soaSourceSelect = {
@@ -270,14 +309,10 @@ export class SoaService {
   }
 
   async getAllSoaStatements(query: FilterSoaDTO): Promise<PaginatedResponse<SoaResponse>> {
+    assertDateOrder(query.statementFrom, query.statementTo, ['statementFrom', 'statementTo']);
     const scope = await this.propertyScope.resolve();
-    const where: Prisma.SoaStatementWhereInput = scope.soaStatementWhere({
-      ...(query.leaseId && { leaseId: query.leaseId }),
-      ...(query.ownershipId && { ownershipId: query.ownershipId }),
-      ...(query.residentId && {
-        OR: [{ lease: { residentId: query.residentId } }, { ownership: { residentId: query.residentId } }],
-      }),
-    });
+    if (query.propertyId) scope.assertIncludes(query.propertyId);
+    const where: Prisma.SoaStatementWhereInput = scope.soaStatementWhere(buildSoaWhere(query));
 
     const [statements, total] = await Promise.all([
       this.tenantPrisma.client.soaStatement.findMany({

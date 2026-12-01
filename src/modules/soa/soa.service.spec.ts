@@ -77,6 +77,53 @@ describe('SoaService.generateSoa', () => {
     }));
   });
 
+  it('filters the statement list by search, property, SMS status and statement dates', async () => {
+    client.soaStatement.findMany.mockResolvedValue([]);
+    client.soaStatement.count.mockResolvedValue(0);
+
+    await service.getAllSoaStatements({
+      page: 1,
+      limit: 10,
+      q: 'santos',
+      propertyId: 'property-1',
+      residentId: 'resident-1',
+      smsStatus: SoaSmsStatus.FAILED,
+      statementFrom: '2026-11-01',
+      statementTo: '2026-11-30',
+    });
+
+    const either = (where: object) => ({ OR: [{ lease: where }, { ownership: where }] });
+    expect(client.soaStatement.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          smsStatus: SoaSmsStatus.FAILED,
+          statementDate: { gte: new Date('2026-11-01'), lte: new Date('2026-11-30') },
+          AND: [
+            either({ residentId: 'resident-1' }),
+            either({ unit: { propertyId: 'property-1' } }),
+            {
+              AND: [
+                {
+                  OR: [
+                    { soaNo: { contains: 'santos', mode: 'insensitive' } },
+                    either({ resident: { OR: [{ firstName: { contains: 'santos', mode: 'insensitive' } }, { lastName: { contains: 'santos', mode: 'insensitive' } }] } }),
+                    either({ unit: { unitNo: { contains: 'santos', mode: 'insensitive' } } }),
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+  });
+
+  it('refuses a reversed statement window', async () => {
+    await expect(
+      service.getAllSoaStatements({ page: 1, limit: 10, statementFrom: '2026-12-01', statementTo: '2026-11-01' }),
+    ).rejects.toThrow('`statementFrom` must be on or before `statementTo`.');
+  });
+
   it('snapshots a multi-line monthly charge on a rent line even when the bill is partially paid', async () => {
     client.lease.findFirst.mockResolvedValue(
       leaseRow([

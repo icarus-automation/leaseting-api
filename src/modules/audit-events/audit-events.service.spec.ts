@@ -233,7 +233,31 @@ describe('AuditEventsService', () => {
           where: {
             organizationId: 'org-1',
             propertyId: 'p-harbor',
-            targetLabel: { contains: 'Harbor', mode: 'insensitive' },
+            AND: [{ AND: [{ targetLabel: { contains: 'harbor', mode: 'insensitive' } }] }],
+          },
+        }),
+      );
+    });
+
+    it('finds whoever made the change by name or email', async () => {
+      await service.getAuditEvents({ page: 1, limit: 10, actor: 'maria' });
+
+      expect(client.auditEvent.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            organizationId: 'org-1',
+            AND: [
+              {
+                AND: [
+                  {
+                    OR: [
+                      { actorName: { contains: 'maria', mode: 'insensitive' } },
+                      { actorEmail: { contains: 'maria', mode: 'insensitive' } },
+                    ],
+                  },
+                ],
+              },
+            ],
           },
         }),
       );

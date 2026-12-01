@@ -4,6 +4,7 @@ import { dateOnlyToday } from '../../../common/utils/date.util';
 import { fullName } from '../../reports/report-format.util';
 import { toNumber } from './dataset-format.util';
 import { SCOPE_PHRASE, archivedFilter, defineDataset, idSchema, scopeSchema } from './dataset.types';
+import { tenantEntity, unitEntity, withEntities } from './kit-entity';
 
 const OCCUPANCY_PHRASE: Record<'occupied' | 'vacant' | 'all', string> = {
   occupied: 'occupied units only',
@@ -61,7 +62,9 @@ export const unitsDataset = defineDataset({
       orderBy: [{ property: { name: 'asc' } }, { floor: { level: 'asc' } }, { unitNo: 'asc' }],
       take: limit,
       select: {
+        id: true,
         unitNo: true,
+        propertyId: true,
         monthlyRent: true,
         notes: true,
         isArchived: true,
@@ -73,7 +76,7 @@ export const unitsDataset = defineDataset({
           select: {
             monthlyRent: true,
             endDate: true,
-            resident: { select: { firstName: true, lastName: true, contactNo: true } },
+            resident: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
           },
         },
       },
@@ -81,18 +84,22 @@ export const unitsDataset = defineDataset({
 
     return units.map((unit) => {
       const lease = unit.leases[0];
-      return {
+      const residentName = lease ? fullName(lease.resident) : null;
+      return withEntities({
         propertyName: unit.property.name,
         floor: unit.floor.name ?? `Level ${unit.floor.level}`,
         unitNo: unit.unitNo,
         status: unit.isArchived ? 'Archived' : lease ? 'Occupied' : 'Vacant',
-        residentName: lease ? fullName(lease.resident) : null,
+        residentName,
         contactNo: lease?.resident.contactNo ?? null,
         askingRent: toNumber(unit.monthlyRent),
         contractRent: toNumber(lease?.monthlyRent),
         leaseEnd: lease?.endDate ?? null,
         notes: unit.notes,
-      };
+      }, [
+        unitEntity({ ...unit, propertyName: unit.property.name, occupied: Boolean(lease) }),
+        lease && residentName ? tenantEntity({ id: lease.resident.id, name: residentName, unitNo: unit.unitNo }) : null,
+      ]);
     });
   },
 });

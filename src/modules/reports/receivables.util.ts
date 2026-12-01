@@ -35,7 +35,11 @@ export interface OutstandingBill {
   unitId: string;
   unitNo: string;
   propertyName: string;
+  /** Set by [fetchOutstandingBills]; optional so report fixtures need not carry it. */
+  propertyId?: string;
   type: BillType;
+  /** The bill's snapshotted charge name. Set by [fetchOutstandingBills]. */
+  chargeName?: string | null;
   dueDate: Date;
   amount: Prisma.Decimal;
   paid: Prisma.Decimal;

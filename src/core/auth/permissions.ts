@@ -238,7 +238,7 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
   'maintenance_requests:manage': {
     group: 'maintenance',
     label: 'Handle maintenance requests',
-    description: 'Start and resolve maintenance requests.',
+    description: 'Start, resolve, cancel, and reopen maintenance requests.',
     scopable: true,
     grantable: true,
   },

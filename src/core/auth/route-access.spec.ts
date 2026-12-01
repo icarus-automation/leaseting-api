@@ -26,6 +26,12 @@ const EVERY_SIGNED_IN_ROLE: readonly OrganizationMemberRole[] = ORGANIZATION_MEM
 
 const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRole[]> = {
   'GET /access/catalog': ['owner', 'admin', 'member'],
+  'GET /maintenance-requests/:id/attachments/:name': ['owner', 'admin', 'member'],
+  'POST /maintenance-requests/:id/cancel': ['owner', 'admin', 'member'],
+  'POST /maintenance-requests/:id/reopen': ['owner', 'admin', 'member'],
+  'GET /portal/maintenance-requests/:id/attachments/:name': ['owner', 'admin', 'member', 'resident'],
+  'POST /portal/maintenance-requests/:id/cancel': ['owner', 'admin', 'member', 'resident'],
+  'POST /portal/maintenance-requests/:id/reopen': ['owner', 'admin', 'member', 'resident'],
   'GET /members': ['owner', 'admin', 'member'],
   'GET /members/:memberId/property-access': ['owner', 'admin', 'member'],
   'PUT /members/:memberId/property-access': ['owner', 'admin'],

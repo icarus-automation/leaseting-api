@@ -1,8 +1,21 @@
+import type { ChargeItemSystemKey } from '@prisma/client';
 import { z } from 'zod';
 
 import { MONTH_ABBREVIATIONS } from './month-names.const';
 
-export const GRID_IDS = ['residents', 'bills', 'leases'] as const;
+/**
+ * Each id is the staff list route it filters, without the slash. Filters are
+ * that route's own query parameters.
+ */
+export const GRID_IDS = [
+  'residents',
+  'bills',
+  'leases',
+  'soa',
+  'audit-events',
+  'maintenance-requests',
+  'payment-submissions',
+] as const;
 export type GridId = (typeof GRID_IDS)[number];
 
 export type FilterValue = string | number | boolean;
@@ -27,7 +40,19 @@ export type GridFilterKey =
   | 'hasBalance'
   | 'balanceMin'
   | 'overdueOnly'
-  | 'scope';
+  | 'scope'
+  | 'charge'
+  | 'smsStatus'
+  | 'statementFrom'
+  | 'statementTo'
+  | 'area'
+  | 'actor'
+  | 'from'
+  | 'to'
+  | 'createdFrom'
+  | 'createdTo'
+  | 'paidFrom'
+  | 'paidTo';
 
 export type GridFilters = Partial<Record<GridFilterKey, FilterValue>>;
 
@@ -39,6 +64,8 @@ export interface FilterChip {
 
 export interface GridReferences {
   properties: { id: string; name: string; city: string }[];
+  /** The organization's charge items, archived ones included: older bills still carry their names. */
+  charges: { name: string; systemKey: ChargeItemSystemKey | null }[];
 }
 
 export interface GridTranslation {

@@ -169,6 +169,7 @@ describe('PortalService', () => {
       status: 'UNPAID',
       paidAt: null,
       notes: null,
+      chargeName: null,
       utilityDetail: null,
       residentId: 'resident-1',
       leaseId: 'lease-1',
@@ -202,7 +203,22 @@ describe('PortalService', () => {
         }),
       );
       expect(Object.keys(page.data[0] as object).sort()).toEqual(
-        ['amount', 'balance', 'dueDate', 'id', 'latestSubmission', 'paidAmount', 'paidAt', 'pendingSubmission', 'settledOn', 'status', 'type'],
+        [
+          'amount',
+          'balance',
+          'chargeName',
+          'dueDate',
+          'id',
+          'label',
+          'latestSubmission',
+          'notes',
+          'paidAmount',
+          'paidAt',
+          'pendingSubmission',
+          'settledOn',
+          'status',
+          'type',
+        ],
       );
       expect((page.data[0] as { settledOn: Date }).settledOn).toEqual(new Date('2026-10-20T00:00:00.000Z'));
     });
@@ -234,10 +250,45 @@ describe('PortalService', () => {
       const bill = await service.getBill(ctx, 'bill-1');
 
       expect(Object.keys(bill).sort()).toEqual(
-        ['amount', 'balance', 'dueDate', 'id', 'lease', 'notes', 'paidAmount', 'paidAt', 'payments', 'status', 'submissions', 'type', 'utilityDetail'],
+        [
+          'amount',
+          'balance',
+          'chargeName',
+          'dueDate',
+          'id',
+          'label',
+          'lease',
+          'notes',
+          'paidAmount',
+          'paidAt',
+          'payments',
+          'status',
+          'submissions',
+          'type',
+          'utilityDetail',
+        ],
       );
       expect(Object.keys((bill as { lease?: object }).lease ?? {}).sort()).toEqual(['id', 'rentCharges', 'unit']);
       expect(bill.balance.toNumber()).toBe(3500);
+    });
+
+    it.each([
+      [{ type: 'OTHER', chargeName: 'Late fee' }, 'Late fee'],
+      [{ type: 'RENT', chargeName: null }, 'Rent'],
+      [{ type: 'PARKING_PASS', chargeName: null }, 'Parking pass'],
+      [{ type: 'PARKING_PASS', chargeName: 'Parking pass ABC 1234' }, 'Parking pass ABC 1234'],
+    ])('labels %o as %s on both the list and the detail, with its notes', async (fields, label) => {
+      const row = { ...billRow, ...fields, notes: 'Waived half per manager' };
+      client.bill.findMany.mockResolvedValue([row]);
+      client.bill.count.mockResolvedValue(1);
+      client.bill.findFirst.mockResolvedValue(row);
+
+      const page = await service.getBills(ctx, Object.assign(new FilterPortalBillsDTO(), { page: 1, limit: 10 }));
+      const detail = await service.getBill(ctx, 'bill-1');
+
+      for (const bill of [page.data[0], detail]) {
+        expect(bill).toMatchObject({ chargeName: fields.chargeName, label, notes: 'Waived half per manager' });
+      }
     });
 
     it('shows an owner bill through ownership without rent or lease data', async () => {

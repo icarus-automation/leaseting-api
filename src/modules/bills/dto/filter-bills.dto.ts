@@ -36,10 +36,20 @@ export class FilterBillsDTO extends PaginationQueryDTO {
   @IsUUID()
   propertyId?: string;
 
+  /**
+   * Words to find in the tenant's name, the bill's label (charge name, or its
+   * type's label when it has none) or its notes. Every word must match one of them.
+   */
   @IsOptional()
   @IsString()
   @MaxLength(120)
   q?: string;
+
+  /** Words in the bill's label only, e.g. "Late fee". Every word must match. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  charge?: string;
 
   @IsOptional()
   @IsEnum(BillStatus)

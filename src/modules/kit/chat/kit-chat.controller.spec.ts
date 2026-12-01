@@ -70,6 +70,7 @@ describe('KitChatController streaming transport', () => {
                     role: KitChatRole.USER,
                     content: 'How do I record a partial payment?',
                     sources: [],
+                    entities: [],
                     createdAt: new Date('2026-09-19T19:12:03.080Z'),
                   },
                   {
@@ -77,6 +78,7 @@ describe('KitChatController streaming transport', () => {
                     role: KitChatRole.ASSISTANT,
                     content: 'Partial payments go on the bill itself.',
                     sources: [],
+                    entities: [],
                     createdAt: new Date('2026-09-19T19:12:03.095Z'),
                   },
                 ],

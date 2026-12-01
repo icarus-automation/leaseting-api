@@ -6,6 +6,7 @@ import { CONFIRMED_PAYMENT_WHERE } from '../../bills/confirmed-payment.const';
 import { fullName } from '../../reports/report-format.util';
 import { formatValue } from './dataset-format.util';
 import { dateSchema, defineDataset, idSchema, resolveAsOf } from './dataset.types';
+import { tenantEntity, withEntities } from './kit-entity';
 
 const MONTH_COUNT = 3;
 
@@ -15,6 +16,7 @@ const params = z.object({
 });
 
 interface PayerState {
+  residentId: string;
   residentName: string;
   propertyNames: Set<string>;
   unitNos: Set<string>;
@@ -101,6 +103,7 @@ export const onTimePayersDataset = defineDataset({
       const resident = bill.resident;
       const unit = billSourceUnit(bill);
       const state = byResident.get(resident.id) ?? {
+        residentId: resident.id,
         residentName: fullName(resident),
         propertyNames: new Set<string>(),
         unitNos: new Set<string>(),
@@ -135,17 +138,23 @@ export const onTimePayersDataset = defineDataset({
       )
       .sort((left, right) => left.residentName.localeCompare(right.residentName))
       .slice(0, limit)
-      .map((state) => ({
-        residentName: state.residentName,
-        propertyName: [...state.propertyNames].sort().join(', '),
-        unitNo: [...state.unitNos].sort().join(', '),
-        periodFrom,
-        periodTo: asOf,
-        billsReviewed: state.billsReviewed,
-        amountPaid: state.amountPaid.toNumber(),
-        latestDueDate: state.latestDueDate,
-        latestPaidOn: state.latestPaidOn,
-      }));
+      .map((state) => {
+        const unitNo = [...state.unitNos].sort().join(', ');
+        return withEntities(
+          {
+            residentName: state.residentName,
+            propertyName: [...state.propertyNames].sort().join(', '),
+            unitNo,
+            periodFrom,
+            periodTo: asOf,
+            billsReviewed: state.billsReviewed,
+            amountPaid: state.amountPaid.toNumber(),
+            latestDueDate: state.latestDueDate,
+            latestPaidOn: state.latestPaidOn,
+          },
+          [tenantEntity({ id: state.residentId, name: state.residentName, unitNo })],
+        );
+      });
   },
 });
 

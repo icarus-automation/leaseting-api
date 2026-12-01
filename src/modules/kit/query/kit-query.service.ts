@@ -31,6 +31,7 @@ const MAX_OUTPUT_TOKENS = 400;
 const TIMEOUT_MS = 6_000;
 
 const MAX_REFERENCE_PROPERTIES = 500;
+const MAX_REFERENCE_CHARGES = 500;
 
 @Injectable()
 export class KitQueryService {
@@ -129,14 +130,21 @@ export class KitQueryService {
     const cached = this.referenceCache.getReferences(organizationId);
     if (cached) return cached;
 
-    const properties = await this.tenantPrisma.client.property.findMany({
-      where: { isArchived: false },
-      select: { id: true, name: true, city: true },
-      orderBy: { name: 'asc' },
-      take: MAX_REFERENCE_PROPERTIES,
-    });
+    const [properties, charges] = await Promise.all([
+      this.tenantPrisma.client.property.findMany({
+        where: { isArchived: false },
+        select: { id: true, name: true, city: true },
+        orderBy: { name: 'asc' },
+        take: MAX_REFERENCE_PROPERTIES,
+      }),
+      this.tenantPrisma.client.chargeItem.findMany({
+        select: { name: true, systemKey: true },
+        orderBy: { name: 'asc' },
+        take: MAX_REFERENCE_CHARGES,
+      }),
+    ]);
 
-    const references: GridReferences = { properties };
+    const references: GridReferences = { properties, charges };
     this.referenceCache.setReferences(organizationId, references);
     return references;
   }

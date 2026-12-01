@@ -3,6 +3,7 @@ import { AuditAction, AuditTargetType, BillStatus, BillType, PricingBasis, Prism
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
+import { containsText, everyTerm, personNameTerm } from '../../common/utils/text-search.util';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
 import { changedFields } from '../audit-events/audit-display';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
@@ -87,6 +88,11 @@ export interface ResidentDetail extends ResidentResponse {
   appAccountDeletedAt: Date | null;
 }
 
+/** A word of the search box: in the tenant's name or email. */
+function residentSearchTerm(term: string): Prisma.ResidentWhereInput {
+  return { OR: [personNameTerm(term), { email: containsText(term) }] };
+}
+
 function archivedWhere(scope: ResidentScope | undefined): Prisma.ResidentWhereInput {
   if (scope === 'all') return {};
   return { isArchived: scope === 'archived' };
@@ -164,20 +170,23 @@ export class ResidentsService {
         })
       : null;
 
+    // Search and property each need an OR, so they sit under AND: spread side
+    // by side, the property's OR would silently replace the search's.
+    const clauses: Prisma.ResidentWhereInput[] = [
+      everyTerm(query.q, residentSearchTerm),
+      query.propertyId
+        ? {
+            OR: [
+              { leases: { some: { unit: { propertyId: query.propertyId }, ...activeLeaseFilter(today) } } },
+              { ownerships: { some: { unit: { propertyId: query.propertyId }, endDate: null } } },
+            ],
+          }
+        : null,
+    ].filter((clause) => clause !== null);
+
     const where: Prisma.ResidentWhereInput = scope.residentWhere({
       ...archivedWhere(query.scope),
-      ...(query.q && {
-        OR: [
-          { firstName: { contains: query.q, mode: 'insensitive' } },
-          { lastName: { contains: query.q, mode: 'insensitive' } },
-        ],
-      }),
-      ...(query.propertyId && {
-        OR: [
-          { leases: { some: { unit: { propertyId: query.propertyId }, ...activeLeaseFilter(today) } } },
-          { ownerships: { some: { unit: { propertyId: query.propertyId }, endDate: null } } },
-        ],
-      }),
+      ...(clauses.length > 0 && { AND: clauses }),
       ...(narrowing && { id: { in: residentIdsOwingAtLeast(narrowing, query.balanceMin ?? 0) } }),
     });
 

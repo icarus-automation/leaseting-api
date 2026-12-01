@@ -290,7 +290,7 @@ export class InvitationsService {
       await tx.invitation.update({ where: { id: invitation.id }, data: { expiresAt } });
       const organization = await tx.organization.findUniqueOrThrow({
         where: { id: organizationId },
-        select: { name: true, contactEmail: true },
+        select: { id: true, name: true, contactEmail: true },
       });
       await this.sendInvitationEmail({
         email: invitation.email,

@@ -387,21 +387,56 @@ CREATE POLICY "tenant_isolation" ON "maintenance_requests"
 -- Prisma has no CHECK concept, so these constraints live here rather than in schema.prisma.
 ALTER TABLE "maintenance_requests" DROP CONSTRAINT IF EXISTS "maintenance_requests_status_is_consistent";
 ALTER TABLE "maintenance_requests" ADD CONSTRAINT "maintenance_requests_status_is_consistent" CHECK (
-  ("status" = 'OPEN' AND "started_at" IS NULL AND "resolved_at" IS NULL AND "resolve_note" IS NULL)
+  ("status" = 'OPEN' AND "started_at" IS NULL AND "resolved_at" IS NULL AND "resolve_note" IS NULL AND "reopened_at" IS NULL)
   OR
-  ("status" = 'IN_PROGRESS' AND "started_at" IS NOT NULL AND "resolved_at" IS NULL AND "resolve_note" IS NULL)
+  -- Reopening keeps the last round's start and resolution on the row.
+  ("status" = 'OPEN' AND "started_at" IS NOT NULL AND "resolved_at" IS NOT NULL AND "reopened_at" IS NOT NULL)
+  OR
+  ("status" = 'IN_PROGRESS' AND "started_at" IS NOT NULL AND "resolved_at" IS NULL AND "resolve_note" IS NULL AND "reopened_at" IS NULL)
+  OR
+  ("status" = 'IN_PROGRESS' AND "started_at" IS NOT NULL AND "resolved_at" IS NOT NULL AND "reopened_at" IS NOT NULL)
   OR
   ("status" = 'RESOLVED' AND "started_at" IS NOT NULL AND "resolved_at" IS NOT NULL)
+  OR
+  ("status" = 'CANCELLED')
+);
+
+-- Only a cancelled request carries a cancellation, and staff always give the tenant a reason.
+ALTER TABLE "maintenance_requests" DROP CONSTRAINT IF EXISTS "maintenance_requests_cancellation_is_complete";
+ALTER TABLE "maintenance_requests" ADD CONSTRAINT "maintenance_requests_cancellation_is_complete" CHECK (
+  ("status" = 'CANCELLED' AND "cancelled_at" IS NOT NULL AND ("cancelled_by_resident" OR "cancel_reason" IS NOT NULL))
+  OR
+  ("status" <> 'CANCELLED' AND "cancelled_at" IS NULL AND "cancel_reason" IS NULL)
+);
+
+ALTER TABLE "maintenance_requests" DROP CONSTRAINT IF EXISTS "maintenance_requests_reopening_has_note";
+ALTER TABLE "maintenance_requests" ADD CONSTRAINT "maintenance_requests_reopening_has_note" CHECK (
+  ("reopened_at" IS NULL) = ("reopen_note" IS NULL)
 );
 
 ALTER TABLE "maintenance_requests" DROP CONSTRAINT IF EXISTS "maintenance_requests_at_most_three_photos";
 ALTER TABLE "maintenance_requests" ADD CONSTRAINT "maintenance_requests_at_most_three_photos" CHECK (
   cardinality("photo_keys") <= 3
+  AND cardinality("resolution_photo_keys") <= 3
+  AND cardinality("reopen_photo_keys") <= 3
 );
 
 ALTER TABLE "maintenance_requests" DROP CONSTRAINT IF EXISTS "maintenance_requests_one_residence";
 ALTER TABLE "maintenance_requests" ADD CONSTRAINT "maintenance_requests_one_residence" CHECK (
   num_nonnulls("lease_id", "ownership_id") = 1
+);
+
+ALTER TABLE "maintenance_request_rounds" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "maintenance_request_rounds" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "maintenance_request_rounds";
+CREATE POLICY "tenant_isolation" ON "maintenance_request_rounds"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "maintenance_request_rounds" DROP CONSTRAINT IF EXISTS "maintenance_request_rounds_at_most_three_photos";
+ALTER TABLE "maintenance_request_rounds" ADD CONSTRAINT "maintenance_request_rounds_at_most_three_photos" CHECK (
+  cardinality("resolution_photo_keys") <= 3 AND cardinality("reopen_photo_keys") <= 3
 );
 
 ALTER TABLE "audit_events" ENABLE ROW LEVEL SECURITY;

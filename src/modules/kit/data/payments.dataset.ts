@@ -1,4 +1,4 @@
-import { PaymentMethod, Prisma } from '@prisma/client';
+import { BillStatus, PaymentMethod, Prisma } from '@prisma/client';
 import { z } from 'zod';
 
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../../bills/bill-source';
@@ -8,7 +8,9 @@ import {
   paymentMethodLabel,
   paymentMethodWithDestination,
 } from '../../reports/report-format.util';
+import { dateOnlyToday } from '../../../common/utils/date.util';
 import { formatValue, toNumber } from './dataset-format.util';
+import { billEntity, tenantEntity, withEntities } from './kit-entity';
 import {
   addDays,
   dateSchema,
@@ -96,8 +98,13 @@ export const paymentsDataset = defineDataset({
         notes: true,
         bill: {
           select: {
+            id: true,
             type: true,
-            resident: { select: { firstName: true, lastName: true } },
+            chargeName: true,
+            status: true,
+            amount: true,
+            dueDate: true,
+            resident: { select: { id: true, firstName: true, lastName: true } },
             ...billSourceUnitSelect({ unitNo: true, property: { select: { name: true } } }),
           },
         },
@@ -106,9 +113,11 @@ export const paymentsDataset = defineDataset({
 
     return payments.map((payment) => {
       const unit = billSourceUnit(payment.bill);
-      return {
+      const { bill } = payment;
+      const residentName = fullName(bill.resident);
+      return withEntities({
         paidOn: payment.paidOn,
-        residentName: fullName(payment.bill.resident),
+        residentName,
         propertyName: unit.property.name,
         unitNo: unit.unitNo,
         billType: billTypeLabel(payment.bill.type),
@@ -116,7 +125,10 @@ export const paymentsDataset = defineDataset({
         method: paymentMethodWithDestination(payment.method, payment.destination?.displayName),
         referenceNo: payment.referenceNo,
         notes: payment.notes,
-      };
+      }, [
+        billEntity({ ...bill, paid: bill.status === BillStatus.PAID, asOf: dateOnlyToday() }),
+        tenantEntity({ id: bill.resident.id, name: residentName, unitNo: unit.unitNo }),
+      ]);
     });
   },
 });

@@ -5,6 +5,7 @@ import type { PropertyScope } from '../../../core/auth/property-scope';
 import { fetchOutstandingBills } from '../../reports/receivables.query';
 import { toNumber } from './dataset-format.util';
 import { SCOPE_PHRASE, archivedFilter, defineDataset, scopeSchema } from './dataset.types';
+import { propertyEntity, withEntities } from './kit-entity';
 
 const params = z.object({ scope: scopeSchema });
 
@@ -50,6 +51,7 @@ export const propertiesDataset = defineDataset({
       orderBy: { name: 'asc' },
       take: limit,
       select: {
+        id: true,
         name: true,
         addressLine: true,
         city: true,
@@ -78,7 +80,7 @@ export const propertiesDataset = defineDataset({
         0,
       );
 
-      return {
+      return withEntities({
         name: property.name,
         propertyType: property.propertyType.name,
         addressLine: property.addressLine,
@@ -90,7 +92,7 @@ export const propertiesDataset = defineDataset({
         rentRoll,
         openBalance: balances.get(property.name) ?? 0,
         status: property.isArchived ? 'Archived' : 'Active',
-      };
+      }, [propertyEntity(property)]);
     });
   },
 });

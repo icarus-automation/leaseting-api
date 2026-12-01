@@ -168,6 +168,13 @@ function portfolio() {
     resolvedAt: null,
     startedBy: null,
     resolvedBy: null,
+    cancelledBy: null,
+    reopenedBy: null,
+    resolutionPhotoKeys: [],
+    reopenPhotoKeys: [],
+    reopenedAt: null,
+    cancelledAt: null,
+    rounds: [],
     createdAt: today,
     updatedAt: today,
   }));
@@ -221,7 +228,7 @@ function servicesFor(scope: PropertyScope) {
     bills: new BillsService(tenantPrisma, storage as never, propertyScope, {} as never, {} as never),
     residents: new ResidentsService(tenantPrisma, storage as never, propertyScope, {} as never, {} as never),
     terminals: new ParkingTerminalsService(tenantPrisma, propertyScope),
-    maintenance: new MaintenanceRequestsService(tenantPrisma, storage as never, propertyScope),
+    maintenance: new MaintenanceRequestsService({} as never, tenantPrisma, storage as never, propertyScope, {} as never),
     reports: new ReportsService(tenantPrisma, propertyScope),
     destinations: new PaymentDestinationsService({} as never, tenantPrisma, storage as never, propertyScope, {} as never),
   };

@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Headers,
+  HttpCode,
   Param,
   ParseIntPipe,
   ParseUUIDPipe,
@@ -14,29 +15,26 @@ import {
   UploadedFiles,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
 import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Response } from 'express';
 
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
-import {
-  MAX_PROOF_IMAGE_SIZE_BYTES,
-  buildProofImageUploadPipe,
-} from '../../common/pipes/proof-image-upload.pipe';
+import { buildProofImageUploadPipe } from '../../common/pipes/proof-image-upload.pipe';
 import { streamPrivateObject } from '../../common/utils/private-object.util';
 import { AllowAudience } from '../../core/auth/allow-audience.decorator';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
+import type { AuditActor } from '../audit-events/audit-events.service';
 import { PaymentResponse } from '../bills/payments.service';
 import { CreateMaintenanceRequestDTO } from '../maintenance-requests/dto/create-maintenance-request.dto';
 import { FilterPortalMaintenanceRequestsDTO } from '../maintenance-requests/dto/filter-portal-maintenance-requests.dto';
-import { MAX_MAINTENANCE_REQUEST_PHOTOS } from '../maintenance-requests/maintenance-request.constants';
+import { ReopenMaintenanceRequestDTO } from '../maintenance-requests/dto/reopen-maintenance-request.dto';
+import { MaintenanceRequestPhotosInterceptor } from '../maintenance-requests/maintenance-request-photos.interceptor';
 import { buildMaintenanceRequestPhotosPipe } from '../maintenance-requests/maintenance-request-photos.pipe';
-import {
-  MaintenanceRequestResponse,
-  MaintenanceRequestsService,
-} from '../maintenance-requests/maintenance-requests.service';
+import type { MaintenanceRequestResponse } from '../maintenance-requests/maintenance-request.response';
+import { MaintenanceRequestsService } from '../maintenance-requests/maintenance-requests.service';
 import { ResidentDestinationResponse } from '../payment-destinations/payment-destinations.service';
 import { CreatePaymentSubmissionDTO } from '../payment-submissions/dto/create-payment-submission.dto';
 import { PaymentSubmissionResponse } from '../payment-submissions/payment-submissions.service';
@@ -52,10 +50,14 @@ import {
   PortalParkingPassResponse,
   PortalService,
 } from './portal.service';
-import { PortalSessionService } from './portal-session.service';
+import { PortalAccountContext, PortalSessionService } from './portal-session.service';
 
 /** Password guesses on the account deletion routes, per client: a few typos, not a search. */
 const PASSWORD_ATTEMPT_LIMIT = { limit: 10, ttl: 60_000 };
+
+function toResidentActor(ctx: PortalAccountContext): AuditActor {
+  return { id: ctx.userId, name: `${ctx.firstName} ${ctx.lastName}`.trim(), email: ctx.email };
+}
 
 @Controller('portal')
 @AllowAudience('resident')
@@ -214,11 +216,7 @@ export class PortalController {
   }
 
   @Post('maintenance-requests')
-  @UseInterceptors(
-    FilesInterceptor('photos', MAX_MAINTENANCE_REQUEST_PHOTOS, {
-      limits: { files: MAX_MAINTENANCE_REQUEST_PHOTOS, fileSize: MAX_PROOF_IMAGE_SIZE_BYTES },
-    }),
-  )
+  @UseInterceptors(MaintenanceRequestPhotosInterceptor())
   async createMaintenanceRequest(
     @Body() body: CreateMaintenanceRequestDTO,
     @UploadedFiles(buildMaintenanceRequestPhotosPipe()) photos: Express.Multer.File[] | undefined,
@@ -245,6 +243,43 @@ export class PortalController {
     const ctx = await this.portalSession.requireAccount();
     const key = await this.maintenanceRequests.getResidentMaintenanceRequestPhotoKey(ctx.residentId, id, index);
     await streamPrivateObject(this.storage, key, res);
+  }
+
+  /** Completion proof and reopening photos, by the name in their URL. */
+  @Get('maintenance-requests/:id/attachments/:name')
+  async getMaintenanceRequestAttachment(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('name') name: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    const ctx = await this.portalSession.requireAccount();
+    const key = await this.maintenanceRequests.getResidentMaintenanceRequestAttachmentKey(ctx.residentId, id, name);
+    await streamPrivateObject(this.storage, key, res);
+  }
+
+  /** The resident calls off their own request while it is open. 409 once work has started. */
+  @Post('maintenance-requests/:id/cancel')
+  @HttpCode(200)
+  async cancelMaintenanceRequest(@Param('id', ParseUUIDPipe) id: string): Promise<MaintenanceRequestResponse> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.maintenanceRequests.cancelResidentMaintenanceRequest(ctx.residentId, id, toResidentActor(ctx));
+  }
+
+  /** "Still not fixed": reopens the resident's own resolved request. JSON, or multipart with up to three `photos`. */
+  @Post('maintenance-requests/:id/reopen')
+  @HttpCode(200)
+  @UseInterceptors(MaintenanceRequestPhotosInterceptor())
+  async reopenMaintenanceRequest(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: ReopenMaintenanceRequestDTO,
+    @UploadedFiles(buildMaintenanceRequestPhotosPipe()) photos: Express.Multer.File[] | undefined,
+  ): Promise<MaintenanceRequestResponse> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.maintenanceRequests.reopenResidentMaintenanceRequest(ctx.residentId, id, {
+      reopenNote: body.reopenNote,
+      photos: photos ?? [],
+      actor: toResidentActor(ctx),
+    });
   }
 
   @Get('maintenance-requests/:id')

@@ -5,6 +5,7 @@ import { dateOnlyToday, daysBetweenUtc } from '../../../common/utils/date.util';
 import { fullName } from '../../reports/report-format.util';
 import { toNumber } from './dataset-format.util';
 import { addDays, defineDataset, idSchema, residentIdsSchema, residentsPhrase } from './dataset.types';
+import { leaseEntity, tenantEntity, unitEntity, withEntities } from './kit-entity';
 
 const DEFAULT_HORIZON_DAYS = 90;
 
@@ -83,19 +84,22 @@ export const leasesDataset = defineDataset({
       orderBy: { endDate: 'asc' },
       take: limit,
       select: {
+        id: true,
         startDate: true,
         endDate: true,
         monthlyRent: true,
         dueDay: true,
         terminatedAt: true,
         notes: true,
-        resident: { select: { firstName: true, lastName: true, contactNo: true } },
-        unit: { select: { unitNo: true, property: { select: { name: true } } } },
+        resident: { select: { id: true, firstName: true, lastName: true, contactNo: true } },
+        unit: { select: { id: true, unitNo: true, propertyId: true, property: { select: { name: true } } } },
       },
     });
 
-    return leases.map((lease) => ({
-      residentName: fullName(lease.resident),
+    return leases.map((lease) => {
+      const residentName = fullName(lease.resident);
+      return withEntities({
+      residentName,
       contactNo: lease.resident.contactNo,
       propertyName: lease.unit.property.name,
       unitNo: lease.unit.unitNo,
@@ -106,7 +110,12 @@ export const leasesDataset = defineDataset({
       dueDay: lease.dueDay,
       status: leaseStatus(lease.terminatedAt, lease.endDate, today),
       notes: lease.notes,
-    }));
+    }, [
+        leaseEntity({ ...lease, unitNo: lease.unit.unitNo, residentName, today }),
+        tenantEntity({ id: lease.resident.id, name: residentName, unitNo: lease.unit.unitNo }),
+        unitEntity({ ...lease.unit, propertyName: lease.unit.property.name }),
+      ]);
+    });
   },
 });
 

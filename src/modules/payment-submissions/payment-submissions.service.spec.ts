@@ -78,6 +78,50 @@ describe('PaymentSubmissionsService', () => {
 
   beforeEach(() => jest.clearAllMocks());
 
+  it('filters the review queue by search, bill, amount and paid-on day', async () => {
+    client.paymentSubmission.findMany.mockResolvedValue([]);
+    client.paymentSubmission.count.mockResolvedValue(0);
+
+    await service.getAllSubmissions({
+      page: 1,
+      limit: 10,
+      q: 'gcash',
+      propertyId: 'property-1',
+      billType: 'RENT',
+      amountMin: 1000,
+      amountMax: 5000,
+      paidFrom: '2026-11-01',
+      paidTo: '2026-11-30',
+      status: PaymentSubmissionStatus.PENDING_REVIEW,
+    });
+
+    expect(client.paymentSubmission.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          status: PaymentSubmissionStatus.PENDING_REVIEW,
+          amount: { gte: 1000, lte: 5000 },
+          paidOn: { gte: new Date('2026-11-01'), lte: new Date('2026-11-30') },
+          AND: [
+            { bill: { OR: [{ lease: { unit: { propertyId: 'property-1' } } }, { ownership: { unit: { propertyId: 'property-1' } } }] } },
+            { bill: { type: 'RENT' } },
+            {
+              AND: [
+                {
+                  OR: [
+                    { resident: { OR: [{ firstName: { contains: 'gcash', mode: 'insensitive' } }, { lastName: { contains: 'gcash', mode: 'insensitive' } }] } },
+                    { referenceNo: { contains: 'gcash', mode: 'insensitive' } },
+                    { destinationName: { contains: 'gcash', mode: 'insensitive' } },
+                    { accountName: { contains: 'gcash', mode: 'insensitive' } },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+  });
+
   it('rejects cancellation by a different tenant', async () => {
     client.paymentSubmission.findFirst.mockResolvedValue(submission);
 

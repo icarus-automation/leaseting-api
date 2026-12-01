@@ -17,6 +17,8 @@ import { KitChatService } from './kit-chat.service';
 import type { KitStreamEvent } from './kit-chat-stream';
 import { propertyScopeServiceFor } from '../../../core/auth/property-scope.fixture';
 import { fixtureResult, fixtureRow } from '../data/dataset-fixture';
+import { withEntities } from '../data/kit-entity';
+import type { Permission } from '../../../core/auth/permissions';
 import { DOCS_BASE, UTILITY_BILLS_MD } from '../docs/docs-fixture';
 import { type DocsSection, parseArticle } from '../docs/docs-library.util';
 
@@ -868,5 +870,94 @@ describe('KitChatService app page links', () => {
       | { sources: unknown }
       | undefined;
     expect(saved?.sources).toEqual([expect.objectContaining({ kind: 'docs', url: 'https://icarusautomation.tech' })]);
+  });
+});
+
+describe('KitChatService entities', () => {
+  const STAFF = { ...AUTHOR, permissions: ['kit:use', 'bills:view', 'residents:view', 'leases:view', 'properties:view'] as Permission[] };
+  const BILL = { type: 'bill' as const, id: 'bill-1', label: 'Rent · due 5 Jul 2026', sublabel: '₱12,500', status: 'OVERDUE' };
+  const TENANT = { type: 'tenant' as const, id: LAKEVIEW_MARIA.id, label: 'Maria Santos', sublabel: 'Unit A1' };
+
+  function recordsTurn(built: ReturnType<typeof build>) {
+    built.data.plan.mockResolvedValue({
+      ok: true,
+      plan: { topic: 'in_scope', shape: null, dataset: 'unpaid_bills', params: {} },
+    });
+    built.data.read.mockResolvedValue({
+      kind: 'records',
+      result: fixtureResult([withEntities(fixtureRow(), [BILL, TENANT])]),
+      shape: null,
+      residents: [LAKEVIEW_MARIA],
+    });
+  }
+
+  function savedAssistant(built: ReturnType<typeof build>): { entities?: unknown } | undefined {
+    const calls = built.tx.kitMessage.create.mock.calls as unknown as [{ data: { role: KitChatRole; entities?: unknown } }][];
+    return calls.map(([args]) => args.data).find((data) => data.role === KitChatRole.ASSISTANT);
+  }
+
+  it('saves the records this turn read, named tenants first, deduped, without unset fields', async () => {
+    const built = build();
+    recordsTurn(built);
+
+    await built.service.sendMessage('conversation-1', STAFF, { content: 'How late is Maria on rent?' });
+
+    expect(savedAssistant(built)?.entities).toEqual([
+      { type: 'tenant', id: LAKEVIEW_MARIA.id, label: 'Maria Santos', sublabel: 'Unit A1' },
+      BILL,
+    ]);
+  });
+
+  it('saves none when the asker’s permissions are unknown', async () => {
+    const built = build();
+    recordsTurn(built);
+
+    await built.service.sendMessage('conversation-1', AUTHOR, { content: 'How late is Maria on rent?' });
+
+    expect(savedAssistant(built)?.entities).toEqual([]);
+  });
+
+  it('saves none for a reply that read no records', async () => {
+    const built = build();
+    built.data.plan.mockResolvedValue({ ok: true, plan: { topic: 'in_scope', shape: null, dataset: null, params: null } });
+    built.data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
+
+    await built.service.sendMessage('conversation-1', STAFF, { content: 'What does Kit do?' });
+
+    expect(savedAssistant(built)?.entities).toEqual([]);
+  });
+
+  it('streams the saved message with its entities field', async () => {
+    const built = build();
+    recordsTurn(built);
+    built.tx.kitMessage.create.mockImplementation(((args: { data: { entities?: unknown } }) =>
+      Promise.resolve({ id: 'message-assistant', role: KitChatRole.ASSISTANT, content: '', createdAt: NOW, sources: [], entities: args.data.entities })) as never);
+    const events: KitStreamEvent[] = [];
+
+    await built.service.sendMessageStream('conversation-1', STAFF, { content: 'How late is Maria on rent?' }, (event) => {
+      events.push(event);
+    });
+
+    const done = events.find((event) => event.event === 'done');
+    expect(done?.data).toMatchObject({ message: { entities: [expect.objectContaining({ type: 'tenant' }), BILL] } });
+  });
+
+  it('reads older messages, and malformed values, as no entities', async () => {
+    const { service, tenantPrisma } = build();
+    tenantPrisma.client.kitConversation.findFirst.mockResolvedValue({
+      id: 'conversation-1',
+      title: 'Old',
+      updatedAt: NOW,
+      messages: [
+        { id: 'a', role: KitChatRole.ASSISTANT, content: 'Before chips', sources: [], createdAt: NOW },
+        { id: 'b', role: KitChatRole.ASSISTANT, content: 'Null', sources: [], entities: null, createdAt: NOW },
+        { id: 'c', role: KitChatRole.ASSISTANT, content: 'Bad', sources: [], entities: [{ type: 'invoice', id: 'x' }], createdAt: NOW },
+        { id: 'd', role: KitChatRole.ASSISTANT, content: 'Good', sources: [], entities: [BILL], createdAt: NOW },
+      ],
+    });
+
+    const conversation = await service.getConversation('conversation-1', AUTHOR.id);
+
+    expect(conversation.messages.map((message) => message.entities)).toEqual([[], [], [], [BILL]]);
   });
 });

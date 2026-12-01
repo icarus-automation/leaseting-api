@@ -7,6 +7,7 @@ import { BillStatus, PaymentSubmissionStatus, Prisma } from '@prisma/client';
 import { hashPassword, verifyPassword } from 'better-auth/crypto';
 
 import { billSourceUnit, billSourceUnitSelect } from '../bills/bill-source';
+import { billDisplay } from '../bills/bill-type-labels.const';
 import {
   CONFIRMED_PAYMENT_AMOUNT_SELECT,
   CONFIRMED_PAYMENT_SETTLEMENT_SELECT,
@@ -316,6 +317,7 @@ export class PortalService {
         return {
           id: bill.id,
           type: bill.type,
+          ...billDisplay(bill),
           amount: bill.amount,
           paidAmount,
           balance: remaining.lessThan(0) ? new Prisma.Decimal(0) : remaining,
@@ -323,6 +325,7 @@ export class PortalService {
           status: bill.status,
           paidAt: bill.paidAt,
           settledOn: latestConfirmedPaidOn(bill.payments),
+          notes: bill.notes,
           latestSubmission,
           pendingSubmission:
             latestSubmission?.status === PaymentSubmissionStatus.PENDING_REVIEW ? latestSubmission : null,
@@ -367,6 +370,7 @@ export class PortalService {
     return {
       id: bill.id,
       type: bill.type,
+      ...billDisplay(bill),
       amount: bill.amount,
       paidAmount,
       balance: remaining.lessThan(0) ? new Prisma.Decimal(0) : remaining,
