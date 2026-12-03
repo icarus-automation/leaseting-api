@@ -5,8 +5,10 @@ import type { UserSession } from '@thallesp/nestjs-better-auth';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { FilterParkingOverviewSessionsDTO } from './dto/filter-parking-overview-sessions.dto';
 import { FilterParkingOverviewShiftsDTO } from './dto/filter-parking-overview-shifts.dto';
+import { FilterParkingRevenueTrendsDTO } from './dto/filter-parking-revenue-trends.dto';
 import { ParkingOverviewScopeDTO } from './dto/parking-overview-scope.dto';
 import { VoidParkingSessionDTO } from './dto/void-parking-session.dto';
+import { ParkingRevenueTrends } from './parking-revenue-trends.util';
 import {
   ParkingOverviewSessionResponse,
   ParkingOverviewShiftResponse,
@@ -22,6 +24,12 @@ export class ParkingOverviewController {
   @RequirePermission('parking:view')
   async getSummary(@Query() query: ParkingOverviewScopeDTO): Promise<ParkingOverviewSummary> {
     return this.overview.getSummary(query);
+  }
+
+  @Get('revenue-trends')
+  @RequirePermission('parking:view')
+  async getRevenueTrends(@Query() query: FilterParkingRevenueTrendsDTO): Promise<ParkingRevenueTrends> {
+    return this.overview.getRevenueTrends(query);
   }
 
   @Get('sessions')

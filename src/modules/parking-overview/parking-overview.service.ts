@@ -2,7 +2,7 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { ParkingSessionStatus, ParkingShiftStatus, Prisma } from '@prisma/client';
 
 import { claimExclusiveUpdate } from '../../common/utils/claim-exclusive-update.util';
-import { manilaDayStart } from '../../common/utils/date.util';
+import { manilaDateOnly, manilaDayRange, manilaDayStart } from '../../common/utils/date.util';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -18,8 +18,16 @@ import {
   ParkingOverviewView,
 } from './dto/filter-parking-overview-sessions.dto';
 import { FilterParkingOverviewShiftsDTO } from './dto/filter-parking-overview-shifts.dto';
+import { FilterParkingRevenueTrendsDTO } from './dto/filter-parking-revenue-trends.dto';
 import { ParkingOverviewScopeDTO } from './dto/parking-overview-scope.dto';
 import { VoidParkingSessionDTO } from './dto/void-parking-session.dto';
+import {
+  ParkingRevenueTrendEvent,
+  ParkingRevenueTrends,
+  buildParkingRevenueTrends,
+  collectedSessionFee,
+  resolveParkingRevenueTrendWindow,
+} from './parking-revenue-trends.util';
 
 export interface ParkingOverviewSessionResponse {
   id: string;
@@ -242,6 +250,54 @@ export class ParkingOverviewService {
       voidsToday,
       collectedToday: (paidToday._sum.feeAmount ?? ZERO).toFixed(2),
     };
+  }
+
+  /**
+   * Paid exit fees plus pass sales, less pass refunds, per Manila day, week, or month.
+   * Open and voided stays are not revenue. A pass-covered exit contributes its gate
+   * fee only; the sale is the pass payment, dated when it was recorded.
+   */
+  async getRevenueTrends(query: FilterParkingRevenueTrendsDTO): Promise<ParkingRevenueTrends> {
+    const window = resolveParkingRevenueTrendWindow(query, manilaDateOnly(new Date()));
+    const { start, end } = manilaDayRange(window.from, window.to);
+    const scope = await this.propertyScope.assertParkingFilter(query);
+    const paymentWhere: Prisma.ParkingPassPaymentWhereInput = {
+      pass: scope.parkingPassWhere(query.propertyId ? { propertyId: query.propertyId } : {}),
+      ...(query.terminalId && { shift: { terminalId: query.terminalId } }),
+    };
+
+    const [sessions, payments, refunds] = await Promise.all([
+      this.tenantPrisma.client.parkingSession.findMany({
+        where: scope.parkingSessionWhere({
+          status: ParkingSessionStatus.PAID,
+          exitAt: { gte: start, lt: end },
+          ...this.terminalScope(query),
+        }),
+        select: { status: true, exitAt: true, feeAmount: true },
+      }),
+      this.tenantPrisma.client.parkingPassPayment.findMany({
+        where: { AND: [paymentWhere, { createdAt: { gte: start, lt: end } }] },
+        select: { createdAt: true, amount: true },
+      }),
+      this.tenantPrisma.client.parkingPassRefund.findMany({
+        where: { createdAt: { gte: start, lt: end }, payment: paymentWhere },
+        select: { createdAt: true, amount: true },
+      }),
+    ]);
+
+    const events: ParkingRevenueTrendEvent[] = [];
+    for (const stay of sessions) {
+      const amount = collectedSessionFee(stay);
+      if (amount === null || stay.exitAt === null) continue;
+      events.push({ at: stay.exitAt, amount, source: 'session' });
+    }
+    for (const payment of payments) {
+      events.push({ at: payment.createdAt, amount: payment.amount, source: 'pass' });
+    }
+    for (const refund of refunds) {
+      events.push({ at: refund.createdAt, amount: refund.amount.negated(), source: 'pass' });
+    }
+    return buildParkingRevenueTrends(events, window);
   }
 
   private terminalScope(query: ParkingOverviewScopeDTO): {

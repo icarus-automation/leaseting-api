@@ -129,6 +129,7 @@ const SCOPABLE_ROUTES: Record<string, Handling> = {
   'POST /maintenance-requests/:id/cancel': 'checked',
   'POST /maintenance-requests/:id/reopen': 'checked',
   'GET /parking-overview/summary': 'filtered',
+  'GET /parking-overview/revenue-trends': 'filtered',
   'GET /parking-overview/sessions': 'filtered',
   'POST /parking-overview/sessions/:id/void': 'checked',
   'GET /parking-overview/shifts': 'filtered',
