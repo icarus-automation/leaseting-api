@@ -62,7 +62,8 @@ export class ReportsService {
     const scope = await this.propertyScope.resolve();
 
     const payments = await this.tenantPrisma.client.payment.findMany({
-      where: scope.paymentWhere({ paidOn: { gte: from }, ...CONFIRMED_PAYMENT_WHERE }),
+      // A paid deposit is held for the tenant, not collected revenue.
+      where: scope.paymentWhere({ paidOn: { gte: from }, ...CONFIRMED_PAYMENT_WHERE, bill: { isDeposit: false } }),
       select: { amount: true, paidOn: true },
     });
 
@@ -165,6 +166,8 @@ export class ReportsService {
     const bills = await this.tenantPrisma.client.bill.findMany({
       where: scope.billWhere({
         dueDate: { gte: from, lte: to },
+        // Deposits are a liability the lease holds, never revenue. They stay on Bills and AR.
+        isDeposit: false,
         ...(propertyId ? billSourceUnitWhere({ propertyId }) : {}),
       }),
       select: {
@@ -206,7 +209,8 @@ export class ReportsService {
       where: scope.paymentWhere({
         paidOn: { gte: from, lte: to },
         ...CONFIRMED_PAYMENT_WHERE,
-        ...(propertyId ? { bill: billSourceUnitWhere({ propertyId }) } : {}),
+        // Held deposits are left out; a deposit applied to a bill counts here, as that bill's payment.
+        bill: { isDeposit: false, ...(propertyId ? billSourceUnitWhere({ propertyId }) : {}) },
       }),
       select: {
         id: true,

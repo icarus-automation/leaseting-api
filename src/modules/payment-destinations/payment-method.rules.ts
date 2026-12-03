@@ -13,6 +13,14 @@ export const DESTINATION_FIELD_ERRORS = {
   cryptoRequired: 'A crypto destination needs a network and a wallet address.',
 } as const;
 
+/**
+ * How money can be received. DEPOSIT is left out: only a deposit application makes
+ * that payment, from funds the lease already holds.
+ */
+export const COLLECTED_PAYMENT_METHODS = [PaymentMethod.CASH, PaymentMethod.CHECK, PaymentMethod.ONLINE] as const;
+
+export const COLLECTED_PAYMENT_METHOD_MESSAGE = 'method must be CASH, CHECK, or ONLINE';
+
 /** What a staff member entered for how a payment was received. */
 export interface PaymentMethodInput {
   method: PaymentMethod;

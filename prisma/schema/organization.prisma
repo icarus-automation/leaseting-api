@@ -56,6 +56,8 @@ model Organization {
   maintenanceRequestRounds    MaintenanceRequestRound[]
   privacyNoticeVersions       PrivacyNoticeVersion[]
   privacyConsents             PrivacyConsent[]
+  depositLedgers              DepositLedger[]
+  depositTransactions         DepositTransaction[]
 
   @@map("organizations")
 }
@@ -85,7 +87,7 @@ model Member {
 
   // The last request this person made in this organization, recorded at most
   // every few minutes (MemberActivityService).
-  lastActiveAt  DateTime?    @map("last_active_at")
+  lastActiveAt DateTime? @map("last_active_at")
 
   createdAt DateTime @default(now()) @map("created_at")
 
@@ -220,6 +222,9 @@ enum AuditAction {
   MAINTENANCE_REQUEST_RESOLVED
   MAINTENANCE_REQUEST_CANCELLED
   MAINTENANCE_REQUEST_REOPENED
+  DEPOSIT_REFUNDED
+  DEPOSIT_APPLIED
+  LEASE_LATE_FEES_CHANGED
 }
 
 enum AuditTargetType {
@@ -266,7 +271,7 @@ model AuditEvent {
 
   createdAt DateTime @default(now()) @map("created_at")
 
-  organizationId String @map("organization_id")
+  organizationId String  @map("organization_id")
   // The property the target belongs to, when it has one. No foreign key, same
   // as actor and target: deleting a property must not cascade into the log or
   // be blocked by it. Null for organization-wide records and rows written

@@ -20,7 +20,7 @@ jest.mock('better-auth/crypto', () => ({
 describe('PortalService', () => {
   const client = {
     paymentSubmission: { findFirst: jest.fn() },
-    payment: { findFirst: jest.fn() },
+    payment: { findFirst: jest.fn(), findMany: jest.fn() },
     bill: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn() },
     lease: { findMany: jest.fn(), findFirst: jest.fn() },
     unitOwnership: { findMany: jest.fn(), findFirst: jest.fn() },
@@ -159,6 +159,46 @@ describe('PortalService', () => {
     await expect(service.streamDestinationQr(ctx, 'dest-other')).rejects.toBeInstanceOf(NotFoundException);
   });
 
+  it('names the bill each confirmed payment paid, and marks a deposit bill', async () => {
+    const payment = {
+      id: 'payment-1',
+      amount: new Prisma.Decimal(15000),
+      paidOn: new Date('2026-12-01'),
+      method: 'CASH',
+      destinationId: null,
+      destination: null,
+      checkNumber: null,
+      checkBank: null,
+      checkDate: null,
+      referenceNo: null,
+      notes: 'Security deposit',
+      acknowledgementNo: 'AR-2026-000001',
+      receiptKey: null,
+      source: 'STAFF',
+      voidedAt: null,
+      voidReason: null,
+      createdByUserId: 'user-9',
+      billId: 'bill-9',
+      submissionId: null,
+      createdAt: new Date('2026-12-01T02:00:00Z'),
+    };
+    client.payment.findMany.mockResolvedValue([
+      { ...payment, bill: { id: 'bill-9', type: 'OTHER', chargeName: 'Security Deposit', isDeposit: true } },
+      { ...payment, id: 'payment-2', bill: { id: 'bill-1', type: 'RENT', chargeName: null, isDeposit: false } },
+    ]);
+
+    const payments = await service.getPayments(ctx);
+
+    expect(client.payment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { bill: { residentId: 'resident-1' }, voidedAt: null } }),
+    );
+    expect(payments.map((row) => row.bill)).toEqual([
+      { id: 'bill-9', type: 'OTHER', chargeName: 'Security Deposit', label: 'Security Deposit', isDeposit: true },
+      { id: 'bill-1', type: 'RENT', chargeName: null, label: 'Rent', isDeposit: false },
+    ]);
+    expect(payments[0]).toMatchObject({ id: 'payment-1', acknowledgementNo: 'AR-2026-000001', isVoided: false });
+  });
+
   describe('bill responses Residence Care reads', () => {
     /** A bill row as the database returns it now, with the columns this work added. */
     const billRow = {
@@ -209,6 +249,8 @@ describe('PortalService', () => {
           'chargeName',
           'dueDate',
           'id',
+          // Added with deposit tracking: Residence Care shows a paid deposit as held.
+          'isDeposit',
           'label',
           'latestSubmission',
           'notes',
@@ -256,6 +298,7 @@ describe('PortalService', () => {
           'chargeName',
           'dueDate',
           'id',
+          'isDeposit',
           'label',
           'lease',
           'notes',

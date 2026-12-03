@@ -39,6 +39,7 @@ import {
   PaymentDestinationsService,
   type PaymentDestinationSummary,
 } from '../payment-destinations/payment-destinations.service';
+import { holdDepositPayment, reverseDepositPayment, toDepositActor } from '../deposits/deposit-ledger';
 import { CreatePaymentDTO } from './dto/create-payment.dto';
 import { VoidPaymentDTO } from './dto/void-payment.dto';
 
@@ -248,6 +249,7 @@ export class PaymentsService {
         });
 
         await recomputeBillSettlement(tx, billId);
+        await holdDepositPayment(tx, created, toDepositActor(actor, actorUserId));
         await emailPaymentReceipt(tx, this.tenantPrisma.organizationId, created);
         await this.audit.record(tx, {
           organizationId: this.tenantPrisma.organizationId,
@@ -329,6 +331,11 @@ export class PaymentsService {
         include: PAYMENT_DESTINATION_INCLUDE,
       });
       await recomputeBillSettlement(tx, existing.billId);
+      await reverseDepositPayment(tx, updated.id, {
+        on: dateOnlyToday(),
+        reason,
+        actor: toDepositActor(actor, actorUserId),
+      });
       if (updated.acknowledgementNo) {
         await emailPaymentVoided(tx, this.tenantPrisma.organizationId, {
           id: updated.id,
@@ -399,13 +406,14 @@ export class PaymentsService {
   }
 }
 
-function paymentMethodWord(method: PaymentMethod): string {
+export function paymentMethodWord(method: PaymentMethod): string {
   if (method === PaymentMethod.CASH) return 'Cash';
   if (method === PaymentMethod.CHECK) return 'Check';
+  if (method === PaymentMethod.DEPOSIT) return 'Deposit';
   return 'Online';
 }
 
-function paymentLabel(amount: Prisma.Decimal, method: PaymentMethod): string {
+export function paymentLabel(amount: Prisma.Decimal, method: PaymentMethod): string {
   return `${paymentMethodWord(method)} ${amount.toFixed(2)}`;
 }
 

@@ -73,6 +73,15 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'POST /ownerships/:ownershipId/bills': ['owner', 'admin', 'member'],
   'POST /ownerships/:ownershipId/soa': ['owner', 'admin', 'member'],
   'POST /bills/dues-run': ['owner', 'admin', 'member'],
+  // Refundable deposits held per lease, and each lease's automatic late fees.
+  'GET /leases/:leaseId/deposit': ['owner', 'admin', 'member'],
+  'POST /leases/:leaseId/deposit/charges': ['owner', 'admin', 'member'],
+  'POST /leases/:leaseId/deposit/refunds': ['owner', 'admin'],
+  'POST /leases/:leaseId/deposit/applications': ['owner', 'admin'],
+  'GET /residents/:residentId/deposits': ['owner', 'admin', 'member'],
+  'GET /reports/deposits-held': ['owner', 'admin', 'member'],
+  'PUT /leases/:id/late-fees': ['owner', 'admin', 'member'],
+  'GET /portal/deposits': ['owner', 'admin', 'member', 'resident'],
   // Read-only counts for the rent and dues runs, open to whoever may start them.
   'GET /bills/rent-run/preview': ['owner', 'admin', 'member'],
   'GET /bills/dues-run/preview': ['owner', 'admin', 'member'],

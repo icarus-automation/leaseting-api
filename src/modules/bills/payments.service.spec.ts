@@ -22,6 +22,9 @@ describe('PaymentsService', () => {
     bill: { update: jest.fn(), findFirst: jest.fn(), findFirstOrThrow: jest.fn(), findMany: jest.fn(), count: jest.fn() },
     organization: { findUnique: jest.fn() },
     kitEvent: { updateMany: jest.fn() },
+    depositTransaction: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn() },
+    depositLedger: { update: jest.fn() },
+    $queryRaw: jest.fn(),
   };
   const prisma = { $transaction: jest.fn((fn: (t: unknown) => unknown) => fn(tx)) };
   const client = {
@@ -152,6 +155,43 @@ describe('PaymentsService', () => {
         where: { dedupeKey: 'RENT_OVERDUE:resident:resident-1', status: 'ACTIVE' },
         data: { status: 'RESOLVED', resolvedAt: expect.any(Date) as Date },
       });
+    });
+
+    it('holds a payment on a deposit bill on the lease ledger', async () => {
+      client.bill.findFirst.mockResolvedValue(bill());
+      tx.payment.aggregate.mockResolvedValueOnce(sumOf(0)).mockResolvedValueOnce(sumOf(60));
+      tx.payment.create.mockResolvedValue({ ...payment, organizationId: 'org-1', acknowledgementNo: 'AR-2026-000001' });
+      tx.bill.findFirstOrThrow.mockResolvedValue(bill());
+      tx.bill.findFirst.mockResolvedValue({ isDeposit: true, leaseId: 'lease-1' });
+      tx.$queryRaw.mockResolvedValue([{ id: 'ledger-1', held_balance: new Prisma.Decimal(0) }]);
+
+      await service.recordPayment('bill-1', body, 'user-1');
+
+      expect(tx.depositTransaction.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          type: 'HOLD',
+          paymentId: 'pay-1',
+          billId: 'bill-1',
+          amount: new Prisma.Decimal(60),
+          referenceNo: 'AR-2026-000001',
+        }) as object,
+      });
+      expect(tx.depositLedger.update).toHaveBeenCalledWith({
+        where: { id: 'ledger-1' },
+        data: { heldBalance: new Prisma.Decimal(60) },
+      });
+    });
+
+    it('holds nothing for a payment on a regular bill', async () => {
+      client.bill.findFirst.mockResolvedValue(bill());
+      tx.payment.aggregate.mockResolvedValue(sumOf(0));
+      tx.payment.create.mockResolvedValue(payment);
+      tx.bill.findFirstOrThrow.mockResolvedValue(bill());
+      tx.bill.findFirst.mockResolvedValue({ isDeposit: false, leaseId: 'lease-1' });
+
+      await service.recordPayment('bill-1', body, 'user-1');
+
+      expect(tx.depositTransaction.create).not.toHaveBeenCalled();
     });
 
     it('leaves the tenant overdue notice open when another bill of theirs is still overdue', async () => {
@@ -387,6 +427,49 @@ describe('PaymentsService', () => {
         data: { status: BillStatus.UNPAID, paidAt: null },
       });
       expect(storage.deleteObject).not.toHaveBeenCalled();
+    });
+
+    describe('on a deposit bill', () => {
+      const heldLedger = (balance: number) =>
+        tx.$queryRaw.mockResolvedValue([{ id: 'ledger-1', held_balance: new Prisma.Decimal(balance) }]);
+      const voidable = () => {
+        client.payment.findFirst.mockResolvedValue(payment);
+        tx.payment.findFirst.mockResolvedValue(payment);
+        tx.payment.update.mockResolvedValue({ ...payment, voidedAt: new Date(), voidReason: 'Bounced', voidedByUserId: 'user-1' });
+        tx.bill.findFirstOrThrow.mockResolvedValue({ ...bill(), status: BillStatus.PAID });
+        tx.payment.aggregate.mockResolvedValue(sumOf(0));
+        tx.depositTransaction.findUnique.mockResolvedValueOnce({
+          id: 'hold-1',
+          type: 'HOLD',
+          amount: new Prisma.Decimal(60),
+          organizationId: 'org-1',
+          ledger: { leaseId: 'lease-1' },
+          reversal: null,
+        });
+      };
+
+      it('records a reversal that takes the voided payment off the held balance', async () => {
+        voidable();
+        heldLedger(60);
+
+        await service.voidPayment('pay-1', { reason: 'Bounced' }, 'user-1');
+
+        expect(tx.depositTransaction.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ type: 'REVERSAL', reversedTransactionId: 'hold-1', note: 'Bounced' }) as object,
+        });
+        expect(tx.depositLedger.update).toHaveBeenCalledWith({
+          where: { id: 'ledger-1' },
+          data: { heldBalance: new Prisma.Decimal(0) },
+        });
+      });
+
+      it('refuses the void when part of that deposit was already refunded or applied', async () => {
+        voidable();
+        heldLedger(20);
+
+        await expect(service.voidPayment('pay-1', { reason: 'Bounced' }, 'user-1')).rejects.toBeInstanceOf(ConflictException);
+        expect(tx.depositTransaction.create).not.toHaveBeenCalled();
+      });
     });
 
     it('rejects a second void', async () => {

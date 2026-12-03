@@ -1,6 +1,6 @@
 import { BillType, ChargeFrequency } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsEnum, IsIn, IsNumber, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { IsBoolean, IsEnum, IsIn, IsNumber, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
 
 import { MAX_PESO_AMOUNT, MAX_PESO_MESSAGE } from '../../../common/constants/peso.const';
 import { MANUAL_BILL_TYPES, manualBillTypeMessage } from '../../bills/bill-type-labels.const';
@@ -26,4 +26,12 @@ export class CreateChargeItemDTO {
   @IsOptional()
   @IsEnum(ChargeFrequency)
   frequency?: ChargeFrequency;
+
+  /**
+   * Track as refundable deposit: payments on its bills are held on the lease's deposit
+   * ledger instead of counting as revenue. Only one-time items billed as OTHER. Left out: no.
+   */
+  @IsOptional()
+  @IsBoolean()
+  isDeposit?: boolean;
 }

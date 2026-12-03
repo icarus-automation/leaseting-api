@@ -1,21 +1,41 @@
+// Where a lease's late-fee policy was copied from.
+enum LateFeePolicySource {
+  ORG_DEFAULT
+  PROPERTY_DEFAULT
+  CUSTOM
+}
+
 model Lease {
-  id               String       @id @default(uuid())
-  startDate        DateTime     @map("start_date") @db.Date
-  endDate          DateTime     @map("end_date") @db.Date
-  monthlyRent      Decimal      @map("monthly_rent") @db.Decimal(12, 2)
-  rentPricingBasis PricingBasis @default(FIXED) @map("rent_pricing_basis")
-  rentFloorAreaSqm Decimal?     @map("rent_floor_area_sqm") @db.Decimal(10, 2)
-  rentRatePerSqm   Decimal?     @map("rent_rate_per_sqm") @db.Decimal(12, 2)
-  dueDay           Int          @map("due_day")
-  rentCharges      Json?        @map("rent_charges")
-  terminatedAt     DateTime?    @map("terminated_at")
-  notes            String?
+  id                  String               @id @default(uuid())
+  startDate           DateTime             @map("start_date") @db.Date
+  endDate             DateTime             @map("end_date") @db.Date
+  monthlyRent         Decimal              @map("monthly_rent") @db.Decimal(12, 2)
+  rentPricingBasis    PricingBasis         @default(FIXED) @map("rent_pricing_basis")
+  rentFloorAreaSqm    Decimal?             @map("rent_floor_area_sqm") @db.Decimal(10, 2)
+  rentRatePerSqm      Decimal?             @map("rent_rate_per_sqm") @db.Decimal(12, 2)
+  dueDay              Int                  @map("due_day")
+  rentCharges         Json?                @map("rent_charges")
+  terminatedAt        DateTime?            @map("terminated_at")
+  notes               String?
   // Whether Leaseting bills this lease's electricity and water. A utility run
   // lists only the leases that bill that utility. Set from the property's
   // defaults when the lease is created; changing it never touches bills
   // already raised.
-  billsElectricity Boolean      @default(true) @map("bills_electricity")
-  billsWater       Boolean      @default(true) @map("bills_water")
+  billsElectricity    Boolean              @default(true) @map("bills_electricity")
+  billsWater          Boolean              @default(true) @map("bills_water")
+  // Late fees post on this lease's overdue rent only while this is on. Off by default:
+  // staff opt each lease in and confirm the policy matches the signed lease.
+  autoLateFeesEnabled Boolean              @default(false) @map("auto_late_fees_enabled")
+  // The late-fee policy copied onto the lease when it is created, when its late fees are
+  // saved, and when they are turned on. Later edits to the organization or property
+  // default never reach it. A null basis means no policy was available to copy. An
+  // enabled lease always has a full policy (prisma/rls/tenant-policies.sql).
+  lateFeeSource       LateFeePolicySource? @map("late_fee_source")
+  lateFeeGraceDays    Int?                 @map("late_fee_grace_days")
+  lateFeeBasis        LateFeeBasis?        @map("late_fee_basis")
+  lateFeeFixedAmount  Decimal?             @map("late_fee_fixed_amount") @db.Decimal(12, 2)
+  lateFeePercentRate  Decimal?             @map("late_fee_percent_rate") @db.Decimal(5, 4)
+  lateFeePolicyAt     DateTime?            @map("late_fee_policy_at")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -33,6 +53,7 @@ model Lease {
   submissions         PaymentSubmission[]
   maintenanceRequests MaintenanceRequest[]
   parkingPasses       ParkingPass[]
+  depositLedger       DepositLedger?
 
   // Lets a bill reference (lease, resident) so a lease's bills always belong
   // to the lease's own resident (see Bill.lease).

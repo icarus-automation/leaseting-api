@@ -30,6 +30,7 @@ import {
   toSubmissionResponse,
 } from '../payment-submissions/payment-submissions.service';
 import { PortalPrivacyStatus, PrivacyConsentsService } from '../privacy/privacy-consents.service';
+import { PortalDepositsResponse, readPortalDeposits } from '../deposits/portal-deposits';
 import { FilterPortalBillsDTO } from './dto/filter-portal-bills.dto';
 import { PortalAccountContext } from './portal-session.service';
 
@@ -86,6 +87,11 @@ export interface PortalParkingPassResponse {
 }
 
 /** Latest confirmed payment date. Null when the bill has no confirmed payment. */
+/** A confirmed payment in the tenant's history, with the bill it paid as the tenant knows it. */
+export type PortalPaymentResponse = PaymentResponse & {
+  bill: { id: string; type: string; chargeName: string | null; label: string; isDeposit: boolean };
+};
+
 export function latestConfirmedPaidOn(payments: { paidOn: Date }[]): Date | null {
   return payments.reduce<Date | null>((latest, payment) => {
     if (!latest || payment.paidOn > latest) return payment.paidOn;
@@ -324,6 +330,7 @@ export class PortalService {
           dueDate: bill.dueDate,
           status: bill.status,
           paidAt: bill.paidAt,
+          isDeposit: bill.isDeposit,
           settledOn: latestConfirmedPaidOn(bill.payments),
           notes: bill.notes,
           latestSubmission,
@@ -377,6 +384,7 @@ export class PortalService {
       dueDate: bill.dueDate,
       status: bill.status,
       paidAt: bill.paidAt,
+      isDeposit: bill.isDeposit,
       notes: bill.notes,
       utilityDetail: bill.utilityDetail,
       ...(bill.lease ? { lease: bill.lease } : { ownership: bill.ownership }),
@@ -439,13 +447,26 @@ export class PortalService {
     return toSubmissionResponse(row);
   }
 
-  async getPayments(ctx: PortalAccountContext): Promise<(PaymentResponse & { bill: { id: string; type: string } })[]> {
+  /** Deposits held for the tenant and their history. A paid deposit is held, not part of the amount due. */
+  async getDeposits(ctx: PortalAccountContext): Promise<PortalDepositsResponse> {
+    return runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, (tx) =>
+      readPortalDeposits(tx, ctx.residentId),
+    );
+  }
+
+  async getPayments(ctx: PortalAccountContext): Promise<PortalPaymentResponse[]> {
     const payments = await this.tenantPrisma.client.payment.findMany({
       where: { bill: { residentId: ctx.residentId }, voidedAt: null },
-      include: { bill: { select: { id: true, type: true } }, ...PAYMENT_DESTINATION_INCLUDE },
+      include: {
+        bill: { select: { id: true, type: true, chargeName: true, isDeposit: true } },
+        ...PAYMENT_DESTINATION_INCLUDE,
+      },
       orderBy: { paidOn: 'desc' },
     });
-    return payments.map((payment) => ({ ...toPaymentResponse(payment), bill: payment.bill }));
+    return payments.map(({ bill, ...payment }) => ({
+      ...toPaymentResponse(payment),
+      bill: { id: bill.id, type: bill.type, isDeposit: bill.isDeposit, ...billDisplay(bill) },
+    }));
   }
 
   async getPayment(ctx: PortalAccountContext, id: string): Promise<PaymentResponse> {

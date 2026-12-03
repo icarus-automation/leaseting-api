@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { AuditAction, AuditTargetType, BillType, ChargeFrequency, ChargeItem, ChargeItemSystemKey, Prisma } from '@prisma/client';
 
 import { changedFields, money } from '../audit-events/audit-display';
@@ -8,7 +8,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { sortLookupRows } from '../../common/utils/lookup-order.util';
-import { systemItemLockedMessage } from './charge-item.rules';
+import { depositItemRefusal, systemItemLockedMessage } from './charge-item.rules';
 import { CreateChargeItemDTO } from './dto/create-charge-item.dto';
 import { UpdateChargeItemDTO } from './dto/update-charge-item.dto';
 
@@ -24,6 +24,8 @@ export interface ChargeItemResponse {
   isSystem: boolean;
   /** Which system item it is, or null. */
   systemKey: ChargeItemSystemKey | null;
+  /** Payments on its bills are held as a refundable deposit, not counted as revenue. */
+  isDeposit: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -39,15 +41,20 @@ export class ChargeItemsService {
   async createChargeItem(body: CreateChargeItemDTO, actor: AuditActor | null = null): Promise<ChargeItemResponse> {
     const name = body.name.trim();
     await this.assertNotSystemName(name);
+    const kind = {
+      billType: body.billType ?? BillType.OTHER,
+      frequency: body.frequency ?? ChargeFrequency.MONTHLY,
+      isDeposit: body.isDeposit ?? false,
+    };
+    assertDepositKind(kind);
     try {
       const chargeItem = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
         const created = await tx.chargeItem.create({
           data: {
             organizationId: this.tenantPrisma.organizationId,
             name,
-            billType: body.billType ?? BillType.OTHER,
             defaultAmount: this.toDecimal(body.defaultAmount),
-            frequency: body.frequency ?? ChargeFrequency.MONTHLY,
+            ...kind,
           },
         });
         await this.audit.record(tx, {
@@ -75,6 +82,11 @@ export class ChargeItemsService {
     const existing = await this.requireEditable(id);
     const name = body.name?.trim();
     if (name !== undefined) await this.assertNotSystemName(name);
+    assertDepositKind({
+      billType: body.billType ?? existing.billType,
+      frequency: body.frequency ?? existing.frequency,
+      isDeposit: body.isDeposit ?? existing.isDeposit,
+    });
 
     try {
       const chargeItem = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
@@ -85,12 +97,14 @@ export class ChargeItemsService {
             ...(body.billType !== undefined && { billType: body.billType }),
             ...(body.defaultAmount !== undefined && { defaultAmount: this.toDecimal(body.defaultAmount) }),
             ...(body.frequency !== undefined && { frequency: body.frequency }),
+            ...(body.isDeposit !== undefined && { isDeposit: body.isDeposit }),
           },
         });
         const diff = changedFields({
           name: [existing.name, updated.name],
           amount: [money(existing.defaultAmount), money(updated.defaultAmount)],
           frequency: [frequencyWord(existing.frequency), frequencyWord(updated.frequency)],
+          deposit: [depositWord(existing.isDeposit), depositWord(updated.isDeposit)],
         });
         if (diff) {
           await this.audit.record(tx, {
@@ -147,7 +161,7 @@ export class ChargeItemsService {
   private async requireEditable(id: string) {
     const existing = await this.tenantPrisma.client.chargeItem.findFirst({
       where: { id },
-      select: { name: true, systemKey: true, defaultAmount: true, frequency: true },
+      select: { name: true, systemKey: true, defaultAmount: true, frequency: true, billType: true, isDeposit: true },
     });
     if (!existing) throw new NotFoundException('Charge item not found');
     if (existing.systemKey) throw new ConflictException(systemItemLockedMessage({ name: existing.name, systemKey: existing.systemKey }));
@@ -179,6 +193,7 @@ export class ChargeItemsService {
       frequency: chargeItem.frequency,
       isSystem: chargeItem.systemKey !== null,
       systemKey: chargeItem.systemKey,
+      isDeposit: chargeItem.isDeposit,
       createdAt: chargeItem.createdAt,
       updatedAt: chargeItem.updatedAt,
     };
@@ -189,10 +204,21 @@ function frequencyWord(frequency: ChargeFrequency): string {
   return frequency === ChargeFrequency.ONE_TIME ? 'One time' : 'Monthly';
 }
 
+function depositWord(isDeposit: boolean): string {
+  return isDeposit ? 'Refundable deposit' : 'Not a deposit';
+}
+
+function assertDepositKind(item: { billType: BillType; frequency: ChargeFrequency; isDeposit: boolean }): void {
+  if (!item.isDeposit) return;
+  const refusal = depositItemRefusal(item);
+  if (refusal) throw new BadRequestException(refusal);
+}
+
 function chargeItemSnapshot(item: ChargeItem): Prisma.InputJsonObject {
   return {
     name: item.name,
     amount: money(item.defaultAmount),
     frequency: frequencyWord(item.frequency),
+    ...(item.isDeposit && { deposit: depositWord(item.isDeposit) }),
   };
 }

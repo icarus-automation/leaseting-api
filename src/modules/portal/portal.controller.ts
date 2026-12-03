@@ -28,6 +28,7 @@ import { AllowAudience } from '../../core/auth/allow-audience.decorator';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import type { AuditActor } from '../audit-events/audit-events.service';
 import { PaymentResponse } from '../bills/payments.service';
+import type { PortalDepositsResponse } from '../deposits/portal-deposits';
 import { CreateMaintenanceRequestDTO } from '../maintenance-requests/dto/create-maintenance-request.dto';
 import { FilterPortalMaintenanceRequestsDTO } from '../maintenance-requests/dto/filter-portal-maintenance-requests.dto';
 import { ReopenMaintenanceRequestDTO } from '../maintenance-requests/dto/reopen-maintenance-request.dto';
@@ -48,6 +49,7 @@ import {
   PortalDashboardResponse,
   PortalMeResponse,
   PortalParkingPassResponse,
+  PortalPaymentResponse,
   PortalService,
 } from './portal.service';
 import { PortalAccountContext, PortalSessionService } from './portal-session.service';
@@ -189,8 +191,14 @@ export class PortalController {
     return this.portal.cancelSubmission(ctx.residentId, id);
   }
 
+  @Get('deposits')
+  async getDeposits(): Promise<PortalDepositsResponse> {
+    const ctx = await this.portalSession.requireAccount();
+    return this.portal.getDeposits(ctx);
+  }
+
   @Get('payments')
-  async getPayments(): Promise<(PaymentResponse & { bill: { id: string; type: string } })[]> {
+  async getPayments(): Promise<PortalPaymentResponse[]> {
     const ctx = await this.portalSession.requireAccount();
     return this.portal.getPayments(ctx);
   }

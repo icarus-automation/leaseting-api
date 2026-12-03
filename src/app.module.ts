@@ -17,6 +17,7 @@ import { MediaModule } from './core/media/media.module';
 import { StorageModule } from './core/storage/storage.module';
 import { AuditEventsModule } from './modules/audit-events/audit-events.module';
 import { BillsModule } from './modules/bills/bills.module';
+import { DepositsModule } from './modules/deposits/deposits.module';
 import { CalendarModule } from './modules/calendar/calendar.module';
 import { ChargeItemsModule } from './modules/charge-items/charge-items.module';
 import { InternalModule } from './modules/internal/internal.module';
@@ -83,6 +84,7 @@ import { VehicleTypesModule } from './modules/vehicle-types/vehicle-types.module
     LeasesModule,
     OwnershipsModule,
     BillsModule,
+    DepositsModule,
     LateFeesModule,
     OrganizationModule,
     CalendarModule,

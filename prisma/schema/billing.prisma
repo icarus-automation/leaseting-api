@@ -19,10 +19,13 @@ enum BillStatus {
 }
 
 // How staff received a payment. ONLINE names the destination the money went to.
+// DEPOSIT is never collected: it is the payment a deposit application makes on the
+// bill it settles, from funds the lease's deposit ledger already holds.
 enum PaymentMethod {
   CASH
   CHECK
   ONLINE
+  DEPOSIT
 }
 
 // The kind of online account a payment destination is.
@@ -90,6 +93,10 @@ model ChargeItem {
   // cannot be renamed, retyped, archived, or created again, and never appears where
   // staff pick charges.
   systemKey     ChargeItemSystemKey? @map("system_key")
+  // A refundable deposit: what a tenant pays on its bill is held on the lease's deposit
+  // ledger, not counted as revenue. Only one-time items billed as OTHER; always on for
+  // the system Security Deposit item. Bills copy it when they are raised.
+  isDeposit     Boolean              @default(false) @map("is_deposit")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -140,6 +147,10 @@ model Bill {
   // Parking pass bills are limited per pass instead (see parkingPassId).
   billingPeriod    DateTime?  @map("billing_period") @db.Date
   chargeName       String?    @map("charge_name")
+  // Copied from the charge item when the bill is raised. A deposit bill is normal AR
+  // until paid; its payments are then held on the lease's deposit ledger and left out
+  // of revenue. Only on lease bills of type OTHER (prisma/rls/tenant-policies.sql).
+  isDeposit        Boolean    @default(false) @map("is_deposit")
   sourceRentBillId String?    @unique @map("source_rent_bill_id")
   sourceRentBill   Bill?      @relation("BillLateFee", fields: [sourceRentBillId], references: [id], onDelete: SetNull)
   lateFeeBill      Bill?      @relation("BillLateFee")
@@ -167,10 +178,11 @@ model Bill {
   parkingPassId  String?        @map("parking_pass_id")
   parkingPass    ParkingPass?   @relation(fields: [parkingPassId], references: [id], onDelete: Restrict)
 
-  payments    Payment[]
-  smsLogs     SmsLog[]
-  submissions PaymentSubmission[]
-  passPayment ParkingPassPayment?
+  payments            Payment[]
+  smsLogs             SmsLog[]
+  submissions         PaymentSubmission[]
+  passPayment         ParkingPassPayment?
+  depositTransactions DepositTransaction[]
 
   @@unique([parkingPassId, billingPeriod])
   @@index([organizationId])
@@ -184,21 +196,21 @@ model Bill {
 // in prisma/rls/tenant-policies.sql. The API requires a destination on every new ONLINE
 // payment; ones recorded before destinations were linked keep a null destinationId.
 model Payment {
-  id          String        @id @default(uuid())
-  amount      Decimal       @db.Decimal(12, 2)
-  paidOn      DateTime      @map("paid_on") @db.Date
-  method      PaymentMethod
-  checkNumber String?       @map("check_number")
-  checkBank   String?       @map("check_bank")
-  checkDate   DateTime?     @map("check_date") @db.Date
+  id                String        @id @default(uuid())
+  amount            Decimal       @db.Decimal(12, 2)
+  paidOn            DateTime      @map("paid_on") @db.Date
+  method            PaymentMethod
+  checkNumber       String?       @map("check_number")
+  checkBank         String?       @map("check_bank")
+  checkDate         DateTime?     @map("check_date") @db.Date
   referenceNo       String?       @map("reference_no")
   acknowledgementNo String        @map("acknowledgement_no")
   idempotencyKey    String?       @map("idempotency_key")
   notes             String?
   receiptKey        String?       @map("receipt_key")
   source            PaymentSource @default(LEGACY)
-  voidedAt    DateTime?     @map("voided_at")
-  voidReason  String?       @map("void_reason")
+  voidedAt          DateTime?     @map("voided_at")
+  voidReason        String?       @map("void_reason")
 
   createdAt DateTime @default(now()) @map("created_at")
 
@@ -214,6 +226,9 @@ model Payment {
   submission      PaymentSubmission?  @relation(fields: [submissionId], references: [id], onDelete: SetNull)
   destinationId   String?             @map("destination_id")
   destination     PaymentDestination? @relation(fields: [destinationId], references: [id], onDelete: Restrict)
+
+  // The HOLD a deposit bill payment made, or the APPLY_TO_BILL that made this payment.
+  depositTransaction DepositTransaction?
 
   @@unique([organizationId, acknowledgementNo])
   @@unique([organizationId, idempotencyKey])

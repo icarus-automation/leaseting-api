@@ -162,6 +162,8 @@ export class PaymentRemindersService {
         sourceRentBillId: null,
         // Parking pass bills send no notifications; staff can still remind by hand.
         type: { not: BillType.PARKING_PASS },
+        // Deposits are collected at signing, not chased by SMS; staff remind by hand.
+        isDeposit: false,
       },
       select: REMINDER_BILL_SELECT,
     });

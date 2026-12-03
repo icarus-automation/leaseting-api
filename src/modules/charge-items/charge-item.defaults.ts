@@ -1,9 +1,12 @@
 import { BillType, ChargeFrequency, ChargeItem, ChargeItemSystemKey, Prisma } from '@prisma/client';
 
-/** The items Leaseting bills by itself, one of each per organization. */
-export const SYSTEM_CHARGE_ITEMS: Record<ChargeItemSystemKey, { name: string; billType: BillType }> = {
-  [ChargeItemSystemKey.LATE_FEE]: { name: 'Late fee', billType: BillType.OTHER },
-  [ChargeItemSystemKey.SECURITY_DEPOSIT]: { name: 'Security Deposit', billType: BillType.OTHER },
+/**
+ * The items Leaseting bills by itself, one of each per organization. The security
+ * deposit is always a refundable deposit, held on the lease's deposit ledger.
+ */
+export const SYSTEM_CHARGE_ITEMS: Record<ChargeItemSystemKey, { name: string; billType: BillType; isDeposit: boolean }> = {
+  [ChargeItemSystemKey.LATE_FEE]: { name: 'Late fee', billType: BillType.OTHER, isDeposit: false },
+  [ChargeItemSystemKey.SECURITY_DEPOSIT]: { name: 'Security Deposit', billType: BillType.OTHER, isDeposit: true },
 };
 
 const systemItem = (systemKey: ChargeItemSystemKey) => ({
@@ -22,6 +25,7 @@ export const DEFAULT_CHARGE_ITEMS: {
   billType: BillType;
   frequency: ChargeFrequency;
   systemKey?: ChargeItemSystemKey;
+  isDeposit?: boolean;
 }[] = [
   { name: 'Monthly Rent', billType: BillType.RENT, frequency: ChargeFrequency.MONTHLY },
   { name: 'Monthly parking', billType: BillType.OTHER, frequency: ChargeFrequency.MONTHLY },
@@ -83,10 +87,16 @@ export async function ensureSystemChargeItem(
 ): Promise<ChargeItem> {
   const existing = await client.chargeItem.findFirst({ where: { organizationId, systemKey } });
   if (existing) return existing;
-  const { name, billType } = SYSTEM_CHARGE_ITEMS[systemKey];
+  const { name, billType, isDeposit } = SYSTEM_CHARGE_ITEMS[systemKey];
   return client.chargeItem.upsert({
     where: { organizationId_name: { organizationId, name } },
-    create: { organizationId, name, billType, frequency: ChargeFrequency.ONE_TIME, systemKey },
-    update: { systemKey, frequency: ChargeFrequency.ONE_TIME, isArchived: false },
+    create: { organizationId, name, billType, frequency: ChargeFrequency.ONE_TIME, systemKey, isDeposit },
+    // An adopted deposit item becomes one-time OTHER, as every refundable deposit is.
+    update: {
+      systemKey,
+      frequency: ChargeFrequency.ONE_TIME,
+      isArchived: false,
+      ...(isDeposit && { billType, isDeposit }),
+    },
   });
 }

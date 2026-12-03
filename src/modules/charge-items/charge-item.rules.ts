@@ -18,6 +18,7 @@ interface ChargeItemKind {
   frequency: ChargeFrequency;
   systemKey: ChargeItemSystemKey | null;
   isArchived: boolean;
+  isDeposit: boolean;
 }
 
 const CHARGE_ITEM_KIND_SELECT = {
@@ -27,7 +28,26 @@ const CHARGE_ITEM_KIND_SELECT = {
   frequency: true,
   systemKey: true,
   isArchived: true,
+  isDeposit: true,
 } as const;
+
+/**
+ * Why a charge item cannot be tracked as a refundable deposit, or null when it can.
+ * A deposit is billed once, as Other, so its bill never joins rent or late fees.
+ */
+export function depositItemRefusal(item: Pick<ChargeItemKind, 'frequency' | 'billType'>): string | null {
+  if (item.frequency !== ChargeFrequency.ONE_TIME) {
+    return 'A refundable deposit is billed once. Make it a one-time charge, or turn off Track as refundable deposit.';
+  }
+  if (item.billType !== BillType.OTHER) {
+    return 'A refundable deposit is billed as Other. Change its bill type, or turn off Track as refundable deposit.';
+  }
+  return null;
+}
+
+/** Refundable deposits are held per lease, so an ownership bill cannot be one. */
+export const OWNERSHIP_DEPOSIT_REFUSAL =
+  'Refundable deposits are tracked on leases. Pick another charge for this owner.';
 
 /** What bills a system item, for the messages that refuse changing or picking it. */
 const SYSTEM_ITEM_PURPOSE: Record<ChargeItemSystemKey, { postedBy: string; whereSet: string }> = {
@@ -108,6 +128,16 @@ export interface OneTimeChargeLine {
   billType: BillType;
   description?: string;
   amount: number;
+}
+
+/**
+ * Which charge items are refundable deposits now. Move-in completion reads this instead
+ * of the saved step, so drafts saved before deposit tracking still bill deposits as such.
+ */
+export async function depositChargeItemIds(client: ChargeItemClient, ids: string[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const items = await findChargeItems(client, { id: { in: ids }, isDeposit: true });
+  return new Set(items.map((item) => item.id));
 }
 
 /**

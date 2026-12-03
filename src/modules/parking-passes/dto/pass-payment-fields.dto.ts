@@ -1,5 +1,7 @@
 import { PaymentMethod } from '@prisma/client';
-import { IsDateString, IsEnum, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+import { IsDateString, IsIn, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+
+import { COLLECTED_PAYMENT_METHODS, COLLECTED_PAYMENT_METHOD_MESSAGE } from '../../payment-destinations/payment-method.rules';
 
 /**
  * How a pass month was paid, with the same rules as a bill payment. `method` may be
@@ -8,7 +10,7 @@ import { IsDateString, IsEnum, IsOptional, IsString, IsUUID, MaxLength } from 'c
  */
 export class PassPaymentFieldsDTO {
   @IsOptional()
-  @IsEnum(PaymentMethod)
+  @IsIn(COLLECTED_PAYMENT_METHODS, { message: COLLECTED_PAYMENT_METHOD_MESSAGE })
   method?: PaymentMethod;
 
   /** Required for ONLINE: the destination the money went to. */

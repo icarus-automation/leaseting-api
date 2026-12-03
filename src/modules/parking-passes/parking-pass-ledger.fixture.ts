@@ -334,6 +334,8 @@ export class ParkingPassLedger {
       findFirst: later(({ where }: { where: Where }) => this.ownershipView(where.id as string)),
     },
     parkingShift: { findFirst: later(() => null) },
+    // Pass bills are never deposits, so no payment here has a deposit transaction.
+    depositTransaction: { findUnique: later(() => null) },
     parkingPassPrice: {
       findUnique: later(
         ({ where }: { where: { propertyId_vehicleTypeId: { propertyId: string; vehicleTypeId: string } } }) => {

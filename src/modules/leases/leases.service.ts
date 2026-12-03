@@ -21,6 +21,9 @@ import { FilterLeasesDTO } from './dto/filter-leases.dto';
 import { UpdateLeaseDTO } from './dto/update-lease.dto';
 import { PROPERTY_UTILITY_DEFAULTS_SELECT, resolveLeaseUtilityBilling } from './lease-utility-billing.util';
 import { assertLeaseAllowed } from '../properties/property-mode.util';
+import { defaultLateFeePolicy, leaseLateFeeColumns } from '../late-fees/late-fee-policy';
+import { UpdateLeaseLateFeesDTO } from './dto/update-lease-late-fees.dto';
+import { LeaseLateFeesResponse, readLeaseLateFees, updateLeaseLateFees } from './lease-late-fees';
 import { assertLeaseRentEditable, snapshotLeaseRent, toLeaseRentWire } from '../properties/rent-pricing';
 
 export interface LeaseResponse {
@@ -37,6 +40,8 @@ export interface LeaseResponse {
   notes: string | null;
   billsElectricity: boolean;
   billsWater: boolean;
+  /** Whether late fees post on this lease's overdue rent, from the policy locked on it. Off by default. */
+  autoLateFeesEnabled: boolean;
   unitId: string;
   residentId: string;
   createdAt: Date;
@@ -55,10 +60,13 @@ export interface LeaseBillItem {
   dueDate: Date;
   status: BillStatus;
   paidAt: Date | null;
+  /** A refundable deposit: held on the lease's deposit ledger once paid. */
+  isDeposit: boolean;
 }
 
 export interface LeaseDetail extends LeaseListItem {
   bills: LeaseBillItem[];
+  lateFees: LeaseLateFeesResponse;
 }
 
 const leaseRelationsSelect = {
@@ -75,7 +83,7 @@ function withValidatedRentCharges<
   },
 >(
   lease: T,
-): Omit<T, 'rentCharges' | 'rentPricingBasis' | 'rentFloorAreaSqm' | 'rentRatePerSqm'> & {
+): Omit<T, 'rentCharges' | 'rentPricingBasis' | 'rentFloorAreaSqm' | 'rentRatePerSqm' | LeaseLateFeeSnapshotKey> & {
   rentCharges: LeaseRentCharge[] | null;
 } & ReturnType<typeof toLeaseRentWire> {
   const {
@@ -85,12 +93,32 @@ function withValidatedRentCharges<
     rentRatePerSqm = null,
     ...rest
   } = lease;
+  // Lease detail shows the locked late-fee policy as `lateFees`, so the raw columns stay out.
+  const wire: Record<string, unknown> = { ...rest };
+  for (const key of LEASE_LATE_FEE_SNAPSHOT_KEYS) delete wire[key];
   return {
-    ...rest,
+    ...(wire as Omit<T, 'rentCharges' | 'rentPricingBasis' | 'rentFloorAreaSqm' | 'rentRatePerSqm' | LeaseLateFeeSnapshotKey>),
     rentCharges: toRentCharges(rentCharges),
     ...toLeaseRentWire({ rentPricingBasis, rentFloorAreaSqm, rentRatePerSqm }),
   };
 }
+
+type LeaseLateFeeSnapshotKey =
+  | 'lateFeeSource'
+  | 'lateFeeGraceDays'
+  | 'lateFeeBasis'
+  | 'lateFeeFixedAmount'
+  | 'lateFeePercentRate'
+  | 'lateFeePolicyAt';
+
+const LEASE_LATE_FEE_SNAPSHOT_KEYS: readonly LeaseLateFeeSnapshotKey[] = [
+  'lateFeeSource',
+  'lateFeeGraceDays',
+  'lateFeeBasis',
+  'lateFeeFixedAmount',
+  'lateFeePercentRate',
+  'lateFeePolicyAt',
+];
 
 function buildEndDateWhere(query: FilterLeasesDTO, today: Date): Prisma.LeaseWhereInput {
   if (query.expiringInDays !== undefined) {
@@ -170,6 +198,8 @@ export class LeasesService {
       assertLeaseAllowed(unit.property.mode);
 
       await this.assertNoOverlappingLease(tx, body.unitId, startDate, endDate);
+      // Locked now and off: staff turn late fees on from Lease detail.
+      const lateFeePolicy = await defaultLateFeePolicy(tx, unit.propertyId);
 
       const snapshot = snapshotLeaseRent(
         {
@@ -195,6 +225,7 @@ export class LeasesService {
           rentFloorAreaSqm: snapshot.rentFloorAreaSqm,
           rentRatePerSqm: snapshot.rentRatePerSqm,
           ...resolveLeaseUtilityBilling(unit.property, body),
+          ...leaseLateFeeColumns(lateFeePolicy, false),
         },
         include: leaseRelationsSelect,
       });
@@ -243,13 +274,45 @@ export class LeasesService {
         ...leaseRelationsSelect,
         bills: {
           orderBy: { dueDate: 'desc' },
-          select: { id: true, type: true, chargeName: true, amount: true, dueDate: true, status: true, paidAt: true },
+          select: {
+            id: true,
+            type: true,
+            chargeName: true,
+            amount: true,
+            dueDate: true,
+            status: true,
+            paidAt: true,
+            isDeposit: true,
+          },
         },
       },
     });
     if (!lease) throw new NotFoundException('Lease not found');
     await this.propertyScope.assertProperty(lease.unit.property.id);
-    return withValidatedRentCharges(lease);
+    const lateFees = await readLeaseLateFees(this.tenantPrisma.client, lease, lease.unit.property.id);
+    return { ...withValidatedRentCharges(lease), lateFees };
+  }
+
+  /** Turns automatic late fees on or off for the lease, locking the chosen policy on it. */
+  async updateLateFees(
+    id: string,
+    body: UpdateLeaseLateFeesDTO,
+    actor: AuditActor | null = null,
+  ): Promise<LeaseLateFeesResponse> {
+    const lease = await this.tenantPrisma.client.lease.findFirst({
+      where: { id },
+      select: { unit: { select: { propertyId: true } } },
+    });
+    if (!lease) throw new NotFoundException('Lease not found');
+    await this.propertyScope.assertProperty(lease.unit.propertyId);
+    return runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, (tx) =>
+      updateLeaseLateFees(tx, this.audit, {
+        organizationId: this.tenantPrisma.organizationId,
+        leaseId: id,
+        body,
+        actor,
+      }),
+    );
   }
 
   async updateLease(id: string, body: UpdateLeaseDTO, actor: AuditActor | null = null): Promise<LeaseListItem> {

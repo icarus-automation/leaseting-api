@@ -28,24 +28,31 @@ model PropertyType {
 }
 
 model Property {
-  id                        String       @id @default(uuid())
+  id                        String        @id @default(uuid())
   name                      String
-  addressLine               String       @map("address_line")
+  addressLine               String        @map("address_line")
   city                      String
   mode                      PropertyMode
-  imageKey                  String?      @map("image_key")
-  isArchived                Boolean      @default(false) @map("is_archived")
-  defaultRatePerSqm         Decimal?     @map("default_rate_per_sqm") @db.Decimal(12, 2)
+  imageKey                  String?       @map("image_key")
+  isArchived                Boolean       @default(false) @map("is_archived")
+  defaultRatePerSqm         Decimal?      @map("default_rate_per_sqm") @db.Decimal(12, 2)
   // Condo association-dues defaults. The applicable amount is snapshotted on
   // each generated bill, so changing these settings never rewrites old bills.
-  duesPricingBasis          PricingBasis @default(FIXED) @map("dues_pricing_basis")
-  duesAmount                Decimal?     @map("dues_amount") @db.Decimal(12, 2)
-  duesRatePerSqm            Decimal?     @map("dues_rate_per_sqm") @db.Decimal(12, 2)
-  duesDueDay                Int          @default(1) @map("dues_due_day")
+  duesPricingBasis          PricingBasis  @default(FIXED) @map("dues_pricing_basis")
+  duesAmount                Decimal?      @map("dues_amount") @db.Decimal(12, 2)
+  duesRatePerSqm            Decimal?      @map("dues_rate_per_sqm") @db.Decimal(12, 2)
+  duesDueDay                Int           @default(1) @map("dues_due_day")
   // Whether Leaseting bills a new lease's electricity and water here. A lease
   // copies these when it is created and keeps its own setting from then on.
-  billsElectricityByDefault Boolean      @default(true) @map("bills_electricity_by_default")
-  billsWaterByDefault       Boolean      @default(true) @map("bills_water_by_default")
+  billsElectricityByDefault Boolean       @default(true) @map("bills_electricity_by_default")
+  billsWaterByDefault       Boolean       @default(true) @map("bills_water_by_default")
+  // An optional late-fee policy for this property's leases, used instead of the
+  // organization default. A null basis means none: leases use the organization default.
+  // A lease copies the policy it uses, so editing this never changes existing leases.
+  lateFeeBasis              LateFeeBasis? @map("late_fee_basis")
+  lateFeeGraceDays          Int?          @map("late_fee_grace_days")
+  lateFeeFixedAmount        Decimal?      @map("late_fee_fixed_amount") @db.Decimal(12, 2)
+  lateFeePercentRate        Decimal?      @map("late_fee_percent_rate") @db.Decimal(5, 4)
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -55,9 +62,9 @@ model Property {
   propertyTypeId String       @map("property_type_id")
   propertyType   PropertyType @relation(fields: [propertyTypeId], references: [id], onDelete: Restrict)
 
-  floors       Floor[]
-  units        Unit[]
-  destinations PaymentDestination[]
+  floors              Floor[]
+  units               Unit[]
+  destinations        PaymentDestination[]
   terminals           ParkingTerminal[]
   parkingPassSettings ParkingPassSettings?
   parkingPassPrices   ParkingPassPrice[]

@@ -18,6 +18,8 @@ import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { CreatePropertyDTO } from './dto/create-property.dto';
 import { UpdatePropertyDTO } from './dto/update-property.dto';
 import { resolveUnitDisplay, summarizeUnits, UnitSummary } from './unit-status.util';
+import { LateFeeAmount, lateFeePolicyWords, propertyLateFeePolicy } from '../late-fees/late-fee-policy';
+import { propertyLateFeeColumns, toPropertyLateFeePolicy } from './property-late-fee.util';
 
 export interface PropertyResponse {
   id: string;
@@ -33,6 +35,8 @@ export interface PropertyResponse {
   duesDueDay: number;
   billsElectricityByDefault: boolean;
   billsWaterByDefault: boolean;
+  /** This property's late-fee policy for its leases, or null to use Settings › Late fees. */
+  lateFeePolicy: { graceDays: number; fee: LateFeeAmount } | null;
   mode: PropertyMode;
   createdAt: Date;
   updatedAt: Date;
@@ -96,6 +100,7 @@ export class PropertiesService {
             duesDueDay: body.duesDueDay,
             billsElectricityByDefault: body.billsElectricityByDefault,
             billsWaterByDefault: body.billsWaterByDefault,
+            ...propertyLateFeeColumns(body, body.mode),
           },
           include: propertyTypeInclude,
         });
@@ -218,6 +223,7 @@ export class PropertiesService {
             // Defaults for leases created from now on; existing leases keep their own settings.
             billsElectricityByDefault: body.billsElectricityByDefault,
             billsWaterByDefault: body.billsWaterByDefault,
+            ...propertyLateFeeColumns(body, existing.mode),
           },
           include: propertyTypeInclude,
         });
@@ -226,6 +232,7 @@ export class PropertiesService {
           name: [existing.name, updated.name],
           address: [existing.addressLine, updated.addressLine],
           city: [existing.city, updated.city],
+          lateFees: [lateFeePolicyWords(propertyLateFeePolicy(existing)), lateFeePolicyWords(propertyLateFeePolicy(updated))],
           ...(existing.imageKey === nextImage
             ? {}
             : {
@@ -321,6 +328,7 @@ export class PropertiesService {
       duesDueDay: property.duesDueDay,
       billsElectricityByDefault: property.billsElectricityByDefault,
       billsWaterByDefault: property.billsWaterByDefault,
+      lateFeePolicy: toPropertyLateFeePolicy(property),
       mode: property.mode,
       createdAt: property.createdAt,
       updatedAt: property.updatedAt,

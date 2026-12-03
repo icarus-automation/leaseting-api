@@ -23,6 +23,7 @@ import { OpenRouterService, ReceiptScanResult } from '../../core/ai/openrouter.s
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { BillDetail, BillListItem, BillResponse, BillsService, BillsSummary } from './bills.service';
+import { PostDepositChargeDTO } from '../deposits/dto/post-deposit-charge.dto';
 import { CreateBillDTO } from './dto/create-bill.dto';
 import { FilterBillsDTO } from './dto/filter-bills.dto';
 import { UpdateBillDTO } from './dto/update-bill.dto';
@@ -55,6 +56,17 @@ export class BillsController {
     @Session() session: UserSession,
   ): Promise<BillListItem> {
     return this.billsService.createBill(leaseId, body, toAuditActor(session));
+  }
+
+  /** Bills a refundable deposit on the lease. Its payment is recorded like any bill's and then held. */
+  @Post('leases/:leaseId/deposit/charges')
+  @RequirePermission('bills:manage')
+  async createDepositBill(
+    @Param('leaseId', ParseUUIDPipe) leaseId: string,
+    @Body() body: PostDepositChargeDTO,
+    @Session() session: UserSession,
+  ): Promise<BillListItem> {
+    return this.billsService.createDepositBill(leaseId, body, toAuditActor(session));
   }
 
   @Post('ownerships/:ownershipId/bills')

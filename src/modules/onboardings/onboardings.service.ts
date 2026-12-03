@@ -35,11 +35,13 @@ import {
   ConsentStepDTO,
   ContractStepDTO,
   DepositStepDTO,
+  LateFeesStepDTO,
   LeaseTermsStepDTO,
   MoveInPaymentStepDTO,
   ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL,
   ONBOARDING_STEP_DTOS,
   ONBOARDING_STEP_KEYS,
+  OPTIONAL_ONBOARDING_STEP_KEYS,
   OnboardingStepKey,
   OverviewStepDTO,
   ResidentStepDTO,
@@ -54,9 +56,20 @@ import { assertLeaseAllowed } from '../properties/property-mode.util';
 import { ensureSystemChargeItem } from '../charge-items/charge-item.defaults';
 import {
   assertMonthlyChargeLines,
+  depositChargeItemIds,
   resolveOneTimeChargeLines,
   type OneTimeChargeLine,
 } from '../charge-items/charge-item.rules';
+import { holdDepositPayment, toDepositActor } from '../deposits/deposit-ledger';
+import {
+  defaultLateFeePolicy,
+  leaseLateFeeColumns,
+  resolveLeaseLateFeeChoice,
+  sameLateFeePolicy,
+  toLateFeePolicyResponse,
+  type LateFeePolicyResponse,
+} from '../late-fees/late-fee-policy';
+import { lateFeeAuditWords } from '../leases/lease-late-fees';
 import {
   PaymentDestinationsService,
   type ResolvedPaymentMethod,
@@ -97,6 +110,8 @@ export interface OnboardingListItem {
 
 export interface OnboardingDetail extends OnboardingListItem {
   stepsState: StepsState;
+  /** What "Use the default" on the late fees step locks for the chosen unit, or null when there is none. */
+  lateFeeDefault: LateFeePolicyResponse | null;
   /** The notice the consent step links, and the attestation recorded here for the current tenant. */
   privacy: OnboardingPrivacy;
 }
@@ -114,6 +129,7 @@ const onboardingRelationsSelect = {
 const onboardingUnitPropertySelect = { unit: { select: { propertyId: true } } } as const;
 
 const REDO_MOVE_IN_PAYMENT = 'Redo the move-in payment step.';
+const REDO_LATE_FEES = 'Redo the late fees step.';
 const TENANT_EMAIL_REQUIRED = 'Add an email address for this tenant before continuing.';
 
 export const CONSENT_REQUIRED_MESSAGE = "Record the tenant's privacy consent before requirements.";
@@ -248,7 +264,9 @@ export class OnboardingsService {
       }
 
       const stepsState = this.readStepsState(onboarding);
-      const missing = ONBOARDING_STEP_KEYS.filter((key) => !stepsState[key]?.completedAt);
+      const missing = ONBOARDING_STEP_KEYS.filter(
+        (key) => !stepsState[key]?.completedAt && !OPTIONAL_ONBOARDING_STEP_KEYS.includes(key),
+      );
       if (missing.length > 0) {
         throw new ConflictException(`Steps not yet completed: ${missing.join(', ')}`);
       }
@@ -308,6 +326,7 @@ export class OnboardingsService {
       this.assertMoveInStillFits(moveIn, stepsState);
       const collected = await this.resolveMoveInMethod(unit.propertyId, moveIn);
       const monthlyRent = pricedAgain.snapshot.monthlyRent;
+      const lateFeeColumns = await this.lateFeeColumnsAtCompletion(tx, unit.propertyId, stepsState);
       const lease = await tx.lease.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
@@ -323,8 +342,23 @@ export class OnboardingsService {
           rentRatePerSqm: pricedAgain.snapshot.rentRatePerSqm,
           notes: 'Created by tenant onboarding',
           ...resolveLeaseUtilityBilling(unit.property, terms),
+          ...lateFeeColumns,
         },
       });
+      if (lease.autoLateFeesEnabled) {
+        await this.audit.record(tx, {
+          organizationId: this.tenantPrisma.organizationId,
+          action: AuditAction.LEASE_LATE_FEES_CHANGED,
+          actor,
+          target: {
+            type: AuditTargetType.LEASE,
+            id: lease.id,
+            label: `${resident.firstName} ${resident.lastName}`.trim() + ` · ${unit.unitNo}`,
+          },
+          propertyId: unit.propertyId,
+          after: { ...lateFeeAuditWords(lease), legalConfirmed: 'Yes' },
+        });
+      }
 
       const advanceMonths = this.advanceMonths(deposit);
       const depositMonths = this.depositMonths(deposit);
@@ -337,6 +371,7 @@ export class OnboardingsService {
         startDate,
         moveIn,
         collected,
+        actor,
       });
       const securityDeposit =
         depositMonths > 0
@@ -347,24 +382,31 @@ export class OnboardingsService {
         total: monthlyRent.times(depositMonths),
         label: `Security deposit (${this.monthsLabel(depositMonths)} rent)`,
         chargeName: securityDeposit?.name,
+        isDeposit: securityDeposit?.isDeposit ?? false,
         paidAmount: new Prisma.Decimal(moveIn.depositAmount),
         startDate,
         moveIn,
         collected,
+        actor,
       });
 
-      // Each one-time charge is its own bill, named after its charge item.
+      // Each one-time charge is its own bill, named after its charge item. An item tracked
+      // as a refundable deposit (such as a key deposit) is read now, not from the saved step.
+      const oneTimeCharges = deposit.oneTimeCharges ?? [];
+      const depositItems = await depositChargeItemIds(tx, oneTimeCharges.map((charge) => charge.chargeItemId));
       const oneTimeReceived = moveIn.oneTimeAmounts ?? [];
-      for (const [index, charge] of (deposit.oneTimeCharges ?? []).entries()) {
+      for (const [index, charge] of oneTimeCharges.entries()) {
         await this.postOpeningBill(tx, lease, {
           type: charge.billType,
           total: new Prisma.Decimal(charge.amount),
           label: charge.description ?? null,
           chargeName: charge.name,
+          isDeposit: depositItems.has(charge.chargeItemId) && charge.billType === BillType.OTHER,
           paidAmount: new Prisma.Decimal(oneTimeReceived[index] ?? 0),
           startDate,
           moveIn,
           collected,
+          actor,
         });
       }
 
@@ -536,13 +578,24 @@ export class OnboardingsService {
       deposit.oneTimeCharges = await resolveOneTimeChargeLines(this.tenantPrisma.client, deposit.oneTimeCharges ?? []);
     }
 
+    if (stepKey === 'late-fees') {
+      // Checked now, so a missing default or a bad fee shows on this step rather than at completion.
+      const choice = stepData as LateFeesStepDTO;
+      const policy = await resolveLeaseLateFeeChoice(
+        this.tenantPrisma.client,
+        await this.overviewPropertyId(stepsState, 'late fees'),
+        choice,
+      );
+      choice.confirmedPolicy = choice.enabled ? toLateFeePolicyResponse(policy) : null;
+    }
+
     if (stepKey === 'move-in-payment') {
       const due = this.openingAmounts(stepsState);
       if (!due) throw new ConflictException('Complete the lease terms and deposit steps first');
       const moveIn = stepData as MoveInPaymentStepDTO;
 
       this.assertMoveInWithinBills(moveIn, due);
-      await this.destinations.resolvePaymentMethod(await this.overviewPropertyId(stepsState), moveIn);
+      await this.destinations.resolvePaymentMethod(await this.overviewPropertyId(stepsState, 'the move-in payment'), moveIn);
     }
 
     return {};
@@ -579,10 +632,13 @@ export class OnboardingsService {
       label: string | null;
       /** The charge item the bill is named after, such as Security Deposit or Key Deposit. */
       chargeName?: string | null;
+      /** A refundable deposit: what the tenant pays now is held on the lease's deposit ledger. */
+      isDeposit?: boolean;
       paidAmount: Prisma.Decimal;
       startDate: Date;
       moveIn: MoveInPaymentStepDTO;
       collected: ResolvedPaymentMethod | null;
+      actor: AuditActor | null;
     },
   ): Promise<void> {
     if (posting.total.lte(0)) return;
@@ -594,6 +650,7 @@ export class OnboardingsService {
         ...leaseBillSource(lease),
         type: posting.type,
         chargeName: posting.chargeName ?? null,
+        isDeposit: posting.isDeposit ?? false,
         amount: posting.total,
         dueDate: posting.startDate,
         notes: posting.label,
@@ -619,6 +676,7 @@ export class OnboardingsService {
           source: 'ONBOARDING',
         },
       });
+      await holdDepositPayment(tx, payment, toDepositActor(posting.actor));
       await emailPaymentReceipt(tx, this.tenantPrisma.organizationId, payment);
     }
   }
@@ -655,6 +713,35 @@ export class OnboardingsService {
       propertyName: unit.property.name,
       unitNo: unit.unitNo,
     });
+  }
+
+  /**
+   * The late-fee columns the new lease locks. Off, or an onboarding from before late fees
+   * were a step, locks the current default for reference with late fees off. On locks what
+   * staff confirmed; a default that changed since must be confirmed again.
+   */
+  private async lateFeeColumnsAtCompletion(
+    tx: Prisma.TransactionClient,
+    propertyId: string,
+    stepsState: StepsState,
+  ): Promise<ReturnType<typeof leaseLateFeeColumns>> {
+    const entry = stepsState['late-fees'];
+    const choice = entry ? plainToInstance(LateFeesStepDTO, entry.data) : null;
+    if (!choice?.enabled) return leaseLateFeeColumns(await defaultLateFeePolicy(tx, propertyId), false);
+
+    let policy: Awaited<ReturnType<typeof resolveLeaseLateFeeChoice>>;
+    try {
+      policy = await resolveLeaseLateFeeChoice(tx, propertyId, choice);
+    } catch (error) {
+      if (error instanceof BadRequestException || error instanceof ConflictException) {
+        throw new ConflictException(`${error.message} ${REDO_LATE_FEES}`);
+      }
+      throw error;
+    }
+    if (!sameLateFeePolicy(toLateFeePolicyResponse(policy), choice.confirmedPolicy ?? null)) {
+      throw new ConflictException(`The default late-fee policy changed after the late fees step. ${REDO_LATE_FEES}`);
+    }
+    return leaseLateFeeColumns(policy, true);
   }
 
   /** The deposit step may have changed after the move-in payment was entered. */
@@ -703,10 +790,10 @@ export class OnboardingsService {
     }
   }
 
-  /** The property of the unit chosen in the overview step, for checking a payment destination. */
-  private async overviewPropertyId(stepsState: StepsState): Promise<string> {
+  /** The property of the unit chosen in the overview step, for checks that depend on it. */
+  private async overviewPropertyId(stepsState: StepsState, beforeStep: string): Promise<string> {
     const overview = stepsState.overview?.data as OverviewStepDTO | undefined;
-    if (!overview?.unitId) throw new ConflictException('Choose a unit before the move-in payment.');
+    if (!overview?.unitId) throw new ConflictException(`Choose a unit before ${beforeStep}.`);
     const unit = await this.tenantPrisma.client.unit.findFirst({
       where: { id: overview.unitId, isArchived: false },
       select: { propertyId: true },
@@ -853,8 +940,15 @@ export class OnboardingsService {
     return {
       ...this.toListItem(onboarding),
       stepsState: this.readStepsState(onboarding),
+      lateFeeDefault: await this.lateFeeDefault(onboarding),
       privacy: await this.privacyConsents.getOnboardingPrivacy(onboarding.id, onboarding.residentId),
     };
+  }
+
+  /** Read only while the onboarding is open: a completed one shows its lease instead. */
+  private async lateFeeDefault(onboarding: OnboardingWithRelations): Promise<LateFeePolicyResponse | null> {
+    if (onboarding.status !== OnboardingStatus.IN_PROGRESS || !onboarding.unit) return null;
+    return toLateFeePolicyResponse(await defaultLateFeePolicy(this.tenantPrisma.client, onboarding.unit.property.id));
   }
 }
 

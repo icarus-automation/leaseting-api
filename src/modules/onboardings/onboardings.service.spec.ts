@@ -1,9 +1,14 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { BillStatus, OnboardingStatus, PricingBasis, Prisma, PropertyMode } from '@prisma/client';
+import { BillStatus, LateFeeBasis, OnboardingStatus, PricingBasis, Prisma, PropertyMode } from '@prisma/client';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
-import { ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL, ONBOARDING_STEP_KEYS } from './dto/onboarding-step.dto';
+import {
+  ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL,
+  ONBOARDING_STEP_KEYS,
+  OPTIONAL_ONBOARDING_STEP_KEYS,
+} from './dto/onboarding-step.dto';
+import { LATE_FEE_LEGAL_CONFIRMATION } from '../late-fees/late-fee-policy';
 import { CONSENT_REQUIRED_MESSAGE, OnboardingsService } from './onboardings.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 import { destinationResponse, paymentDestinationsServiceFor } from '../payment-destinations/payment-destinations.fixture';
@@ -26,6 +31,9 @@ describe('OnboardingsService', () => {
     residentDocument: { findFirst: jest.fn() },
     residentOnboarding: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn() },
     chargeItem: { findMany: jest.fn(), findFirst: jest.fn(), upsert: jest.fn() },
+    // No property override and Settings › Late fees off: the lease locks no policy.
+    property: { findFirst: jest.fn() },
+    lateFeeRule: { findFirst: jest.fn() },
   };
   const tx = { ...client, $executeRaw: jest.fn() };
   const prisma = {
@@ -982,6 +990,182 @@ describe('OnboardingsService', () => {
       await service.completeOnboarding('ob-1');
 
       expect(billData().map((bill) => Number(bill.amount))).toEqual([8000]);
+    });
+  });
+
+  describe('the late fees step', () => {
+    const orgRule = (fixedAmount: number) => ({
+      isEnabled: true,
+      graceDays: 5,
+      basis: LateFeeBasis.FIXED,
+      fixedAmount: new Prisma.Decimal(fixedAmount),
+      percentRate: null,
+    });
+    const orgDefault = { source: 'ORG_DEFAULT', graceDays: 5, fee: { kind: 'FIXED', amount: '500.00' } };
+    const confirmedDefault = { enabled: true, policy: 'DEFAULT', confirmLegal: true, confirmedPolicy: orgDefault };
+    const savedStep = (): object => {
+      const [[write]] = client.residentOnboarding.update.mock.calls as [
+        [{ data: { stepsState: Record<string, { data: object }> } }],
+      ];
+      return write.data.stepsState['late-fees'].data;
+    };
+
+    beforeEach(() => {
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      client.residentOnboarding.update.mockResolvedValue({ ...inProgressRow, resident: null, unit: null });
+      client.unit.findFirst.mockResolvedValue({ propertyId: 'property-1' });
+      client.property.findFirst.mockResolvedValue(null);
+      client.lateFeeRule.findFirst.mockResolvedValue(orgRule(500));
+    });
+
+    it('comes right after the deposit, and an onboarding can complete without it', () => {
+      expect(ONBOARDING_STEP_KEYS.slice(5, 7)).toEqual(['deposit', 'late-fees']);
+      expect(OPTIONAL_ONBOARDING_STEP_KEYS).toEqual(['late-fees']);
+    });
+
+    it('saves late fees off with no confirmation and no policy', async () => {
+      await service.updateOnboardingStep('ob-1', 'late-fees', { enabled: false });
+
+      expect(savedStep()).toEqual({ enabled: false, confirmedPolicy: null });
+    });
+
+    it('refuses turning late fees on without the legal confirmation', async () => {
+      await expect(
+        service.updateOnboardingStep('ob-1', 'late-fees', { enabled: true, policy: 'DEFAULT' }),
+      ).rejects.toThrow(new BadRequestException(LATE_FEE_LEGAL_CONFIRMATION));
+      expect(client.residentOnboarding.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses the default when the property has none', async () => {
+      client.lateFeeRule.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.updateOnboardingStep('ob-1', 'late-fees', { enabled: true, policy: 'DEFAULT', confirmLegal: true }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(client.residentOnboarding.update).not.toHaveBeenCalled();
+    });
+
+    it('keeps the default policy staff confirmed', async () => {
+      await service.updateOnboardingStep('ob-1', 'late-fees', { enabled: true, policy: 'DEFAULT', confirmLegal: true });
+
+      expect(savedStep()).toMatchObject(confirmedDefault);
+    });
+
+    it('refuses a confirmed policy sent in by the client', async () => {
+      await expect(service.updateOnboardingStep('ob-1', 'late-fees', confirmedDefault)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(client.residentOnboarding.update).not.toHaveBeenCalled();
+    });
+
+    it('needs a unit first', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue({ ...inProgressRow, stepsState: {} });
+
+      await expect(service.updateOnboardingStep('ob-1', 'late-fees', { enabled: false })).rejects.toThrow(
+        'Choose a unit before late fees.',
+      );
+    });
+
+    it('offers the default for the chosen unit with the detail', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue({
+        ...inProgressRow,
+        resident: null,
+        unit: { id: UNIT_ID, unitNo: '102', property: { id: 'property-1', name: 'Brickstone' } },
+      });
+
+      await expect(service.getOnboarding('ob-1')).resolves.toMatchObject({ lateFeeDefault: orgDefault });
+      expect(client.property.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'property-1' } }));
+    });
+
+    describe('at completion', () => {
+      const arrangeCompletion = (lateFees: Record<string, unknown> | null, rule: object | null = orgRule(500)) => {
+        client.residentOnboarding.findFirst.mockResolvedValue({
+          ...inProgressRow,
+          stepsState: lateFees ? { ...completedState, 'late-fees': { completedAt: at, data: lateFees } } : completedState,
+        });
+        mockCompletionLookups({ unitNo: '102' });
+        client.lateFeeRule.findFirst.mockResolvedValue(rule);
+        client.lease.create.mockImplementation(({ data }: { data: object }) =>
+          Promise.resolve({ id: 'lease-1', residentId: RESIDENT_ID, ...data }),
+        );
+      };
+      const leaseData = (): Record<string, unknown> => {
+        const [[create]] = client.lease.create.mock.calls as [[{ data: Record<string, unknown> }]];
+        return create.data;
+      };
+      const lateFeeAudits = () =>
+        (audit.record.mock.calls as [unknown, { action: string }][])
+          .map(([, event]) => event)
+          .filter((event) => event.action === 'LEASE_LATE_FEES_CHANGED');
+
+      it('turns late fees on with the confirmed default, and audits the confirmation', async () => {
+        arrangeCompletion(confirmedDefault);
+
+        await service.completeOnboarding('ob-1');
+
+        expect(leaseData()).toMatchObject({ autoLateFeesEnabled: true, lateFeeSource: 'ORG_DEFAULT', lateFeeGraceDays: 5 });
+        expect(Number(leaseData().lateFeeFixedAmount)).toBe(500);
+        expect(lateFeeAudits()).toEqual([
+          expect.objectContaining({
+            target: { type: 'LEASE', id: 'lease-1', label: 'Ada Lovelace · 102' },
+            after: expect.objectContaining({
+              automaticLateFees: 'On',
+              policy: 'Organization default',
+              legalConfirmed: 'Yes',
+            }) as object,
+          }),
+        ]);
+      });
+
+      it('locks a custom policy as entered, storing a percent as a fraction', async () => {
+        arrangeCompletion({
+          enabled: true,
+          policy: 'CUSTOM',
+          graceDays: 3,
+          fee: { kind: 'PERCENT', percent: 5 },
+          confirmLegal: true,
+          confirmedPolicy: { source: 'CUSTOM', graceDays: 3, fee: { kind: 'PERCENT', percent: '5.00' } },
+        });
+
+        await service.completeOnboarding('ob-1');
+
+        expect(leaseData()).toMatchObject({ autoLateFeesEnabled: true, lateFeeSource: 'CUSTOM', lateFeeGraceDays: 3 });
+        expect(Number(leaseData().lateFeePercentRate)).toBe(0.05);
+      });
+
+      it('asks to confirm again when the default changed after the step', async () => {
+        arrangeCompletion(confirmedDefault, orgRule(600));
+
+        await expect(service.completeOnboarding('ob-1')).rejects.toThrow(
+          'The default late-fee policy changed after the late fees step. Redo the late fees step.',
+        );
+        expect(client.lease.create).not.toHaveBeenCalled();
+      });
+
+      it('asks to redo the step when the default it chose is gone', async () => {
+        arrangeCompletion(confirmedDefault, null);
+
+        await expect(service.completeOnboarding('ob-1')).rejects.toThrow('Redo the late fees step.');
+        expect(client.lease.create).not.toHaveBeenCalled();
+      });
+
+      it('keeps late fees off, locking the default for reference, when the answer was no', async () => {
+        arrangeCompletion({ enabled: false, confirmedPolicy: null });
+
+        await service.completeOnboarding('ob-1');
+
+        expect(leaseData()).toMatchObject({ autoLateFeesEnabled: false, lateFeeSource: 'ORG_DEFAULT' });
+        expect(lateFeeAudits()).toHaveLength(0);
+      });
+
+      it('completes with late fees off when the onboarding started before the step existed', async () => {
+        arrangeCompletion(null);
+
+        await service.completeOnboarding('ob-1');
+
+        expect(leaseData()).toMatchObject({ autoLateFeesEnabled: false, lateFeeSource: 'ORG_DEFAULT' });
+        expect(lateFeeAudits()).toHaveLength(0);
+      });
     });
   });
 

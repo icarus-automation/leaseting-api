@@ -619,3 +619,98 @@ DROP TRIGGER IF EXISTS "privacy_consents_no_truncate" ON "privacy_consents";
 CREATE TRIGGER "privacy_consents_no_truncate"
   BEFORE TRUNCATE ON "privacy_consents"
   FOR EACH STATEMENT EXECUTE FUNCTION "privacy_records_reject_change"();
+
+-- A deposit bill is a refundable deposit raised under a lease, billed as OTHER. Its
+-- payments are held on the lease's deposit ledger, so it never sits on an ownership.
+ALTER TABLE "bills" DROP CONSTRAINT IF EXISTS "bills_deposit_is_lease_other";
+ALTER TABLE "bills" ADD CONSTRAINT "bills_deposit_is_lease_other" CHECK (
+  NOT "is_deposit" OR ("lease_id" IS NOT NULL AND "type" = 'OTHER')
+);
+
+-- Only a one-time charge billed as OTHER can be a refundable deposit.
+ALTER TABLE "charge_items" DROP CONSTRAINT IF EXISTS "charge_items_deposit_is_one_time_other";
+ALTER TABLE "charge_items" ADD CONSTRAINT "charge_items_deposit_is_one_time_other" CHECK (
+  NOT "is_deposit" OR ("frequency" = 'ONE_TIME' AND "bill_type" = 'OTHER')
+);
+
+-- A property's late-fee override is all there or not there at all.
+ALTER TABLE "properties" DROP CONSTRAINT IF EXISTS "properties_late_fee_override_is_complete";
+ALTER TABLE "properties" ADD CONSTRAINT "properties_late_fee_override_is_complete" CHECK (
+  ("late_fee_basis" IS NULL
+    AND "late_fee_grace_days" IS NULL AND "late_fee_fixed_amount" IS NULL AND "late_fee_percent_rate" IS NULL)
+  OR ("late_fee_basis" = 'FIXED' AND "late_fee_grace_days" IS NOT NULL AND "late_fee_grace_days" >= 0
+    AND "late_fee_fixed_amount" IS NOT NULL AND "late_fee_fixed_amount" > 0 AND "late_fee_percent_rate" IS NULL)
+  OR ("late_fee_basis" = 'PERCENT' AND "late_fee_grace_days" IS NOT NULL AND "late_fee_grace_days" >= 0
+    AND "late_fee_percent_rate" IS NOT NULL AND "late_fee_percent_rate" > 0 AND "late_fee_percent_rate" <= 1 AND "late_fee_fixed_amount" IS NULL)
+);
+
+-- A lease's late-fee snapshot is whole or absent, and automatic late fees are only on
+-- while a whole policy is copied onto the lease.
+ALTER TABLE "leases" DROP CONSTRAINT IF EXISTS "leases_late_fee_policy_is_complete";
+ALTER TABLE "leases" ADD CONSTRAINT "leases_late_fee_policy_is_complete" CHECK (
+  ("late_fee_basis" IS NULL AND "late_fee_source" IS NULL AND "late_fee_grace_days" IS NULL
+    AND "late_fee_fixed_amount" IS NULL AND "late_fee_percent_rate" IS NULL AND NOT "auto_late_fees_enabled")
+  OR ("late_fee_basis" = 'FIXED' AND "late_fee_source" IS NOT NULL AND "late_fee_grace_days" IS NOT NULL AND "late_fee_grace_days" >= 0
+    AND "late_fee_fixed_amount" IS NOT NULL AND "late_fee_fixed_amount" > 0 AND "late_fee_percent_rate" IS NULL)
+  OR ("late_fee_basis" = 'PERCENT' AND "late_fee_source" IS NOT NULL AND "late_fee_grace_days" IS NOT NULL AND "late_fee_grace_days" >= 0
+    AND "late_fee_percent_rate" IS NOT NULL AND "late_fee_percent_rate" > 0 AND "late_fee_percent_rate" <= 1 AND "late_fee_fixed_amount" IS NULL)
+);
+
+ALTER TABLE "deposit_ledgers" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "deposit_ledgers" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "deposit_ledgers";
+CREATE POLICY "tenant_isolation" ON "deposit_ledgers"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+-- Refunds and applications can never take more than a lease holds.
+ALTER TABLE "deposit_ledgers" DROP CONSTRAINT IF EXISTS "deposit_ledgers_held_balance_not_negative";
+ALTER TABLE "deposit_ledgers" ADD CONSTRAINT "deposit_ledgers_held_balance_not_negative" CHECK (
+  "held_balance" >= 0
+);
+
+ALTER TABLE "deposit_transactions" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "deposit_transactions" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "deposit_transactions";
+CREATE POLICY "tenant_isolation" ON "deposit_transactions"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "deposit_transactions" DROP CONSTRAINT IF EXISTS "deposit_transactions_amount_positive";
+ALTER TABLE "deposit_transactions" ADD CONSTRAINT "deposit_transactions_amount_positive" CHECK (
+  "amount" > 0
+);
+
+-- A hold and an application name their payment and bill; a refund names neither; a
+-- reversal names only the transaction it undoes.
+ALTER TABLE "deposit_transactions" DROP CONSTRAINT IF EXISTS "deposit_transactions_links";
+ALTER TABLE "deposit_transactions" ADD CONSTRAINT "deposit_transactions_links" CHECK (
+  ("type" IN ('HOLD', 'APPLY_TO_BILL')
+    AND "payment_id" IS NOT NULL AND "bill_id" IS NOT NULL AND "reversed_transaction_id" IS NULL)
+  OR ("type" = 'REFUND'
+    AND "payment_id" IS NULL AND "bill_id" IS NULL AND "reversed_transaction_id" IS NULL)
+  OR ("type" = 'REVERSAL'
+    AND "payment_id" IS NULL AND "bill_id" IS NULL AND "reversed_transaction_id" IS NOT NULL)
+);
+
+-- The deposit ledger is append-only for every role the app connects as: a mistake is
+-- undone by a REVERSAL row, never by editing or deleting one.
+CREATE OR REPLACE FUNCTION "deposit_transactions_reject_change"() RETURNS trigger
+  LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'deposit_transactions is append-only: % is not allowed', TG_OP
+    USING ERRCODE = 'insufficient_privilege';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS "deposit_transactions_append_only" ON "deposit_transactions";
+CREATE TRIGGER "deposit_transactions_append_only"
+  BEFORE UPDATE OR DELETE ON "deposit_transactions"
+  FOR EACH ROW EXECUTE FUNCTION "deposit_transactions_reject_change"();
+
+DROP TRIGGER IF EXISTS "deposit_transactions_no_truncate" ON "deposit_transactions";
+CREATE TRIGGER "deposit_transactions_no_truncate"
+  BEFORE TRUNCATE ON "deposit_transactions"
+  FOR EACH STATEMENT EXECUTE FUNCTION "deposit_transactions_reject_change"();

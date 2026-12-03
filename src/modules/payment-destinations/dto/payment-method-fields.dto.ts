@@ -1,5 +1,7 @@
 import { PaymentMethod } from '@prisma/client';
-import { IsDateString, IsEnum, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+import { IsDateString, IsIn, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+
+import { COLLECTED_PAYMENT_METHODS, COLLECTED_PAYMENT_METHOD_MESSAGE } from '../payment-method.rules';
 
 /**
  * How a staff member received money. Whether the fields fit the method is checked by
@@ -7,7 +9,7 @@ import { IsDateString, IsEnum, IsOptional, IsString, IsUUID, MaxLength } from 'c
  * PaymentDestinationsService.resolvePaymentMethod.
  */
 export class PaymentMethodFieldsDTO {
-  @IsEnum(PaymentMethod)
+  @IsIn(COLLECTED_PAYMENT_METHODS, { message: COLLECTED_PAYMENT_METHOD_MESSAGE })
   method!: PaymentMethod;
 
   /** Required for ONLINE: the destination the money went to. */

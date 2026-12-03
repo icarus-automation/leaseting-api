@@ -163,6 +163,16 @@ describe('PaymentRemindersService.runForAllOrganizations', () => {
     );
   });
 
+  it('never texts about unpaid deposit bills', async () => {
+    const { service, prisma } = setup({ today: '2026-07-15', bills: [bill()] });
+    await service.runForAllOrganizations();
+    expect((prisma as unknown as { bill: { findMany: jest.Mock } }).bill.findMany).toHaveBeenCalledWith(
+      containing({
+        where: containing({ isDeposit: false }),
+      }),
+    );
+  });
+
   it('never texts about parking pass bills, which send no notifications', async () => {
     const { service, prisma } = setup({ today: '2026-07-15', bills: [bill()] });
     await service.runForAllOrganizations();

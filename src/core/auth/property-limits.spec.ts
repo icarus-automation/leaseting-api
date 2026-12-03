@@ -206,6 +206,7 @@ function portfolio() {
     parkingTerminal: delegate(() => terminals),
     maintenanceRequest: delegate(() => requests),
     paymentDestination: delegate(() => destinations),
+    lateFeeRule: delegate(() => []),
   };
   return { client, tenantPrisma: { client, organizationId: ORG } as never };
 }

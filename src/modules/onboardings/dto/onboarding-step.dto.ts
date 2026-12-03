@@ -24,6 +24,8 @@ import {
 
 import { MAX_PESO_AMOUNT, MAX_PESO_MESSAGE } from '../../../common/constants/peso.const';
 import { MANUAL_BILL_TYPES, manualBillTypeMessage } from '../../bills/bill-type-labels.const';
+import type { LateFeePolicyResponse } from '../../late-fees/late-fee-policy';
+import { UpdateLeaseLateFeesDTO } from '../../leases/dto/update-lease-late-fees.dto';
 import { PaymentMethodFieldsDTO } from '../../payment-destinations/dto/payment-method-fields.dto';
 
 export const ONBOARDING_STEP_KEYS = [
@@ -33,12 +35,19 @@ export const ONBOARDING_STEP_KEYS = [
   'requirements',
   'lease-terms',
   'deposit',
+  'late-fees',
   'contract',
   'move-in-payment',
   'turnover',
 ] as const;
 
 export type OnboardingStepKey = (typeof ONBOARDING_STEP_KEYS)[number];
+
+/**
+ * Steps an onboarding can complete without. Late fees became a step after onboardings
+ * were already in progress: one that never saw it completes with late fees off.
+ */
+export const OPTIONAL_ONBOARDING_STEP_KEYS: readonly OnboardingStepKey[] = ['late-fees'];
 
 const MAX_CHARGE_LINES = 20;
 const MAX_ONE_TIME_CHARGES = 20;
@@ -199,6 +208,18 @@ export class DepositStepDTO {
   oneTimeCharges?: OneTimeChargeDTO[];
 }
 
+/**
+ * Automatic late fees for the new lease, as Lease detail takes them. Off by default:
+ * turning them on needs a policy and the legal confirmation.
+ */
+export class LateFeesStepDTO extends UpdateLeaseLateFeesDTO {
+  /**
+   * Set by the API on save, never sent: the policy staff confirmed. The lease locks it at
+   * completion, and a default that changed since must be confirmed again.
+   */
+  declare confirmedPolicy?: LateFeePolicyResponse | null;
+}
+
 export class ContractStepDTO {
   @IsOptional()
   @IsUUID()
@@ -267,6 +288,7 @@ export const ONBOARDING_STEP_DTOS: Record<OnboardingStepKey, new () => object> =
   requirements: RequirementsStepDTO,
   'lease-terms': LeaseTermsStepDTO,
   deposit: DepositStepDTO,
+  'late-fees': LateFeesStepDTO,
   contract: ContractStepDTO,
   'move-in-payment': MoveInPaymentStepDTO,
   turnover: TurnoverStepDTO,

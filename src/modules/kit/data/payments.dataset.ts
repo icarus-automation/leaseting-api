@@ -39,7 +39,8 @@ export const paymentsDataset = defineDataset({
     'Payments actually collected, with the date, tenant, unit, bill settled, amount, method ' +
     '(with the destination an online payment went to) ' +
     'and reference number. Use for collection summaries, receipt logs, remittance reports, ' +
-    '"what did we collect", "who paid".',
+    '"what did we collect", "who paid". Refundable deposits are not revenue and are left out; ' +
+    'a deposit applied to a bill shows here with method DEPOSIT.',
   paramsDoc:
     'from and to (yyyy-mm-dd, defaults to the last 90 days), propertyId, search (tenant name), ' +
     `method (${Object.values(PaymentMethod).join(' | ')})`,
@@ -75,6 +76,8 @@ export const paymentsDataset = defineDataset({
     const from = resolveDate(filters.from, addDays(to, -DEFAULT_WINDOW_DAYS));
 
     const billWhere: Prisma.BillWhereInput = {
+      // A paid deposit is held for the tenant, not collected revenue.
+      isDeposit: false,
       ...(filters.propertyId ? billSourceUnitWhere({ propertyId: filters.propertyId }) : {}),
       ...(filters.residentIds ? { residentId: { in: filters.residentIds } } : {}),
     };
@@ -85,7 +88,7 @@ export const paymentsDataset = defineDataset({
         paidOn: { gte: from, lte: to },
         voidedAt: null,
         ...(filters.method ? { method: filters.method } : {}),
-        ...(Object.keys(billWhere).length > 0 ? { bill: billWhere } : {}),
+        bill: billWhere,
       }),
       orderBy: { paidOn: 'desc' },
       take: limit,

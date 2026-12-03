@@ -72,8 +72,29 @@ describe('ensureSystemChargeItem', () => {
       create: expect.objectContaining({
         systemKey: ChargeItemSystemKey.SECURITY_DEPOSIT,
         frequency: ChargeFrequency.ONE_TIME,
+        isDeposit: true,
       }) as unknown,
-      update: { systemKey: ChargeItemSystemKey.SECURITY_DEPOSIT, frequency: ChargeFrequency.ONE_TIME, isArchived: false },
+      // An adopted item becomes a one-time OTHER refundable deposit.
+      update: {
+        systemKey: ChargeItemSystemKey.SECURITY_DEPOSIT,
+        frequency: ChargeFrequency.ONE_TIME,
+        isArchived: false,
+        billType: BillType.OTHER,
+        isDeposit: true,
+      },
+    });
+  });
+
+  it('never makes the late fee item a deposit', async () => {
+    const upsert = jest.fn().mockResolvedValue({ id: 'late-fee' });
+    const findFirst = jest.fn().mockResolvedValue(null);
+
+    await ensureSystemChargeItem({ chargeItem: { findFirst, upsert } }, 'org-1', ChargeItemSystemKey.LATE_FEE);
+
+    expect(upsert).toHaveBeenCalledWith({
+      where: { organizationId_name: { organizationId: 'org-1', name: 'Late fee' } },
+      create: expect.objectContaining({ isDeposit: false }) as unknown,
+      update: { systemKey: ChargeItemSystemKey.LATE_FEE, frequency: ChargeFrequency.ONE_TIME, isArchived: false },
     });
   });
 });

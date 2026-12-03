@@ -37,6 +37,7 @@ import {
   type PaymentWithDestination,
 } from '../bills/payments.service';
 import { destinationPayee } from '../payment-destinations/payment-destinations.service';
+import { holdDepositPayment, toDepositActor } from '../deposits/deposit-ledger';
 import { CreatePaymentSubmissionDTO } from './dto/create-payment-submission.dto';
 import { FilterPaymentSubmissionsDTO } from './dto/filter-payment-submissions.dto';
 
@@ -387,6 +388,7 @@ export class PaymentSubmissionsService {
       });
 
       await recomputeBillSettlement(tx, submission.billId);
+      await holdDepositPayment(tx, payment, toDepositActor(actor, reviewerUserId));
       await emailPaymentReceipt(tx, this.tenantPrisma.organizationId, payment);
       await this.audit.record(tx, {
         organizationId: this.tenantPrisma.organizationId,

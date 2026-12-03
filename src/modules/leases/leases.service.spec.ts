@@ -13,6 +13,8 @@ describe('LeasesService', () => {
     unit: { findFirst: jest.fn() },
     resident: { findFirst: jest.fn() },
     lease: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn(), count: jest.fn() },
+    property: { findFirst: jest.fn() },
+    lateFeeRule: { findFirst: jest.fn() },
   };
   const prisma = {
     $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) =>

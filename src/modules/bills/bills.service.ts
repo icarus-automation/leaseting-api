@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { AuditAction, AuditTargetType, BillStatus, BillType, PricingBasis, Prisma } from '@prisma/client';
+import { AuditAction, AuditTargetType, BillStatus, BillType, ChargeItem, PricingBasis, Prisma } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -23,7 +23,8 @@ import {
   ownershipBillSource,
 } from './bill-source';
 import { MANUAL_BILL_TYPE_MESSAGE, MANUAL_BILL_TYPES, billLabel, billTypesLabelled } from './bill-type-labels.const';
-import { manualBillChargeRefusal } from '../charge-items/charge-item.rules';
+import { OWNERSHIP_DEPOSIT_REFUSAL, manualBillChargeRefusal } from '../charge-items/charge-item.rules';
+import { PostDepositChargeDTO } from '../deposits/dto/post-deposit-charge.dto';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from './confirmed-payment.const';
 import {
   PAYMENT_DESTINATION_INCLUDE,
@@ -58,6 +59,8 @@ export interface BillResponse {
   updatedAt: Date;
   utilityDetail: Prisma.JsonValue | null;
   chargeName: string | null;
+  /** A refundable deposit: unpaid it is AR like any bill; paid, it is held on the lease's deposit ledger. */
+  isDeposit: boolean;
   label: string;
   paidAmount: Prisma.Decimal;
   balance: Prisma.Decimal;
@@ -160,6 +163,33 @@ function withPaymentTotals(bill: BillWithPaymentAmounts): BillListItem {
     paidAmount,
     balance,
   };
+}
+
+export interface ResolvedBillCharge {
+  type: BillType;
+  chargeName: string | null;
+  isDeposit: boolean;
+}
+
+/**
+ * What a bill staff raise by hand is charged as. A bill picked from a charge item is
+ * named after it and takes its bill type, and is a deposit bill when the item is
+ * tracked as a refundable deposit.
+ */
+export async function resolveBillCharge(
+  client: { chargeItem: { findFirst(args: Prisma.ChargeItemFindFirstArgs): PromiseLike<unknown> } },
+  input: { type: BillType; chargeItemId?: string },
+): Promise<ResolvedBillCharge> {
+  if (!input.chargeItemId) return { type: input.type, chargeName: null, isDeposit: false };
+  const item = (await client.chargeItem.findFirst({
+    where: { id: input.chargeItemId },
+    select: { name: true, billType: true, isArchived: true, systemKey: true, isDeposit: true },
+  })) as Pick<ChargeItem, 'name' | 'billType' | 'isArchived' | 'systemKey' | 'isDeposit'> | null;
+  if (!item) throw new NotFoundException('Charge item not found');
+  const refusal = manualBillChargeRefusal(item);
+  if (refusal) throw new BadRequestException(refusal);
+  if (!MANUAL_BILL_TYPES.includes(item.billType)) throw new BadRequestException(MANUAL_BILL_TYPE_MESSAGE);
+  return { type: item.billType, chargeName: item.name, isDeposit: item.isDeposit };
 }
 
 /** A bill from a meter reading takes its amount and stored breakdown from the reading; any other bill, the amount given. */
@@ -275,9 +305,47 @@ export class BillsService {
       ...leaseBillSource(lease),
       type: charge.type,
       chargeName: charge.chargeName,
+      isDeposit: charge.isDeposit,
       dueDate: new Date(body.dueDate),
       notes: body.notes,
       ...billAmountFields(body),
+    });
+  }
+
+  /**
+   * Bills a refundable deposit on a lease after move-in, such as the system Security
+   * Deposit. Staff then record its payment as for any bill, and the payment is held on
+   * the lease's deposit ledger.
+   */
+  async createDepositBill(leaseId: string, body: PostDepositChargeDTO, actor: AuditActor | null = null): Promise<BillListItem> {
+    const lease = await this.tenantPrisma.client.lease.findFirst({
+      where: { id: leaseId },
+      select: { id: true, residentId: true, terminatedAt: true, unit: { select: { propertyId: true } } },
+    });
+    if (!lease) throw new NotFoundException('Lease not found');
+    await this.propertyScope.assertProperty(lease.unit.propertyId);
+    if (lease.terminatedAt) throw new ConflictException('This lease is terminated, so it takes no new deposits.');
+    const item = await this.tenantPrisma.client.chargeItem.findFirst({
+      where: { id: body.chargeItemId },
+      select: { name: true, billType: true, isArchived: true, isDeposit: true },
+    });
+    if (!item) throw new NotFoundException('Charge item not found');
+    if (!item.isDeposit) {
+      throw new BadRequestException(
+        `${item.name} is not tracked as a refundable deposit. Turn it on in Settings › Charge items, or add it as a regular bill.`,
+      );
+    }
+    if (item.isArchived) throw new BadRequestException(`${item.name} is archived. Restore it in Settings › Charge items first.`);
+
+    return this.insertBill(lease.unit.propertyId, actor, {
+      organizationId: this.tenantPrisma.organizationId,
+      ...leaseBillSource(lease),
+      type: item.billType,
+      chargeName: item.name,
+      isDeposit: true,
+      amount: body.amount,
+      dueDate: new Date(body.dueDate),
+      notes: body.notes?.trim() || null,
     });
   }
 
@@ -295,6 +363,7 @@ export class BillsService {
     if (!ownership) throw new NotFoundException('Ownership not found');
     await this.propertyScope.assertProperty(ownership.unit.propertyId);
     const charge = await this.resolveCharge(body);
+    if (charge.isDeposit) throw new BadRequestException(OWNERSHIP_DEPOSIT_REFUSAL);
     assertOwnershipBillsType(ownership, charge.type);
 
     if (body.utilityDetail) assertUtilityBillType(charge.type);
@@ -309,18 +378,8 @@ export class BillsService {
     });
   }
 
-  /** A bill picked from a charge item is named after it and takes its bill type. */
-  private async resolveCharge(body: CreateBillDTO): Promise<{ type: BillType; chargeName: string | null }> {
-    if (!body.chargeItemId) return { type: body.type, chargeName: null };
-    const item = await this.tenantPrisma.client.chargeItem.findFirst({
-      where: { id: body.chargeItemId },
-      select: { name: true, billType: true, isArchived: true, systemKey: true },
-    });
-    if (!item) throw new NotFoundException('Charge item not found');
-    const refusal = manualBillChargeRefusal(item);
-    if (refusal) throw new BadRequestException(refusal);
-    if (!MANUAL_BILL_TYPES.includes(item.billType)) throw new BadRequestException(MANUAL_BILL_TYPE_MESSAGE);
-    return { type: item.billType, chargeName: item.name };
+  private async resolveCharge(body: CreateBillDTO): Promise<ResolvedBillCharge> {
+    return resolveBillCharge(this.tenantPrisma.client, body);
   }
 
   async getAllBills(query: FilterBillsDTO): Promise<PaginatedResponse<BillListItem>> {
@@ -430,6 +489,9 @@ export class BillsService {
       throw new ConflictException('Cannot update a paid bill');
     }
     const changesType = body.type !== undefined && body.type !== existing.type;
+    if (changesType && existing.isDeposit) {
+      throw new BadRequestException('A deposit bill keeps its type, so its payments stay on the deposit ledger.');
+    }
     if (changesType && existing.type === BillType.PARKING_PASS) {
       throw new BadRequestException('A parking pass bill keeps its type. To stop it, turn off auto-renew or end the pass.');
     }

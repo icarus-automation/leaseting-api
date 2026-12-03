@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 
@@ -7,7 +7,9 @@ import { toAuditActor } from '../members/member-records';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { CreateLeaseDTO } from './dto/create-lease.dto';
 import { FilterLeasesDTO } from './dto/filter-leases.dto';
+import { UpdateLeaseLateFeesDTO } from './dto/update-lease-late-fees.dto';
 import { UpdateLeaseDTO } from './dto/update-lease.dto';
+import type { LeaseLateFeesResponse } from './lease-late-fees';
 import { LeaseDetail, LeaseListItem, LeaseResponse, LeasesService } from './leases.service';
 
 @Controller('leases')
@@ -40,6 +42,16 @@ export class LeasesController {
     @Session() session: UserSession,
   ): Promise<LeaseListItem> {
     return this.leasesService.updateLease(id, body, toAuditActor(session));
+  }
+
+  @Put(':id/late-fees')
+  @RequirePermission('leases:manage')
+  async updateLateFees(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: UpdateLeaseLateFeesDTO,
+    @Session() session: UserSession,
+  ): Promise<LeaseLateFeesResponse> {
+    return this.leasesService.updateLateFees(id, body, toAuditActor(session));
   }
 
   @Post(':id/terminate')

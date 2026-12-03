@@ -1,0 +1,73 @@
+// What a deposit transaction did to a lease's held deposit.
+enum DepositTransactionType {
+  // A confirmed payment on a deposit bill: the funds are now held.
+  HOLD
+  // Held funds returned to the tenant.
+  REFUND
+  // Held funds used to pay a lease bill, which turns that portion into revenue.
+  APPLY_TO_BILL
+  // Undoes a HOLD or an APPLY_TO_BILL whose payment was voided.
+  REVERSAL
+}
+
+// Refundable deposits a lease holds: a liability, never revenue. One per lease, made by
+// the lease's first deposit transaction. heldBalance is the sum of its transactions'
+// effects (holds minus refunds minus applications, with reversals undoing the
+// transaction they reverse). Every write locks this row first, and the balance can
+// never go below zero (prisma/rls/tenant-policies.sql).
+model DepositLedger {
+  id          String  @id @default(uuid())
+  heldBalance Decimal @default(0) @map("held_balance") @db.Decimal(12, 2)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  leaseId        String       @unique @map("lease_id")
+  lease          Lease        @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+
+  transactions DepositTransaction[]
+
+  @@index([organizationId])
+  @@map("deposit_ledgers")
+}
+
+// Append-only: a trigger (prisma/rls/tenant-policies.sql) rejects UPDATE and DELETE.
+// A mistake is undone by a REVERSAL, never by editing the row. Which links each type
+// carries is a CHECK there too.
+model DepositTransaction {
+  id          String                 @id @default(uuid())
+  type        DepositTransactionType
+  amount      Decimal                @db.Decimal(12, 2)
+  occurredOn  DateTime               @map("occurred_on") @db.Date
+  note        String?
+  referenceNo String?                @map("reference_no")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId        String              @map("organization_id")
+  organization          Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  ledgerId              String              @map("ledger_id")
+  ledger                DepositLedger       @relation(fields: [ledgerId], references: [id], onDelete: Restrict)
+  // HOLD: the payment on the deposit bill. APPLY_TO_BILL: the payment it made on the
+  // bill it settled. One transaction per payment.
+  paymentId             String?             @unique @map("payment_id")
+  payment               Payment?            @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  // HOLD: the deposit bill. APPLY_TO_BILL: the bill it paid.
+  billId                String?             @map("bill_id")
+  bill                  Bill?               @relation(fields: [billId], references: [id], onDelete: Restrict)
+  // REVERSAL only: the transaction it undoes, at most once.
+  reversedTransactionId String?             @unique @map("reversed_transaction_id")
+  reversedTransaction   DepositTransaction? @relation("DepositTransactionReversal", fields: [reversedTransactionId], references: [id], onDelete: Restrict)
+  reversal              DepositTransaction? @relation("DepositTransactionReversal")
+  // Who recorded it, as a snapshot. No foreign key, as for the audit log: the row never
+  // changes, so removing a user must not have to touch it.
+  createdByUserId       String?             @map("created_by_user_id")
+  createdByName         String?             @map("created_by_name")
+
+  @@index([organizationId])
+  @@index([ledgerId, occurredOn])
+  @@index([billId])
+  @@map("deposit_transactions")
+}
