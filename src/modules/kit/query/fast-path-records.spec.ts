@@ -104,6 +104,74 @@ describe('fastParse — audit log', () => {
       residue: ['admin', 'bello'],
     });
   });
+
+  it('keeps a parking pass lifecycle event in parking', () => {
+    expect(parse('audit-events', 'parking pass ended').raw.area).toBe('parking');
+  });
+});
+
+describe('fastParse — audit accountability queries', () => {
+  it('reads why a parking pass hourly rate is 20 as the hourly rate plan', () => {
+    expect(parse('audit-events', 'why the hourly rate of car in parking pass is 20 per hour?')).toEqual({
+      raw: { area: 'settings', target: 'hourly rate' },
+      residue: [],
+    });
+  });
+
+  it('reads rate plan changes, including a week', () => {
+    expect(parse('audit-events', 'rate plan changes').raw).toEqual({ area: 'settings', target: 'rate plan' });
+    expect(parse('audit-events', 'rate plan changes last week')).toEqual({
+      raw: { area: 'settings', target: 'rate plan', from: '2026-08-17', to: '2026-08-23' },
+      residue: [],
+    });
+  });
+
+  it('reads voids, including who voided and when', () => {
+    expect(parse('audit-events', 'voids').raw).toEqual({ area: 'payments', action: 'PAYMENT_VOIDED' });
+    expect(parse('audit-events', 'voided payments by Maria yesterday')).toEqual({
+      raw: {
+        area: 'payments',
+        action: 'PAYMENT_VOIDED',
+        actor: 'maria',
+        from: '2026-08-23',
+        to: '2026-08-23',
+      },
+      residue: [],
+    });
+  });
+
+  it('reads role and permission edits', () => {
+    expect(parse('audit-events', 'role permission edits')).toEqual({
+      raw: { area: 'team', target: 'permission' },
+      residue: [],
+    });
+    expect(parse('audit-events', 'role edits').raw).toEqual({ area: 'team', target: 'role' });
+    expect(parse('audit-events', 'permission changes').raw).toEqual({ area: 'team', target: 'permission' });
+  });
+
+  it('reads staff actions by name and by date', () => {
+    expect(parse('audit-events', 'what did Maria change last week')).toEqual({
+      raw: { actor: 'maria', from: '2026-08-17', to: '2026-08-23' },
+      residue: [],
+    });
+    expect(parse('audit-events', 'staff actions by Maria last week')).toEqual({
+      raw: { actor: 'maria', from: '2026-08-17', to: '2026-08-23' },
+      residue: [],
+    });
+    expect(parse('audit-events', "Maria's changes yesterday")).toEqual({
+      raw: { actor: 'maria', from: '2026-08-23', to: '2026-08-23' },
+      residue: [],
+    });
+    expect(parse('audit-events', 'actions by Maria on August 24')).toEqual({
+      raw: { actor: 'maria', from: '2026-08-24', to: '2026-08-24' },
+      residue: [],
+    });
+    expect(parse('audit-events', 'changes by Maria on 24 August 2026').raw).toEqual({
+      actor: 'maria',
+      from: '2026-08-24',
+      to: '2026-08-24',
+    });
+  });
 });
 
 describe('fastParse — work orders', () => {

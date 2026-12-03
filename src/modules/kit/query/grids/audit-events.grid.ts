@@ -1,3 +1,4 @@
+import { AuditAction } from '@prisma/client';
 import { z } from 'zod';
 
 import { AUDIT_AREAS } from '../../../audit-events/audit-areas';
@@ -8,6 +9,7 @@ import { applyProperty } from '../property-match.util';
 
 const schema = z.object({
   area: z.enum(AUDIT_AREAS).optional().catch(undefined),
+  action: z.enum(AuditAction).optional().catch(undefined),
   actor: textFilter,
   target: textFilter,
   property: textFilter,
@@ -46,10 +48,21 @@ export const auditEventsGrid = defineGrid({
 
   fieldDocs: [
     `area — the part of the app the change was in: ${AUDIT_AREAS.join(' | ')}`,
-    'actor — part of the name or email of the staff member who made the change ("by Maria")',
-    'target — part of the name of what was changed: a tenant, unit, bill or role ("about Santos")',
+    '  A parking pass hourly, daily, or other rate plan is settings, not parking.',
+    '  Parking is a pass plate, ending a pass, a refund, or a card.',
+    '  A void is payments. A role or permission edit is team.',
+    'action — one audit action when the sentence names a single kind of change.',
+    '  PAYMENT_VOIDED for a void. Leave action out when several actions fit',
+    '  (every rate plan change, every role edit); area and target cover those.',
+    'actor — part of the name or email of who made the change',
+    '  ("by Maria", "Maria\'s changes", "what did Maria change" when she is the only person named)',
+    'target — words that appear on the entry: a plan name ("hourly"), "rate", "role",',
+    '  "permission", or who it was about ("Santos"). The peso amount of a rate is not',
+    '  stored, so do not put it in target.',
+    '  A why or how question still narrows to that change. Do not answer {}.',
     'property — the property or city, as the user said it',
-    'from / to — an inclusive window of days the change was made, yyyy-mm-dd',
+    'from / to — an inclusive window of days the change was made, yyyy-mm-dd.',
+    '  "last week" is the seven days before today.',
   ].join('\n'),
 
   examples: [
@@ -57,12 +70,20 @@ export const auditEventsGrid = defineGrid({
     '  -> {"actor":"Maria","from":"2026-08-17","to":"2026-08-23"}',
     '"lease changes this month" -> {"area":"leases","from":"2026-08-01","to":"2026-08-31"}',
     '"who touched santos\'s record" -> {"area":"tenants","target":"santos"}',
+    '"why the hourly rate of car in parking pass is 20 per hour?"',
+    '  -> {"area":"settings","target":"hourly rate"}',
+    '"rate plan changes" -> {"area":"settings","target":"rate plan"}',
+    '"voided payments by Maria yesterday" (today 2026-08-24)',
+    '  -> {"area":"payments","action":"PAYMENT_VOIDED","actor":"Maria","from":"2026-08-23","to":"2026-08-23"}',
+    '"role permission edits" -> {"area":"team","target":"permission"}',
+    '"role edits" -> {"area":"team","target":"role"}',
   ].join('\n'),
 
   translate(parsed, references): GridTranslation {
     const translation = createTranslation();
 
     if (parsed.area) applyFilter(translation, 'area', parsed.area, 'Area', AUDIT_AREA_LABELS[parsed.area]);
+    if (parsed.action) applyFilter(translation, 'action', parsed.action, 'Action', actionLabel(parsed.action));
     if (parsed.actor) applyFilter(translation, 'actor', parsed.actor, 'Changed by');
     if (parsed.target) applyFilter(translation, 'q', parsed.target, 'About');
     applyProperty(translation, parsed.property, references);
@@ -71,3 +92,8 @@ export const auditEventsGrid = defineGrid({
     return translation;
   },
 });
+
+function actionLabel(action: AuditAction): string {
+  const [first, ...rest] = action.toLowerCase().split('_');
+  return [first.charAt(0).toUpperCase() + first.slice(1), ...rest].join(' ');
+}

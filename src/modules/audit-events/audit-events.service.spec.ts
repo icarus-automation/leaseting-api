@@ -4,6 +4,7 @@ import { AuditAction, AuditTargetType, Prisma } from '@prisma/client';
 import { PROPERTY_SCOPE_ERROR_CODES } from '../../core/auth/property-scope';
 import { limitedTo } from '../../core/auth/property-scope.fixture';
 import { collectRoutes } from '../../core/auth/route-inventory';
+import { auditTermWhere } from './audit-search';
 import { AuditEventsController } from './audit-events.controller';
 import { AuditEventsService } from './audit-events.service';
 
@@ -233,7 +234,20 @@ describe('AuditEventsService', () => {
           where: {
             organizationId: 'org-1',
             propertyId: 'p-harbor',
-            AND: [{ AND: [{ targetLabel: { contains: 'harbor', mode: 'insensitive' } }] }],
+            AND: [{ AND: [auditTermWhere('harbor')] }],
+          },
+        }),
+      );
+    });
+
+    it('matches a rate word against the action, the target type, and the snapshot', async () => {
+      await service.getAuditEvents({ page: 1, limit: 10, q: 'hourly rate' });
+
+      expect(client.auditEvent.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            organizationId: 'org-1',
+            AND: [{ AND: [auditTermWhere('hourly'), auditTermWhere('rate')] }],
           },
         }),
       );

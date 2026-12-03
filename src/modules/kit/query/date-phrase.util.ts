@@ -49,6 +49,74 @@ export function readDateWindow(text: string, today: Date): DateWindow | null {
   return null;
 }
 
+export interface MatchedDate extends DateWindow {
+  /** The words that produced the window, so the caller can blank them. */
+  phrase: string;
+}
+
+const MONTH_PATTERN = MONTH_NAMES.join('|');
+const DAY_ORDINAL = String.raw`(?:st|nd|rd|th)?`;
+
+/**
+ * "last week" is the seven days before today, matching the audit prompt.
+ * "this week" is today and the six days before it.
+ */
+export function readWeekPhrase(text: string, today: Date): MatchedDate | null {
+  const match = /\b(?:last|this) week\b/i.exec(text);
+  if (!match) return null;
+  const last = match[0].toLowerCase().startsWith('last');
+  return {
+    from: iso(addDaysUtc(today, last ? -7 : -6)),
+    to: iso(addDaysUtc(today, last ? -1 : 0)),
+    phrase: match[0],
+  };
+}
+
+/** One calendar day: "August 24", "24 August 2026", or "2026-08-24". */
+export function readNamedDayPhrase(text: string, today: Date): MatchedDate | null {
+  const isoDay = /\b(20\d{2}-\d{2}-\d{2})\b/.exec(text);
+  if (isoDay && checkedIsoDay(isoDay[1])) return { from: isoDay[1], to: isoDay[1], phrase: isoDay[0] };
+
+  const monthFirst = new RegExp(
+    String.raw`\b(${MONTH_PATTERN})\s+(\d{1,2})${DAY_ORDINAL}(?:,?\s+(20\d{2}))?\b`,
+    'i',
+  ).exec(text);
+  if (monthFirst) return namedDay(monthFirst[1], Number(monthFirst[2]), monthFirst[3], today, monthFirst[0]);
+
+  const dayFirst = new RegExp(
+    String.raw`\b(\d{1,2})${DAY_ORDINAL}\s+(${MONTH_PATTERN})(?:,?\s+(20\d{2}))?\b`,
+    'i',
+  ).exec(text);
+  if (dayFirst) return namedDay(dayFirst[2], Number(dayFirst[1]), dayFirst[3], today, dayFirst[0]);
+
+  return null;
+}
+
+function namedDay(
+  monthName: string,
+  day: number,
+  yearText: string | undefined,
+  today: Date,
+  phrase: string,
+): MatchedDate | null {
+  const monthIndex = MONTH_NAMES.findIndex((name) => name === monthName.toLowerCase());
+  if (monthIndex < 0) return null;
+  const year = yearText ? Number(yearText) : today.getUTCFullYear() + (monthIndex < today.getUTCMonth() ? 1 : 0);
+  const date = new Date(Date.UTC(year, monthIndex, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== monthIndex || date.getUTCDate() !== day) return null;
+  const value = iso(date);
+  return { from: value, to: value, phrase };
+}
+
+function checkedIsoDay(value: string): boolean {
+  const [yearText, monthText, dayText] = value.split('-');
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
 /** "today" or "yesterday" as a one-day window. */
 export function readDayWord(text: string, today: Date): DateWindow | null {
   if (/\btoday\b/i.test(text)) return { from: iso(today), to: iso(today) };

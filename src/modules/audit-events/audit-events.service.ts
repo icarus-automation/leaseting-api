@@ -4,6 +4,7 @@ import { AuditAction, AuditTargetType, Prisma } from '@prisma/client';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { manilaDayRange } from '../../common/utils/date.util';
 import { containsText, everyTerm } from '../../common/utils/text-search.util';
+import { auditTermWhere } from './audit-search';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { actionsForArea, areaOf, AuditArea } from './audit-areas';
@@ -151,11 +152,12 @@ export class AuditEventsService {
 
 /**
  * Target and actor words, under AND: a limited viewer's visibility is an OR
- * on the same object, which a second OR would replace.
+ * on the same object, which a second OR would replace. A target word may
+ * match the label, the action, the target type, or the snapshot.
  */
 function searchWhere(target: string | undefined, actor: string | undefined): Prisma.AuditEventWhereInput {
   const clauses = [
-    everyTerm(target, (term) => ({ targetLabel: containsText(term) })),
+    everyTerm(target, auditTermWhere),
     everyTerm(actor, (term) => ({ OR: [{ actorName: containsText(term) }, { actorEmail: containsText(term) }] })),
   ].filter((clause) => clause !== null);
   return clauses.length ? { AND: clauses } : {};

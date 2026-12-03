@@ -46,6 +46,7 @@ export type GridFilterKey =
   | 'statementFrom'
   | 'statementTo'
   | 'area'
+  | 'action'
   | 'actor'
   | 'from'
   | 'to'
