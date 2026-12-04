@@ -1,6 +1,7 @@
 import { BillType, ChargeItemSystemKey } from '@prisma/client';
 
 import { gridGrammar } from './grid-catalog';
+import { filterPrompt } from './grid-query.prompt';
 import type { GridReferences } from './grid-query.types';
 
 const references: GridReferences = {
@@ -72,6 +73,48 @@ describe('audit log grammar', () => {
       to: '2026-08-31',
     });
     expect(result.chips.map((chip) => chip.label)).toEqual(['Area', 'Changed by', 'About', 'When']);
+  });
+
+  it('maps a void and a rate question onto the audit route', () => {
+    const voided = grammar.translate(
+      { area: 'payments', action: 'PAYMENT_VOIDED', actor: 'Maria', from: '2026-08-23', to: '2026-08-23' },
+      references,
+    );
+    expect(voided.filters).toEqual({
+      area: 'payments',
+      action: 'PAYMENT_VOIDED',
+      actor: 'Maria',
+      from: '2026-08-23',
+      to: '2026-08-23',
+    });
+    expect(chipText(voided.chips)).toEqual([
+      'Area: Payments',
+      'Action: Payment voided',
+      'Changed by: Maria',
+      'When: 23 Aug 2026 to 23 Aug 2026',
+    ]);
+
+    expect(grammar.translate({ area: 'settings', target: 'hourly rate' }, references).filters).toEqual({
+      area: 'settings',
+      q: 'hourly rate',
+    });
+    expect(grammar.translate({ area: 'team', target: 'permission' }, references).filters).toEqual({
+      area: 'team',
+      q: 'permission',
+    });
+  });
+
+  it('drops an action the audit log does not have', () => {
+    expect(grammar.translate({ action: 'NOT_AN_ACTION' }, references).filters).toEqual({});
+  });
+
+  it('tells the model that a why question still narrows the audit log', () => {
+    const prompt = filterPrompt(grammar, '2026-08-24');
+    expect(prompt).toContain('why the hourly rate of car in parking pass is 20 per hour?');
+    expect(prompt).toContain('why or how question still');
+    expect(prompt).toContain('PAYMENT_VOIDED');
+    expect(prompt).toContain('A role or permission edit is team');
+    expect(prompt).toContain('not parking');
   });
 });
 

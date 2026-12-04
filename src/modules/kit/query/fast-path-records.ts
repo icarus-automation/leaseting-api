@@ -1,7 +1,17 @@
-import { MaintenanceRequestStatus, PaymentSubmissionStatus, SoaSmsStatus } from '@prisma/client';
+import { AuditAction, MaintenanceRequestStatus, PaymentSubmissionStatus, SoaSmsStatus } from '@prisma/client';
 
 import type { AuditArea } from '../../audit-events/audit-areas';
-import { ParseState, has, matchAmounts, matchBillType, matchEnum, matchWindow, take } from './fast-path-state';
+import { readNamedDayPhrase, readWeekPhrase } from './date-phrase.util';
+import {
+  ParseState,
+  escapeRegExp,
+  has,
+  matchAmounts,
+  matchBillType,
+  matchEnum,
+  matchWindow,
+  take,
+} from './fast-path-state';
 
 /**
  * Keyword parsers for the record lists: statements, the audit log, work
@@ -35,6 +45,29 @@ const AUDIT_AREA_WORDS: [RegExp, AuditArea][] = [
 ];
 
 const BY_PERSON = /\bby ([a-z][a-z.'-]+(?: [a-z][a-z.'-]+)?)/i;
+const DID_PERSON = /\bdid (?:the |a )?([a-z][a-z.'-]+)\b/i;
+const POSSESSIVE_ACTOR = /\b([a-z][a-z.'-]+)'s (?:changes|actions|edits|activity|updates)\b/i;
+
+/**
+ * A parking-pass hourly or daily price is a rate plan. The log stores the
+ * plan name and "rates", not the peso amount, so the amount must not become
+ * a required word.
+ */
+const RATE_PLAN_QUERY = /\b(?:rate\s+plans?|hourly\s+rates?|per\s+hour)\b/i;
+
+const VOID_WORD = /\bvoid(?:ed|ing|s)?\b/i;
+
+/** Words that are not a second person when "what did Maria …" is read. */
+const NOT_A_NAME = new Set([
+  'about', 'action', 'actions', 'activity', 'car', 'cars', 'come', 'document', 'documents', 'done',
+  'edit', 'edited', 'edits', 'entry', 'entries', 'hour', 'hours', 'hourly', 'how', 'invitation',
+  'invitations', 'invite', 'invites', 'member', 'members', 'onboarding', 'parking', 'pass', 'passes',
+  'per', 'permission', 'permissions', 'plan', 'plans', 'property', 'properties', 'rate', 'rates',
+  'regarding', 'repair', 'repairs', 'role', 'roles', 'setting', 'settings', 'staff', 'take', 'team',
+  'took', 'update', 'updated', 'updates', 'void', 'voided', 'voiding', 'voids', 'was', 'week', 'were', 'why',
+]);
+
+const AUDIT_NOISE = /\b(?:why|how|come|was|were|actions?|edits?|edited|updates?|updated|entries|entry|take|took|done)\b/i;
 
 /** "not started" before "started", "being fixed" before "fixed". */
 const WORK_ORDER_STATUS_WORDS: [RegExp, MaintenanceRequestStatus][] = [
@@ -67,16 +100,128 @@ export function parseSoa(state: ParseState, today: Date): void {
 }
 
 export function parseAuditEvents(state: ParseState, today: Date, filler: ReadonlySet<string>): void {
-  matchWindow(state, today, 'from', 'to');
-  matchEnum(state, AUDIT_AREA_WORDS, 'area');
+  matchAuditWhen(state, today);
 
-  const actor = take(state, BY_PERSON);
-  if (!actor) return;
-  const name = actor[1]
+  const aboutRatePlan = parseRatePlanQuery(state);
+  if (!aboutRatePlan) {
+    parseVoidQuery(state);
+    if (!state.raw.action) parseRoleQuery(state);
+  }
+
+  // "staff actions" means changes a staff member made, not the team area.
+  blankAll(state, /\bstaff (?:actions?|changes?|activity)\b/i);
+  if (!state.raw.area) matchEnum(state, AUDIT_AREA_WORDS, 'area');
+  takeActor(state, filler);
+  blankAll(state, AUDIT_NOISE);
+}
+
+function matchAuditWhen(state: ParseState, today: Date): void {
+  const week = readWeekPhrase(state.text, today);
+  const day = week ? null : readNamedDayPhrase(state.text, today);
+  const matched = week ?? day;
+  if (matched) {
+    take(state, new RegExp(escapeRegExp(matched.phrase), 'i'));
+    state.raw.from = matched.from;
+    state.raw.to = matched.to;
+    return;
+  }
+  matchWindow(state, today, 'from', 'to');
+}
+
+function parseRatePlanQuery(state: ParseState): boolean {
+  if (!RATE_PLAN_QUERY.test(state.text)) return false;
+
+  const words: string[] = [];
+  if (/\bhourly\b/i.test(state.text) || /\bper\s+hour\b/i.test(state.text)) words.push('hourly');
+  if (/\brate\s+plans?\b/i.test(state.text)) words.push('rate', 'plan');
+  else words.push('rate');
+
+  state.raw.area = 'settings';
+  state.raw.target = words.join(' ');
+
+  blankAll(state, /\bper\s+(?:hour|day|week|month)\b/i);
+  blankAll(state, /\brate\s+plans?\b/i);
+  blankAll(state, /\b(?:hourly|daily|weekly|monthly)\b/i);
+  blankAll(state, /\brates?\b/i);
+  blankAll(state, /\bplans?\b/i);
+  blankAll(state, /\bparking\s+pass(?:es)?\b/i);
+  blankAll(state, /\bparking\b/i);
+  blankAll(state, /\b(?:cars?|motorcycles?|trucks?|vehicles?)\b/i);
+  blankAll(state, /\b(?:hours?|hrs?)\b/i);
+  blankAll(state, /\bper\b/i);
+  blankAll(state, /\bpass(?:es)?\b/i);
+  blankAll(state, /\b(?:pesos?|php)\b/i);
+  blankAll(state, /\bstaff\b/i);
+  blankAll(state, /\b\d{1,3}(?:,\d{3})*(?:\.\d+)?\b/);
+  return true;
+}
+
+function parseVoidQuery(state: ParseState): void {
+  if (!has(state, VOID_WORD)) return;
+  state.raw.action = AuditAction.PAYMENT_VOIDED;
+  state.raw.area = 'payments';
+  has(state, /\bpayments?\b/i);
+}
+
+function parseRoleQuery(state: ParseState): void {
+  const permission = has(state, /\bpermissions?\b/i);
+  const role = has(state, /\broles?\b/i);
+  if (!permission && !role) return;
+  state.raw.area = 'team';
+  if (!state.raw.target) state.raw.target = permission ? 'permission' : 'role';
+  has(state, /\b(?:edits?|edited|updates?|updated)\b/i);
+}
+
+function takeActor(state: ParseState, filler: ReadonlySet<string>): void {
+  const by = take(state, BY_PERSON);
+  if (by) {
+    assignActor(state, by[1], filler);
+    return;
+  }
+  takeDidActor(state, filler);
+  takePossessiveActor(state, filler);
+}
+
+function takeDidActor(state: ParseState, filler: ReadonlySet<string>): void {
+  if (state.raw.actor) return;
+  const match = DID_PERSON.exec(state.text);
+  if (!match) return;
+  const name = match[1].toLowerCase();
+  if (filler.has(name) || NOT_A_NAME.has(name)) return;
+  const rest = state.text.slice((match.index ?? 0) + match[0].length);
+  if (hasAnotherName(rest, filler)) return;
+  take(state, DID_PERSON);
+  state.raw.actor = name;
+}
+
+function takePossessiveActor(state: ParseState, filler: ReadonlySet<string>): void {
+  if (state.raw.actor) return;
+  const match = POSSESSIVE_ACTOR.exec(state.text);
+  if (!match || filler.has(match[1].toLowerCase())) return;
+  take(state, POSSESSIVE_ACTOR);
+  state.raw.actor = match[1].toLowerCase();
+}
+
+function assignActor(state: ParseState, name: string, filler: ReadonlySet<string>): void {
+  const cleaned = name
     .split(' ')
     .filter((word) => !filler.has(word))
     .join(' ');
-  if (name) state.raw.actor = name;
+  if (cleaned) state.raw.actor = cleaned;
+}
+
+function hasAnotherName(text: string, filler: ReadonlySet<string>): boolean {
+  return text.split(/[^a-z]+/i).some((word) => {
+    const token = word.toLowerCase();
+    return token.length >= 2 && !filler.has(token) && !NOT_A_NAME.has(token);
+  });
+}
+
+function blankAll(state: ParseState, pattern: RegExp): void {
+  const once = new RegExp(pattern.source, pattern.flags.replace(/g/g, ''));
+  while (take(state, once)) {
+    // Each match is blanked, so the next search cannot see it again.
+  }
 }
 
 export function parseMaintenanceRequests(state: ParseState, today: Date): void {

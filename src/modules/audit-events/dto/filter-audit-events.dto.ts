@@ -41,7 +41,10 @@ export class FilterAuditEventsDTO extends PaginationQueryDTO {
   @IsDateOnly()
   to?: string;
 
-  /** Words in the target's name. Every word must match. */
+  /**
+   * Words matched against the target label, the action, the target type, and
+   * the before/after snapshot. Every word must match somewhere on the entry.
+   */
   @IsOptional()
   @IsString()
   @MaxLength(120)

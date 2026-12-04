@@ -28,9 +28,11 @@ export function filterPrompt(grammar: GridGrammar, today: string): string {
     '- "Unpaid", "owes" and "balance" mean money is outstanding. "Late", "overdue"',
     '  and "past due" are stricter — rent is raised before it falls due, so a bill',
     '  can be unpaid without being late. Use the lateness field only for lateness.',
-    '- A name in the sentence is the tenant\'s name. Copy it as written; do not',
-    '  correct the spelling and do not guess at a different person.',
+    '- A name is the tenant\'s name, except on the audit log, where it is who',
+    '  made the change or what was changed. Copy it as written; do not correct',
+    '  the spelling and do not guess at a different person.',
     '- Do not translate a request the table cannot answer into a filter that looks',
-    '  close. Return {} instead.',
+    '  close. Return {} instead. On the audit log, a why or how question still',
+    '  names a change to find, so narrow to that change instead of returning {}.',
   ].join('\n');
 }
