@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   HttpException,
   Injectable,
   Logger,
@@ -10,11 +11,12 @@ import { KitChatRole, KitDocumentFormat, KitDocumentStatus, Prisma } from '@pris
 
 import { AiService } from '../../../core/ai/ai.service';
 import { ChatMessage } from '../../../core/ai/ai.types';
+import type { Permission } from '../../../core/auth/permissions';
 import type { PropertyScope } from '../../../core/auth/property-scope';
 import { PrismaService } from '../../../core/database/prisma.service';
 import { runInTenantTransaction, withTenantContext } from '../../../core/database/tenant-context';
 import type { DataPlan, DocumentShape } from '../data/data-plan';
-import { KitDataService } from '../data/kit-data.service';
+import { KitDataService, PARKING_ACCESS_DENIED } from '../data/kit-data.service';
 import { XLSX_ROW_LIMIT } from '../data/row-limits.const';
 import type { DatasetResult } from '../data/dataset.types';
 import { toFileStem } from './document-command.util';
@@ -97,6 +99,7 @@ export interface GenerateDocumentInput {
   organizationId: string;
   /** The asker's property limits, resolved before generation leaves the request. */
   propertyScope: PropertyScope;
+  permissions?: readonly Permission[];
   userId: string;
   messageId: string;
   /** As stored: picked tenants appear as mention tokens. */
@@ -234,12 +237,17 @@ export class KitDocumentService {
       limit: XLSX_ROW_LIMIT,
       plan: input.plan,
       propertyScope: input.propertyScope,
+      permissions: input.permissions,
       residents: input.residents,
       recentResidentIds: input.recentResidentIds,
     });
 
     if (outcome.kind === 'off_topic') throw new BadRequestException(OFF_TOPIC_DOCUMENT);
-    if (outcome.kind === 'unavailable') throw new ServiceUnavailableException(RECORDS_UNAVAILABLE);
+    if (outcome.kind === 'forbidden') throw new ForbiddenException(PARKING_ACCESS_DENIED);
+    // A file cannot be planned without the router, so it fails the way a failed read does.
+    if (outcome.kind === 'unavailable' || outcome.kind === 'unplanned') {
+      throw new ServiceUnavailableException(RECORDS_UNAVAILABLE);
+    }
     if (outcome.kind === 'no_match') throw new BadRequestException(noMatch(outcome.search));
     if (outcome.kind === 'ambiguous') {
       throw new BadRequestException(ambiguous(outcome.search, outcome.candidates));

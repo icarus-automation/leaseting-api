@@ -1,7 +1,8 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { ParkingShiftStatus, Prisma } from '@prisma/client';
+import { ParkingShiftStatus, PaymentMethod, Prisma } from '@prisma/client';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
 import { ParkingShiftsService } from './parking-shifts.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
@@ -14,12 +15,15 @@ describe('ParkingShiftsService', () => {
       create: jest.fn(),
       updateMany: jest.fn(),
     },
-    parkingSession: { count: jest.fn(), aggregate: jest.fn() },
+    parkingSession: { count: jest.fn(), aggregate: jest.fn(), groupBy: jest.fn() },
     parkingPassPayment: { findMany: jest.fn() },
+    paymentDestination: { findMany: jest.fn() },
   };
+  const destinations = { getEffectiveDestinations: jest.fn() };
   const service = new ParkingShiftsService(
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     propertyScopeServiceFor(),
+    destinations as unknown as PaymentDestinationsService,
   );
 
   const ATTENDANT = 'user-1';
@@ -42,6 +46,8 @@ describe('ParkingShiftsService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     client.parkingPassPayment.findMany.mockResolvedValue([]);
+    client.parkingSession.groupBy.mockResolvedValue([]);
+    client.paymentDestination.findMany.mockResolvedValue([]);
   });
 
   const passPayment = (amount: string, refunds: { amount: string; createdAt: string }[] = []) => ({
@@ -110,6 +116,57 @@ describe('ParkingShiftsService', () => {
     expect(client.parkingSession.aggregate).toHaveBeenCalledWith(
       expect.objectContaining({ where: { exitShiftId: 'shift-1', status: 'PAID' } }),
     );
+    expect(client.parkingSession.aggregate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { exitShiftId: { in: ['shift-1'] }, status: 'PAID', paymentMethod: PaymentMethod.CASH },
+      }),
+    );
+  });
+
+  it('keeps non-cash exits out of the drawer and lists them by destination', async () => {
+    client.parkingShift.findFirst.mockResolvedValue(shift);
+    client.parkingSession.count.mockResolvedValue(3);
+    client.parkingSession.aggregate.mockResolvedValue({
+      _count: { _all: 3 },
+      _sum: { feeAmount: new Prisma.Decimal('100.00') },
+    });
+    client.parkingSession.groupBy.mockResolvedValue([
+      { exitShiftId: 'shift-1', paymentDestinationId: 'gcash', _sum: { feeAmount: new Prisma.Decimal('250.00') }, _count: { _all: 2 } },
+    ]);
+    client.paymentDestination.findMany.mockResolvedValue([{ id: 'gcash', displayName: 'GCash 0917' }]);
+
+    const summary = await service.getShiftSummary('shift-1', ATTENDANT);
+
+    expect(summary).toMatchObject({
+      expectedCash: '100.00',
+      gateCash: '100.00',
+      nonCashTotal: '250.00',
+      nonCash: [{ destinationId: 'gcash', destinationName: 'GCash 0917', exits: 2, amount: '250.00' }],
+    });
+    expect(client.parkingSession.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { exitShiftId: { in: ['shift-1'] }, status: 'PAID', paymentMethod: PaymentMethod.ONLINE },
+      }),
+    );
+  });
+
+  it("lists the open shift property's enabled destinations for a non-cash exit", async () => {
+    client.parkingShift.findFirst.mockResolvedValue(shift);
+    destinations.getEffectiveDestinations.mockResolvedValue([
+      { id: 'gcash', displayName: 'GCash 0917', type: 'E_WALLET', providerName: 'GCash', accountNumber: '0917' },
+    ]);
+
+    await expect(service.getPaymentDestinations('shift-1', ATTENDANT)).resolves.toEqual([
+      { id: 'gcash', displayName: 'GCash 0917', type: 'E_WALLET', providerName: 'GCash' },
+    ]);
+    expect(destinations.getEffectiveDestinations).toHaveBeenCalledWith('prop-1');
+  });
+
+  it('lists no destinations for a closed shift', async () => {
+    client.parkingShift.findFirst.mockResolvedValue({ ...shift, status: ParkingShiftStatus.DECLARED });
+
+    await expect(service.getPaymentDestinations('shift-1', ATTENDANT)).rejects.toBeInstanceOf(ConflictException);
+    expect(destinations.getEffectiveDestinations).not.toHaveBeenCalled();
   });
 
   it('adds cash pass payments on the shift, less their refunds, to the gate fees', async () => {

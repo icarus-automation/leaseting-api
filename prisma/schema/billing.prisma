@@ -265,9 +265,10 @@ model PaymentDestination {
   propertyId     String?      @map("property_id")
   property       Property?    @relation(fields: [propertyId], references: [id], onDelete: Restrict)
 
-  submissions  PaymentSubmission[]
-  payments     Payment[]
-  passPayments ParkingPassPayment[]
+  submissions     PaymentSubmission[]
+  payments        Payment[]
+  passPayments    ParkingPassPayment[]
+  parkingSessions ParkingSession[]
 
   @@index([organizationId, isEnabled, displayOrder])
   @@index([propertyId])

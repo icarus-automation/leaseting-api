@@ -26,6 +26,12 @@ const EVERY_SIGNED_IN_ROLE: readonly OrganizationMemberRole[] = ORGANIZATION_MEM
 
 const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRole[]> = {
   'GET /access/catalog': ['owner', 'admin', 'member'],
+  // Restore what archiving hid; members already archive both.
+  'POST /properties/:id/restore': ['owner', 'admin', 'member'],
+  'POST /units/:id/restore': ['owner', 'admin', 'member'],
+  // Delete for good, only what nothing has used: the same gate as editing rates.
+  'DELETE /vehicle-types/:id/permanent': ['owner', 'admin', 'member'],
+  'DELETE /rate-plans/:id/permanent': ['owner', 'admin', 'member'],
   'GET /maintenance-requests/:id/attachments/:name': ['owner', 'admin', 'member'],
   'POST /maintenance-requests/:id/cancel': ['owner', 'admin', 'member'],
   'POST /maintenance-requests/:id/reopen': ['owner', 'admin', 'member'],
@@ -108,6 +114,10 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'GET /reports/parking/passes': ['owner', 'admin', 'member'],
   'GET /reports/parking/pass-payments': ['owner', 'admin', 'member'],
   'GET /reports/parking/pass-bills': ['owner', 'admin', 'member'],
+  // Replaced the blind confirm: verify records the counted cash, under its own permission.
+  'POST /parking-overview/shifts/:id/verify': ['owner', 'admin'],
+  // The open shift's destinations, for a non-cash exit: the same audience as the shift itself.
+  'GET /parking/shifts/:id/payment-destinations': ['owner', 'admin', 'member', 'parking_attendant'],
   // The Kit chat @ picker: anyone who may use Kit.
   'GET /kit/residents': ['owner', 'admin', 'member'],
   // Like every portal route: the guard lets staff through, and the portal session
@@ -250,7 +260,7 @@ class ProbeController {
   }
 
   @Get('permission')
-  @RequirePermission('reports:view')
+  @RequirePermission('reports:view_collections')
   getPermission(): string {
     return 'permission';
   }
@@ -371,7 +381,7 @@ describe('role parity with the @OrgRoles baseline', () => {
     });
 
     it('reaches a staff route only when it holds every code the route requires', async () => {
-      const codes: Permission[] = ['reports:view', 'payments:view', 'payments:void', 'residents:view'];
+      const codes: Permission[] = ['reports:view_aging', 'payments:view', 'payments:void', 'residents:view'];
       const expected = routes.filter((route) => {
         const access = readRouteAccess(reflector, route.handler, route.controller);
         if (access.kind === 'permission') {
@@ -427,9 +437,105 @@ describe('role parity with the @OrgRoles baseline', () => {
         expect(await canCall(route(key), parkingOnly)).toBe(true);
       }
       expect(await canCall(route('GET /reports/parking/revenue'), parkingOnly)).toBe(false);
-      expect(await canCall(route('GET /parking-overview/revenue-trends'), holding(['reports:view']))).toBe(false);
+      expect(await canCall(route('GET /parking-overview/revenue-trends'), holding(['reports:view_parking']))).toBe(false);
       expect(await canCall(route('GET /parking-overview/revenue-trends'), holding(['parking:view']))).toBe(true);
       expect(await canCall(route('POST /parking-overview/sessions/:id/void'), holding(['parking:view']))).toBe(false);
+    });
+
+    it('verifies shift cash with parking_shifts:verify alone, and with nothing else', async () => {
+      const verify = routes.find((candidate) => candidate.key === 'POST /parking-overview/shifts/:id/verify');
+      if (!verify) throw new Error('missing route POST /parking-overview/shifts/:id/verify');
+
+      expect(await canCall(verify, holding(['parking_shifts:verify']))).toBe(true);
+      expect(await canCall(verify, holding(ALL_PERMISSIONS.filter((code) => code !== 'parking_shifts:verify')))).toBe(false);
+      expect(await canCall(verify, { role: 'member' })).toBe(false);
+      expect(await canCall(verify, { role: 'admin' })).toBe(true);
+    });
+
+    it('reads parking reports with reports:view_parking alone, and no leasing or financial report', async () => {
+      const parkingReports = holding(['reports:view_parking']);
+      const reportRoutes = routes.filter((candidate) => candidate.key.startsWith('GET /reports/'));
+      const callable: string[] = [];
+      for (const candidate of reportRoutes) if (await canCall(candidate, parkingReports)) callable.push(candidate.key);
+
+      expect(callable.sort()).toEqual([
+        'GET /reports/parking/pass-bills',
+        'GET /reports/parking/pass-payments',
+        'GET /reports/parking/passes',
+        'GET /reports/parking/revenue',
+        'GET /reports/parking/shift-cash',
+        'GET /reports/parking/voids',
+      ]);
+    });
+
+    it('gives each report route exactly one report code', () => {
+      const reportRoutes = routes.filter((candidate) => candidate.key.startsWith('GET /reports/'));
+      const codes = Object.fromEntries(
+        reportRoutes.map((candidate) => [
+          candidate.key,
+          reflector.get<Permission[] | undefined>(REQUIRED_PERMISSIONS_KEY, candidate.handler),
+        ]),
+      );
+
+      expect(codes).toEqual({
+        'GET /reports/collections': ['reports:view_collections'],
+        'GET /reports/aging': ['reports:view_aging'],
+        'GET /reports/ar-aging/summary': ['reports:view_aging'],
+        'GET /reports/ar-aging/detail': ['reports:view_aging'],
+        'GET /reports/occupancy': ['reports:view_occupancy'],
+        'GET /reports/delinquency': ['reports:view_delinquency'],
+        'GET /reports/revenue-by-resident': ['reports:view_revenue'],
+        'GET /reports/deposits-held': ['reports:view_deposits'],
+        'GET /reports/parking/revenue': ['reports:view_parking'],
+        'GET /reports/parking/shift-cash': ['reports:view_parking'],
+        'GET /reports/parking/voids': ['reports:view_parking'],
+        'GET /reports/parking/passes': ['reports:view_parking'],
+        'GET /reports/parking/pass-payments': ['reports:view_parking'],
+        'GET /reports/parking/pass-bills': ['reports:view_parking'],
+      });
+    });
+
+    it('splits settings and parking setup by what each code edits', async () => {
+      const permissionWrites = routes.filter(
+        (candidate) =>
+          !candidate.key.startsWith('GET ') &&
+          readRouteAccess(reflector, candidate.handler, candidate.controller).kind === 'permission',
+      );
+      const callableOf = async (codes: Permission[]) => {
+        const callable: string[] = [];
+        for (const candidate of permissionWrites) {
+          if (await canCall(candidate, holding(codes))) callable.push(candidate.key);
+        }
+        return callable.sort();
+      };
+
+      await expect(callableOf(['property_types:manage'])).resolves.toEqual([
+        'DELETE /property-types/:id',
+        'PATCH /property-types/:id',
+        'POST /property-types',
+        'POST /property-types/:id/restore',
+      ]);
+      await expect(callableOf(['billing_setup:manage'])).resolves.toEqual([
+        'DELETE /charge-items/:id',
+        'PATCH /charge-items/:id',
+        'PATCH /late-fee-rule',
+        'POST /charge-items',
+        'POST /charge-items/:id/restore',
+      ]);
+      await expect(callableOf(['parking_terminals:manage'])).resolves.toEqual([
+        'DELETE /parking-terminals/:id',
+        'PATCH /parking-terminals/:id',
+        'POST /parking-terminals',
+      ]);
+      await expect(callableOf(['parking_rates:manage'])).resolves.toEqual(
+        expect.arrayContaining([
+          'PATCH /parking-rules',
+          'PUT /properties/:propertyId/parking-pass-prices',
+          'POST /rate-plans',
+          'POST /vehicle-types',
+        ]),
+      );
+      await expect(callableOf(['parking_rates:manage'])).resolves.not.toContain('POST /parking-terminals');
     });
 
     it('reaches no staff route when its role row is missing', async () => {

@@ -15,7 +15,7 @@ export class ParkingRulesController {
   }
 
   @Patch()
-  @RequirePermission('parking_setup:manage')
+  @RequirePermission('parking_rates:manage')
   async updateParkingRules(@Body() body: UpdateParkingRulesDTO): Promise<ParkingRulesResponse> {
     return this.parkingRulesService.updateParkingRules(body);
   }

@@ -351,6 +351,30 @@ CREATE POLICY "tenant_isolation" ON "parking_sessions"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
+-- An exit is paid in cash, which names no destination and no reference, or online to a
+-- destination with the last 4 characters of the payer's reference (the whole reference
+-- is optional). Check and deposit never pay a gate fee.
+ALTER TABLE "parking_sessions" DROP CONSTRAINT IF EXISTS "parking_sessions_payment_details";
+ALTER TABLE "parking_sessions" ADD CONSTRAINT "parking_sessions_payment_details" CHECK (
+  (
+    "payment_method" = 'CASH'
+    AND num_nonnulls("payment_destination_id", "payment_destination_name", "payment_reference_last4", "payment_reference") = 0
+  )
+  OR (
+    "payment_method" = 'ONLINE'
+    AND "payment_destination_id" IS NOT NULL
+    AND "payment_destination_name" IS NOT NULL
+    AND "payment_reference_last4" ~ '^[A-Z0-9]{4}$'
+  )
+);
+
+-- Only a verified shift has the cash its supervisor received.
+ALTER TABLE "parking_shifts" DROP CONSTRAINT IF EXISTS "parking_shifts_received_when_verified";
+ALTER TABLE "parking_shifts" ADD CONSTRAINT "parking_shifts_received_when_verified" CHECK (
+  ("received_cash" IS NULL OR ("status" = 'CONFIRMED' AND "received_cash" >= 0))
+  AND ("verify_note" IS NULL OR "received_cash" IS NOT NULL)
+);
+
 DROP INDEX IF EXISTS "payment_submissions_one_pending_per_bill";
 CREATE UNIQUE INDEX "payment_submissions_one_pending_per_bill"
   ON "payment_submissions" ("bill_id")

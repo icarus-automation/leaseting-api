@@ -146,6 +146,36 @@ bun run test:e2e
 bun run lint
 ```
 
+`bun run test:db` runs the specs under `test/db` against a real Postgres. Set
+`TEST_DATABASE_URL` to a migrated, throwaway database, ideally as `app_user`
+(`bun run db:setup-app-role`) so RLS applies. The audit log is append-only, so
+the rows these specs write stay.
+
+### Kit eval
+
+`bun run eval:kit` measures Ask Kit and Intelligent Search: about 40 common
+questions (parking, billing, tenants, leases, work orders, help, drafting and
+files), about 15 search queries and the dashboard flavor line. It boots the
+built API (`bun run build` first) on port 8123 against a seeded database, reads
+the expected answers from the app's own screens (Parking Overview, Tenants,
+Leases, Audit log) and prints a pass rate and latency per suite.
+
+```bash
+KIT_EVAL_DATABASE_URL=postgresql://app_user:…@localhost:5432/<seeded db> \
+KIT_EVAL_DOCS_URL=http://localhost:3123 \
+bun run eval:kit -- --candidate deepseek:deepseek-v4-pro
+```
+
+- Seed the database with `db:seed` and `db:seed:prod`. Connect as `app_user`
+  so RLS applies as in production. The first run records one plan switch at
+  Vehicle Out (through the terminal endpoints) for the Audit log cases.
+- `--candidate <spec>` or `--candidate <role>=<spec>` compares each Kit role
+  against the baseline (the built-in `KIT_MODEL_*` defaults, or
+  `--baseline`) on the cases that role decides.
+- `--suites chat,documents,search,flavor`, `--only <case ids>`, `--port` and
+  `--out <file.json>` narrow or redirect a run. Cases live in
+  `test/evals/kit/kit-eval.cases.ts`.
+
 ## Add Only When Needed
 
 Good additions for most real projects:

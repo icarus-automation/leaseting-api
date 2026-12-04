@@ -1,9 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import { ParkingSessionStatus, ParkingShiftStatus, Prisma } from '@prisma/client';
+import { ParkingSessionStatus, ParkingShiftStatus, PaymentMethod, Prisma } from '@prisma/client';
 
 import { manilaDayRange } from '../../common/utils/date.util';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { shiftNonCashWhere } from '../parking-operations/shift-cash.util';
 import { ParkingReportQueryDTO } from './dto/parking-report-query.dto';
 import { ParkingPassReportsService } from './parking-pass-reports.service';
 import { passMoneyTotals } from './parking-pass-reports.util';
@@ -47,6 +48,8 @@ export class ParkingReportsService {
         billedMinutes: true,
         feeAmount: true,
         ratePlanName: true,
+        ratePlanOverridden: true,
+        paymentMethod: true,
         passId: true,
         exitShiftId: true,
         exitShift: { select: { openedAt: true } },
@@ -81,6 +84,8 @@ export class ParkingReportsService {
         confirmedAt: true,
         expectedCash: true,
         declaredCash: true,
+        receivedCash: true,
+        verifyNote: true,
         note: true,
         attendant: { select: { id: true, name: true } },
         confirmedBy: { select: { name: true } },
@@ -92,7 +97,24 @@ export class ParkingReportsService {
       orderBy: { declaredAt: 'desc' },
     });
 
-    return buildShiftCashVarianceReport(shifts.map(toDeclaredShift), window);
+    const nonCash = await this.nonCashByShift(shifts.map((shift) => shift.id));
+    return buildShiftCashVarianceReport(
+      shifts.map((shift) => toDeclaredShift(shift, nonCash.get(shift.id) ?? ZERO)),
+      window,
+    );
+  }
+
+  /** Each shift's exits paid through a payment destination, which its drawer never held. */
+  private async nonCashByShift(shiftIds: string[]): Promise<Map<string, Prisma.Decimal>> {
+    if (shiftIds.length === 0) return new Map();
+    const grouped = await this.tenantPrisma.client.parkingSession.groupBy({
+      by: ['exitShiftId'],
+      where: shiftNonCashWhere(shiftIds),
+      _sum: { feeAmount: true },
+    });
+    return new Map(
+      grouped.flatMap((row) => (row.exitShiftId ? [[row.exitShiftId, row._sum.feeAmount ?? ZERO] as const] : [])),
+    );
   }
 
   async getVoids(query: ParkingReportQueryDTO): Promise<ParkingVoidReport> {
@@ -148,6 +170,8 @@ function toPaidExit(
     billedMinutes: number | null;
     feeAmount: Prisma.Decimal | null;
     ratePlanName: string | null;
+    ratePlanOverridden: boolean;
+    paymentMethod: PaymentMethod;
     passId: string | null;
     exitShiftId: string | null;
     exitShift: { openedAt: Date } | null;
@@ -171,6 +195,8 @@ function toPaidExit(
     shiftId: session.exitShiftId,
     shiftOpenedAt: session.exitShift?.openedAt ?? null,
     ratePlanName: session.ratePlanName,
+    ratePlanOverridden: session.ratePlanOverridden,
+    paymentMethod: session.paymentMethod,
     passId: session.passId,
   };
 }
@@ -184,11 +210,14 @@ function toDeclaredShift(
     confirmedAt: Date | null;
     expectedCash: Prisma.Decimal | null;
     declaredCash: Prisma.Decimal | null;
+    receivedCash: Prisma.Decimal | null;
+    verifyNote: string | null;
     note: string | null;
     attendant: { id: string; name: string };
     confirmedBy: { name: string } | null;
     _count: { exits: number };
   } & SessionRelations,
+  nonCashCollected: Prisma.Decimal,
 ): DeclaredShift {
   return {
     id: shift.id,
@@ -199,6 +228,9 @@ function toDeclaredShift(
     confirmedByName: shift.confirmedBy?.name ?? null,
     expectedCash: shift.expectedCash ?? ZERO,
     declaredCash: shift.declaredCash ?? ZERO,
+    receivedCash: shift.receivedCash,
+    verifyNote: shift.verifyNote,
+    nonCashCollected,
     note: shift.note,
     propertyId: shift.terminal.propertyId,
     propertyName: shift.terminal.property.name,

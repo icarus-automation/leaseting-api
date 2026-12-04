@@ -97,7 +97,7 @@ describe('planPrompt', () => {
 
   it('asks for the document shape, which is what fixes the file format', () => {
     expect(prompt).toContain('"shape": "list" | "letter" | null');
-    expect(prompt).toContain('"a demand letter for Maria Santos" -> letter');
+    expect(prompt).toContain('"make a PDF demand letter for Maria Santos" -> letter');
     expect(prompt).toContain('"export all my tenants" -> list');
   });
 

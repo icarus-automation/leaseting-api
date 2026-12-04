@@ -1,4 +1,4 @@
-import { ParkingShiftStatus, Prisma } from '@prisma/client';
+import { ParkingShiftStatus, PaymentMethod, Prisma } from '@prisma/client';
 
 import { manilaDateOnly } from '../../common/utils/date.util';
 import { ParkingRevenueLine, PassMoneyTotals, parkingRevenueLines } from './parking-pass-reports.util';
@@ -27,6 +27,9 @@ export interface PaidExit {
   shiftId: string | null;
   shiftOpenedAt: Date | null;
   ratePlanName: string | null;
+  /** The attendant charged a plan that cost more than the best rate. */
+  ratePlanOverridden: boolean;
+  paymentMethod: PaymentMethod;
   passId: string | null;
 }
 
@@ -48,14 +51,20 @@ export interface ParkingRevenueGroupRow {
   billedMinutes: number;
   averageFee: string;
   share: number;
+  /** Exits in the row charged a plan above the best rate. */
+  overridden: number;
 }
 
 export interface ParkingRevenueTotals {
   exits: number;
   collected: string;
+  /** The part of `collected` taken through a payment destination rather than in cash. */
+  nonCashCollected: string;
   billedMinutes: number;
   averageFee: string;
   averageStayMinutes: number;
+  /** Exits charged a plan above the best rate. */
+  overridden: number;
 }
 
 export interface ParkingRevenueReport {
@@ -87,9 +96,11 @@ export function buildParkingRevenueReport(
     totals: {
       exits: exits.length,
       collected: collected.toFixed(2),
+      nonCashCollected: sumFees(exits.filter((exit) => exit.paymentMethod !== PaymentMethod.CASH)).toFixed(2),
       billedMinutes,
       averageFee: average(collected, exits.length).toFixed(2),
       averageStayMinutes: exits.length === 0 ? 0 : Math.round(billedMinutes / exits.length),
+      overridden: countOverridden(exits),
     },
     breakdowns: {
       day: group(exits, collected, dayKey, 'key'),
@@ -163,6 +174,7 @@ interface Bucket {
   exits: number;
   collected: Prisma.Decimal;
   billedMinutes: number;
+  overridden: number;
 }
 
 function group(
@@ -181,10 +193,12 @@ function group(
       exits: 0,
       collected: ZERO,
       billedMinutes: 0,
+      overridden: 0,
     };
     bucket.exits += 1;
     bucket.collected = bucket.collected.plus(exit.feeAmount);
     bucket.billedMinutes += exit.billedMinutes;
+    if (exit.ratePlanOverridden) bucket.overridden += 1;
     buckets.set(key, bucket);
   }
 
@@ -198,6 +212,7 @@ function group(
       billedMinutes: bucket.billedMinutes,
       averageFee: average(bucket.collected, bucket.exits).toFixed(2),
       share: percentOf(bucket.collected, total),
+      overridden: bucket.overridden,
     }))
     .sort((a, b) =>
       order === 'key'
@@ -224,8 +239,16 @@ export interface ShiftCashRow {
   confirmedByName: string | null;
   expectedCash: string;
   declaredCash: string;
+  /** Declared less expected: what the attendant said against what the drawer should hold. */
   variance: string;
   state: ShiftVarianceState;
+  /** The cash the supervisor counted when verifying; null until verified, and on shifts confirmed before counting was recorded. */
+  receivedCash: string | null;
+  /** Received less declared; null when nothing was counted. */
+  receivedVariance: string | null;
+  verifyNote: string | null;
+  /** Exits paid through a payment destination: never part of expected cash. */
+  nonCashCollected: string;
   paidExits: number;
   note: string | null;
 }
@@ -260,6 +283,9 @@ export interface DeclaredShift {
   confirmedByName: string | null;
   expectedCash: Prisma.Decimal;
   declaredCash: Prisma.Decimal;
+  receivedCash: Prisma.Decimal | null;
+  verifyNote: string | null;
+  nonCashCollected: Prisma.Decimal;
   note: string | null;
   propertyId: string;
   propertyName: string;
@@ -331,6 +357,10 @@ function toShiftCashRow(shift: DeclaredShift): ShiftCashRow {
     declaredCash: shift.declaredCash.toFixed(2),
     variance: variance.toFixed(2),
     state: varianceState(variance),
+    receivedCash: shift.receivedCash?.toFixed(2) ?? null,
+    receivedVariance: shift.receivedCash?.minus(shift.declaredCash).toFixed(2) ?? null,
+    verifyNote: shift.verifyNote,
+    nonCashCollected: shift.nonCashCollected.toFixed(2),
     paidExits: shift.paidExits,
     note: shift.note,
   };
@@ -471,6 +501,10 @@ function groupVoidsByActor(rows: ParkingVoidRow[]): ParkingVoidActorRow[] {
 
 function sumFees(exits: PaidExit[]): Prisma.Decimal {
   return exits.reduce((sum, exit) => sum.plus(exit.feeAmount), ZERO);
+}
+
+function countOverridden(exits: PaidExit[]): number {
+  return exits.filter((exit) => exit.ratePlanOverridden).length;
 }
 
 function average(total: Prisma.Decimal, count: number): Prisma.Decimal {

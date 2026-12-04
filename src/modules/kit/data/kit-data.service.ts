@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import { AiService } from '../../../core/ai/ai.service';
 import { ChatMessage } from '../../../core/ai/ai.types';
+import type { Permission } from '../../../core/auth/permissions';
 import type { PropertyScope } from '../../../core/auth/property-scope';
 import { PrismaService } from '../../../core/database/prisma.service';
 import { withTenantContext } from '../../../core/database/tenant-context';
@@ -9,7 +10,7 @@ import { toDateOnly } from '../../reports/report-format.util';
 import { type KitResident, findResidentsNamed } from '../residents/resident-lookup';
 import { pickNamedResidents } from '../residents/resident-match.util';
 import { DataPlan, DocumentShape, dataPlanSchema, describePlan, pickedResidentsPrompt, planPrompt } from './data-plan';
-import { findDataset } from './dataset-catalog';
+import { canReadDataset, findDataset } from './dataset-catalog';
 import type { DatasetContext, DatasetResult, KitDataset } from './dataset.types';
 
 const PLAN_MAX_TOKENS = 400;
@@ -17,6 +18,8 @@ const PLAN_TIMEOUT_MS = 30_000;
 
 /** Params only Kit may set: the router names tenants in `search`, never by id. */
 const RESIDENT_PARAMS = ['search', 'residentId', 'residentIds'] as const;
+
+export const PARKING_ACCESS_DENIED = "You don't have access to parking data.";
 
 export interface PlanRequest {
   organizationId: string;
@@ -42,6 +45,7 @@ export interface ResidentTargetRequest {
 export interface ReadRequest extends PlanRequest, ResidentTargetRequest {
   limit: number;
   plan?: DataPlan;
+  permissions?: readonly Permission[];
 }
 
 /** Who a request is about. An empty list means it names nobody. */
@@ -51,12 +55,19 @@ export type ResidentTarget =
   | { kind: 'ambiguous'; search: string; candidates: KitResident[] }
   | { kind: 'unavailable'; reason: string };
 
+/**
+ * What a read came to. `unavailable` is only a query that errored: the router
+ * failing is `unplanned`, and a dataset Kit does not have is `unsupported`.
+ */
 export type KitReadOutcome =
   | { kind: 'records'; result: DatasetResult; shape: DocumentShape | null; residents: KitResident[] }
   | { kind: 'no_match'; search: string }
   | { kind: 'ambiguous'; search: string; candidates: KitResident[] }
   | { kind: 'no_records_needed'; shape: DocumentShape | null }
+  | { kind: 'unsupported'; dataset: string; shape: DocumentShape | null }
+  | { kind: 'unplanned'; reason: string }
   | { kind: 'off_topic' }
+  | { kind: 'forbidden' }
   | { kind: 'unavailable'; reason: string };
 
 export type KitPlanOutcome =
@@ -76,15 +87,20 @@ export class KitDataService {
     const routed: KitPlanOutcome = request.plan
       ? { ok: true, plan: request.plan }
       : await this.plan(request);
-    if (!routed.ok) return { kind: 'unavailable', reason: routed.reason };
+    if (!routed.ok) return { kind: 'unplanned', reason: routed.reason };
 
     const plan = routed.plan;
     if (plan.topic === 'off_topic') return { kind: 'off_topic' };
+    if (!canReadDataset(plan.dataset, request.permissions)) return { kind: 'forbidden' };
 
     const shape = plan.shape ?? null;
 
     const dataset = findDataset(plan.dataset);
-    if (!dataset) return { kind: 'no_records_needed', shape };
+    if (!dataset) {
+      return plan.dataset?.trim()
+        ? { kind: 'unsupported', dataset: plan.dataset.trim(), shape }
+        : { kind: 'no_records_needed', shape };
+    }
 
     const target = await this.targetResidents(plan, request);
     if (target.kind !== 'residents') return target;

@@ -11,7 +11,7 @@ export class ParkingTerminalsController {
   constructor(private readonly parkingTerminalsService: ParkingTerminalsService) {}
 
   @Post()
-  @RequirePermission('parking_setup:manage')
+  @RequirePermission('parking_terminals:manage')
   async createParkingTerminal(@Body() body: CreateParkingTerminalDTO): Promise<ParkingTerminalResponse> {
     return this.parkingTerminalsService.createParkingTerminal(body);
   }
@@ -25,7 +25,7 @@ export class ParkingTerminalsController {
   }
 
   @Patch(':id')
-  @RequirePermission('parking_setup:manage')
+  @RequirePermission('parking_terminals:manage')
   async updateParkingTerminal(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateParkingTerminalDTO,
@@ -34,7 +34,7 @@ export class ParkingTerminalsController {
   }
 
   @Delete(':id')
-  @RequirePermission('parking_setup:manage')
+  @RequirePermission('parking_terminals:manage')
   async deleteParkingTerminal(@Param('id', ParseUUIDPipe) id: string): Promise<ParkingTerminalResponse> {
     return this.parkingTerminalsService.deleteParkingTerminal(id);
   }

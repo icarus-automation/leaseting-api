@@ -1,5 +1,6 @@
 import { AuditAction, AuditTargetType, ChargeItemSystemKey } from '@prisma/client';
 
+import { MAX_SEARCH_TERMS } from '../../common/utils/text-search.util';
 import { fastParse } from '../kit/query/fast-path';
 import { gridGrammar } from '../kit/query/grid-catalog';
 import type { GridReferences } from '../kit/query/grid-query.types';
@@ -10,6 +11,10 @@ import {
   auditEntryMatchesTerm,
   auditTargetTypesMatching,
   auditTermWhere,
+  containsLikePattern,
+  MAX_SNAPSHOT_MATCHES,
+  snapshotMatchSql,
+  snapshotNeedle,
   type AuditSearchEntry,
 } from './audit-search';
 
@@ -32,6 +37,14 @@ const dailyRateEdit: AuditSearchEntry = {
   ...hourlyRateEdit,
   targetLabel: 'Daily',
   after: { name: 'Daily', rates: 'Updated' },
+};
+
+const rateOverride: AuditSearchEntry = {
+  action: AuditAction.PARKING_RATE_OVERRIDDEN,
+  targetType: AuditTargetType.PARKING_SESSION,
+  targetLabel: 'ABC 123 · A3KD9MPQ',
+  before: { ratePlan: 'Daily', fee: '1200.00' },
+  after: { ratePlan: 'Hourly', fee: '3500.00' },
 };
 
 const parkingPassEnded: AuditSearchEntry = {
@@ -108,21 +121,46 @@ describe('audit text and entity matching', () => {
     expect(auditEntryMatchesSearch(String(filters.q), hourlyRateEdit)).toBe(true);
     expect(auditEntryMatchesSearch(String(filters.q), dailyRateEdit)).toBe(true);
     expect(auditEntryMatchesSearch(String(filters.q), parkingPassEnded)).toBe(false);
+    // The word alone also finds a rate override at the gate; the settings area keeps it out of plan changes.
     expect(auditActionsMatching('rate')).toEqual([
       AuditAction.RATE_PLAN_CREATED,
       AuditAction.RATE_PLAN_EDITED,
       AuditAction.RATE_PLAN_ARCHIVED,
+      AuditAction.RATE_PLAN_DELETED,
+      AuditAction.PARKING_RATE_OVERRIDDEN,
     ]);
+    expect(actionsForArea('settings')).not.toContain(rateOverride.action);
+    expect(auditEntryMatchesSearch('rate', rateOverride)).toBe(true);
     expect(auditTargetTypesMatching('rate')).toEqual([AuditTargetType.RATE_PLAN]);
     expect(auditTermWhere('rate')).toEqual({
       OR: [
         { targetLabel: { contains: 'rate', mode: 'insensitive' } },
         { action: { in: auditActionsMatching('rate') } },
         { targetType: { in: auditTargetTypesMatching('rate') } },
-        { before: { string_contains: 'rate', mode: 'insensitive' } },
-        { after: { string_contains: 'rate', mode: 'insensitive' } },
       ],
     });
+  });
+
+  it('finds the plan switch at Vehicle Out by "override", in any form', () => {
+    for (const word of ['override', 'overrides', 'overridden', 'overrode', 'overriding', 'OVERRIDE']) {
+      expect(auditActionsMatching(word)).toEqual([AuditAction.PARKING_RATE_OVERRIDDEN]);
+      expect(auditEntryMatchesSearch(word, rateOverride)).toBe(true);
+    }
+    expect(auditEntryMatchesSearch('override', hourlyRateEdit)).toBe(false);
+    expect(auditEntryMatchesSearch('override', parkingPassEnded)).toBe(false);
+    // "over" is a word on its own, not a stem of "overridden".
+    expect(auditActionsMatching('over')).toEqual([]);
+  });
+
+  it('reads override questions as the gate override action, not a rate plan edit', () => {
+    const override = { area: 'parking', action: AuditAction.PARKING_RATE_OVERRIDDEN };
+
+    expect(filtersFor('override')).toEqual(override);
+    expect(filtersFor('rate plan overrides')).toEqual(override);
+    expect(filtersFor('which attendants switched plans at vehicle out')).toEqual(override);
+    expect(filtersFor('best rate overridden at the exit')).toEqual(override);
+    expect(filtersFor('overrides by Ana')).toEqual({ ...override, actor: 'ana' });
+    expect(actionsForArea('parking')).toContain(AuditAction.PARKING_RATE_OVERRIDDEN);
   });
 
   it('matches a void by the action and by the snapshot word', () => {
@@ -137,8 +175,6 @@ describe('audit text and entity matching', () => {
       OR: [
         { targetLabel: { contains: 'void', mode: 'insensitive' } },
         { action: { in: [AuditAction.PAYMENT_VOIDED] } },
-        { before: { string_contains: 'void', mode: 'insensitive' } },
-        { after: { string_contains: 'void', mode: 'insensitive' } },
       ],
     });
   });
@@ -177,10 +213,56 @@ describe('audit text and entity matching', () => {
     expect(auditTermWhere('20')).toEqual({
       OR: [
         { targetLabel: { contains: '20', mode: 'insensitive' } },
-        { before: { string_contains: '20', mode: 'insensitive' } },
-        { after: { string_contains: '20', mode: 'insensitive' } },
       ],
     });
+  });
+
+  it('matches the snapshot through the ids the SQL search found', () => {
+    expect(auditTermWhere('rates', ['event-2', 'event-1'])).toEqual({
+      OR: [
+        { targetLabel: { contains: 'rate', mode: 'insensitive' } },
+        { action: { in: auditActionsMatching('rate') } },
+        { targetType: { in: auditTargetTypesMatching('rate') } },
+        { id: { in: ['event-2', 'event-1'] } },
+      ],
+    });
+    // Never a Prisma Json filter: on jsonb those emit lower(jsonb), which Postgres rejects.
+    expect(JSON.stringify(auditTermWhere('hourly', ['event-1']))).not.toMatch(/before|after|string_contains/);
+  });
+
+  it('ignores snapshot ids for a word too short to search the snapshot', () => {
+    expect(auditTermWhere('car', ['event-1'])).toEqual({
+      OR: [{ targetLabel: { contains: 'car', mode: 'insensitive' } }],
+    });
+  });
+
+  it('searches the snapshot for words of four letters or more, and for numbers', () => {
+    expect(snapshotNeedle('  Hourly ')).toBe('hourly');
+    expect(snapshotNeedle('Rates')).toBe('rate');
+    expect(snapshotNeedle('20')).toBe('20');
+    expect(snapshotNeedle('car')).toBeNull();
+    expect(snapshotNeedle('   ')).toBeNull();
+  });
+
+  it('casts both snapshots to text and searches them case-insensitively', () => {
+    const sql = snapshotMatchSql('org-1', 'hourly');
+
+    expect(sql.text.replace(/\s+/g, ' ')).toContain(
+      '"organization_id" = $1 AND ("before"::text ILIKE $2 OR "after"::text ILIKE $3)',
+    );
+    expect(sql.text).toContain('ORDER BY "created_at" DESC, "id" DESC');
+    expect(sql.values).toEqual(['org-1', '%hourly%', '%hourly%', MAX_SNAPSHOT_MATCHES]);
+  });
+
+  it('takes LIKE wildcards in a word literally', () => {
+    expect(containsLikePattern('50%')).toBe('%50\\%%');
+    expect(containsLikePattern('late_fee')).toBe('%late\\_fee%');
+    expect(containsLikePattern('a\\b')).toBe('%a\\\\b%');
+    expect(snapshotMatchSql('org-1', '100%').values[1]).toBe('%100\\%%');
+  });
+
+  it('keeps every word at the snapshot cap under the Postgres bind limit', () => {
+    expect(MAX_SEARCH_TERMS * MAX_SNAPSHOT_MATCHES).toBeLessThan(32_766);
   });
 
   it('reads staff actions by name and date as the actor and the day', () => {

@@ -57,10 +57,18 @@ const RATE_PLAN_QUERY = /\b(?:rate\s+plans?|hourly\s+rates?|per\s+hour)\b/i;
 
 const VOID_WORD = /\bvoid(?:ed|ing|s)?\b/i;
 
+/**
+ * An attendant charging another plan than the best rate at Vehicle Out: the
+ * log names it PARKING_RATE_OVERRIDDEN, which no stored word says as "override".
+ */
+const OVERRIDE_QUERY =
+  /\b(?:overrid(?:e|es|den|ing)|overrode|(?:rate|plan)\s+switch(?:es|ed)?|switch(?:ed|es|ing)?\s+(?:the\s+)?(?:rate\s+)?plans?)\b/i;
+
 /** Words that are not a second person when "what did Maria …" is read. */
 const NOT_A_NAME = new Set([
-  'about', 'action', 'actions', 'activity', 'car', 'cars', 'come', 'document', 'documents', 'done',
-  'edit', 'edited', 'edits', 'entry', 'entries', 'hour', 'hours', 'hourly', 'how', 'invitation',
+  'about', 'action', 'actions', 'activity', 'attendant', 'attendants', 'car', 'cars', 'come', 'document',
+  'documents', 'done', 'edit', 'edited', 'edits', 'entry', 'entries', 'exit', 'exits', 'gate', 'hour', 'hours',
+  'hourly', 'how', 'invitation', 'override', 'overrides', 'overridden', 'overrode', 'switch', 'switched',
   'invitations', 'invite', 'invites', 'member', 'members', 'onboarding', 'parking', 'pass', 'passes',
   'per', 'permission', 'permissions', 'plan', 'plans', 'property', 'properties', 'rate', 'rates',
   'regarding', 'repair', 'repairs', 'role', 'roles', 'setting', 'settings', 'staff', 'take', 'team',
@@ -102,8 +110,10 @@ export function parseSoa(state: ParseState, today: Date): void {
 export function parseAuditEvents(state: ParseState, today: Date, filler: ReadonlySet<string>): void {
   matchAuditWhen(state, today);
 
-  const aboutRatePlan = parseRatePlanQuery(state);
-  if (!aboutRatePlan) {
+  // Before the rate plan words: "rate plan overrides" are gate exits, not plan edits.
+  const aboutOverride = parseOverrideQuery(state);
+  const aboutRatePlan = !aboutOverride && parseRatePlanQuery(state);
+  if (!aboutOverride && !aboutRatePlan) {
     parseVoidQuery(state);
     if (!state.raw.action) parseRoleQuery(state);
   }
@@ -153,6 +163,19 @@ function parseRatePlanQuery(state: ParseState): boolean {
   blankAll(state, /\b(?:pesos?|php)\b/i);
   blankAll(state, /\bstaff\b/i);
   blankAll(state, /\b\d{1,3}(?:,\d{3})*(?:\.\d+)?\b/);
+  return true;
+}
+
+function parseOverrideQuery(state: ParseState): boolean {
+  if (!has(state, OVERRIDE_QUERY)) return false;
+  state.raw.action = AuditAction.PARKING_RATE_OVERRIDDEN;
+  state.raw.area = 'parking';
+
+  blankAll(state, OVERRIDE_QUERY);
+  blankAll(state, /\bvehicle\s+out\b/i);
+  blankAll(state, /\b(?:best\s+)?rates?\b/i);
+  blankAll(state, /\bplans?\b/i);
+  blankAll(state, /\b(?:parking|exits?|gate|terminals?|attendants?)\b/i);
   return true;
 }
 

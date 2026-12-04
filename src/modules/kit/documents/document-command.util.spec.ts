@@ -1,6 +1,16 @@
-import { detectExplicitFormat, parseDocumentCommand, toFileStem } from './document-command.util';
+import { detectExplicitFormat, parseDocumentCommand, requestsFile, toFileStem } from './document-command.util';
 
 describe('document-command.util', () => {
+  it.each(['Make that a PDF', 'A PDF please', 'Export overdue bills to Excel', 'Give me a version I can download'])(
+    'recognizes the file request in %p',
+    (instruction) => expect(requestsFile(instruction)).toBe(true),
+  );
+
+  it.each(['Write a notice to tenants about water interruption', 'Draft a letter about the PDF form'])(
+    'keeps %p as text',
+    (instruction) => expect(requestsFile(instruction)).toBe(false),
+  );
+
   describe('parseDocumentCommand', () => {
     it('ignores ordinary chat', () => {
       expect(parseDocumentCommand('How do I record a partial payment?')).toBeNull();

@@ -162,6 +162,8 @@ export interface ParkingPassCardResponse {
 const DUPLICATE_PLATE = 'This plate already has a pass at this property.';
 const PASS_ENDED = 'This pass has ended.';
 const CARD_ON_ANOTHER_PASS = 'This card is already on another pass.';
+const archivedTypeMessage = (name: string) =>
+  `${name} is archived, so it has no monthly pass. Restore it in Vehicle types first.`;
 /** The month's money sits on its bill's payments, and bills have no credit or adjustment yet. */
 export const BILL_PAID_REFUND_UNSUPPORTED = {
   error: 'Conflict',
@@ -243,8 +245,9 @@ export class ParkingPassesService {
     await this.requireProperty(propertyId);
     const [settings, prices] = await Promise.all([
       this.tenantPrisma.client.parkingPassSettings.findUnique({ where: { propertyId } }),
+      // An archived type is not sold; its stored price stays for a restore.
       this.tenantPrisma.client.parkingPassPrice.findMany({
-        where: { propertyId },
+        where: { propertyId, vehicleType: { isArchived: false } },
         include: { vehicleType: { select: { name: true } } },
         orderBy: { vehicleType: { name: 'asc' } },
       }),
@@ -272,9 +275,11 @@ export class ParkingPassesService {
     if (typeIds.length > 0) {
       const found = await this.tenantPrisma.client.vehicleType.findMany({
         where: { id: { in: typeIds } },
-        select: { id: true },
+        select: { id: true, name: true, isArchived: true },
       });
       if (found.length !== typeIds.length) throw new NotFoundException('Vehicle type not found');
+      const archived = found.find((type) => type.isArchived);
+      if (archived) throw new BadRequestException(archivedTypeMessage(archived.name));
     }
 
     await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
@@ -283,7 +288,7 @@ export class ParkingPassesService {
         create: { organizationId: this.tenantPrisma.organizationId, propertyId, graceDays: body.graceDays },
         update: { graceDays: body.graceDays },
       });
-      await tx.parkingPassPrice.deleteMany({ where: { propertyId } });
+      await tx.parkingPassPrice.deleteMany({ where: { propertyId, vehicleType: { isArchived: false } } });
       if (body.prices.length > 0) {
         await tx.parkingPassPrice.createMany({
           data: body.prices.map((price) => ({
@@ -358,6 +363,7 @@ export class ParkingPassesService {
     await this.requireProperty(body.propertyId);
     const plateKey = this.requirePlateKey(body.plate);
     const holder = await this.resolveHolder(body);
+    await this.requireLiveVehicleType(body.vehicleTypeId);
     const amount = await this.requirePrice(body.propertyId, body.vehicleTypeId);
     const collected = await this.collectPayment(actor, body.propertyId, body);
     const period = firstPassPeriod(today);
@@ -693,6 +699,16 @@ export class ParkingPassesService {
     if (!pass) throw new NotFoundException('Parking pass not found');
     await this.propertyScope.assertProperty(pass.propertyId);
     return pass;
+  }
+
+  /** A new pass is never sold for an archived type. Passes already sold keep renewing at their price. */
+  private async requireLiveVehicleType(vehicleTypeId: string): Promise<void> {
+    const vehicleType = await this.tenantPrisma.client.vehicleType.findFirst({
+      where: { id: vehicleTypeId },
+      select: { name: true, isArchived: true },
+    });
+    if (!vehicleType) throw new NotFoundException('Vehicle type not found');
+    if (vehicleType.isArchived) throw new BadRequestException(archivedTypeMessage(vehicleType.name));
   }
 
   private async requirePrice(propertyId: string, vehicleTypeId: string): Promise<Prisma.Decimal> {

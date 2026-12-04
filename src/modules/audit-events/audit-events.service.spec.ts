@@ -9,13 +9,19 @@ import { AuditEventsController } from './audit-events.controller';
 import { AuditEventsService } from './audit-events.service';
 
 describe('AuditEventsService', () => {
-  const client = { auditEvent: { findMany: jest.fn(), count: jest.fn() } };
+  const client = {
+    auditEvent: { findMany: jest.fn(), count: jest.fn() },
+    $executeRaw: jest.fn(() => 'set-config'),
+    $queryRaw: jest.fn<{ id: string }[], [Prisma.Sql]>(() => []),
+    $transaction: jest.fn((batch: unknown[]) => Promise.resolve(batch)),
+  };
   const service = new AuditEventsService({ organizationId: 'org-1', client } as never);
 
   beforeEach(() => {
     jest.clearAllMocks();
     client.auditEvent.findMany.mockResolvedValue([]);
     client.auditEvent.count.mockResolvedValue(0);
+    client.$queryRaw.mockReturnValue([]);
   });
 
   it("writes the event with the change's own transaction client", async () => {
@@ -212,6 +218,8 @@ describe('AuditEventsService', () => {
               'PARKING_PASS_REFUNDED',
               'PARKING_PASS_CARD_LINKED',
               'PARKING_PASS_CARD_UNLINKED',
+              'PARKING_RATE_OVERRIDDEN',
+              'PARKING_SHIFT_VERIFIED',
             ],
           },
         },
@@ -234,7 +242,7 @@ describe('AuditEventsService', () => {
           where: {
             organizationId: 'org-1',
             propertyId: 'p-harbor',
-            AND: [{ AND: [auditTermWhere('harbor')] }],
+            AND: [{ AND: [auditTermWhere('harbor', [])] }],
           },
         }),
       );
@@ -247,9 +255,47 @@ describe('AuditEventsService', () => {
         expect.objectContaining({
           where: {
             organizationId: 'org-1',
-            AND: [{ AND: [auditTermWhere('hourly'), auditTermWhere('rate')] }],
+            AND: [{ AND: [auditTermWhere('hourly', []), auditTermWhere('rate', [])] }],
           },
         }),
+      );
+    });
+
+    it('searches the snapshots in SQL inside the organization, and matches the ids it finds', async () => {
+      client.$queryRaw.mockImplementation((sql) =>
+        sql.values.includes('%hourly%') ? [{ id: 'event-9' }, { id: 'event-4' }] : [],
+      );
+
+      await service.getAuditEvents({ page: 1, limit: 20, area: 'settings', q: 'hourly rates' });
+
+      const [batch] = client.$transaction.mock.calls[0] as [unknown[]];
+      expect(batch).toHaveLength(3);
+      expect(client.$executeRaw.mock.calls[0]).toEqual([
+        expect.arrayContaining([expect.stringContaining("set_config('app.current_org_id'")]),
+        'org-1',
+      ]);
+      expect(client.$queryRaw.mock.calls.map(([sql]) => sql.values.slice(0, 2))).toEqual([
+        ['org-1', '%hourly%'],
+        ['org-1', '%rate%'],
+      ]);
+      expect(client.auditEvent.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            organizationId: 'org-1',
+            action: { in: expect.arrayContaining([AuditAction.RATE_PLAN_EDITED]) },
+            AND: [{ AND: [auditTermWhere('hourly', ['event-9', 'event-4']), auditTermWhere('rates', [])] }],
+          },
+        }),
+      );
+    });
+
+    it('skips the snapshot query for short words and actor-only searches', async () => {
+      await service.getAuditEvents({ page: 1, limit: 10, q: 'car' });
+      await service.getAuditEvents({ page: 1, limit: 10, actor: 'maria santos' });
+
+      expect(client.$transaction).not.toHaveBeenCalled();
+      expect(client.auditEvent.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({ where: expect.not.objectContaining({ id: expect.anything() }) }),
       );
     });
 

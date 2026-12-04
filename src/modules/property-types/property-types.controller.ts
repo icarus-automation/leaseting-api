@@ -13,7 +13,7 @@ export class PropertyTypesController {
   constructor(private readonly propertyTypesService: PropertyTypesService) {}
 
   @Post()
-  @RequirePermission('settings:manage')
+  @RequirePermission('property_types:manage')
   async createPropertyType(
     @Body() body: CreatePropertyTypeDTO,
     @Session() session: UserSession,
@@ -28,7 +28,7 @@ export class PropertyTypesController {
   }
 
   @Patch(':id')
-  @RequirePermission('settings:manage')
+  @RequirePermission('property_types:manage')
   async updatePropertyType(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdatePropertyTypeDTO,
@@ -38,7 +38,7 @@ export class PropertyTypesController {
   }
 
   @Delete(':id')
-  @RequirePermission('settings:manage')
+  @RequirePermission('property_types:manage')
   async archivePropertyType(
     @Param('id', ParseUUIDPipe) id: string,
     @Session() session: UserSession,
@@ -47,7 +47,7 @@ export class PropertyTypesController {
   }
 
   @Post(':id/restore')
-  @RequirePermission('settings:manage')
+  @RequirePermission('property_types:manage')
   async restorePropertyType(@Param('id', ParseUUIDPipe) id: string): Promise<PropertyTypeResponse> {
     return this.propertyTypesService.restorePropertyType(id);
   }

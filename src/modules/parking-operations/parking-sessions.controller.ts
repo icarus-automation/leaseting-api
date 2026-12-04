@@ -3,6 +3,7 @@ import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { AllowAudience } from '../../core/auth/allow-audience.decorator';
+import { toAuditActor } from '../members/member-records';
 import { CreateParkingSessionDTO } from './dto/create-parking-session.dto';
 import { ExitParkingSessionDTO } from './dto/exit-parking-session.dto';
 import { FilterParkingSessionsDTO } from './dto/filter-parking-sessions.dto';
@@ -52,6 +53,6 @@ export class ParkingSessionsController {
     @Body() body: ExitParkingSessionDTO,
     @Session() session: UserSession,
   ): Promise<ParkingSessionResponse> {
-    return this.sessions.payExit(id, body, session.user.id);
+    return this.sessions.payExit(id, body, toAuditActor(session));
   }
 }

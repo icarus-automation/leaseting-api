@@ -14,22 +14,33 @@ import { OrganizationMemberRole, PARKING_ATTENDANT_ROLE, RESIDENT_ROLE } from '.
 export const PERMISSION_STATEMENT = {
   properties: ['view', 'manage'],
   units: ['view', 'manage'],
+  property_types: ['manage'],
   residents: ['view', 'manage', 'manage_access', 'view_documents'],
   leases: ['view', 'manage'],
   bills: ['view', 'manage'],
   soa: ['view', 'manage'],
+  billing_setup: ['manage'],
   payments: ['view', 'record', 'void'],
   payment_submissions: ['view', 'review'],
   payment_destinations: ['manage'],
   maintenance_requests: ['view', 'manage'],
-  parking: ['view', 'void', 'confirm_shift'],
+  parking: ['view', 'void'],
+  parking_shifts: ['verify'],
   parking_passes: ['sell', 'administer'],
-  parking_setup: ['manage'],
+  parking_rates: ['manage'],
+  parking_terminals: ['manage'],
   parking_attendants: ['manage'],
-  reports: ['view'],
+  reports: [
+    'view_collections',
+    'view_aging',
+    'view_occupancy',
+    'view_delinquency',
+    'view_revenue',
+    'view_deposits',
+    'view_parking',
+  ],
   kit: ['use'],
   organization: ['view', 'update'],
-  settings: ['manage'],
   members: ['view', 'invite', 'update', 'deactivate'],
   roles: ['view', 'manage'],
   audit_log: ['view'],
@@ -96,7 +107,7 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
   'properties:manage': {
     group: 'properties',
     label: 'Manage properties',
-    description: 'Add, edit, and archive properties and their floors.',
+    description: 'Add, edit, archive, and restore properties and their floors.',
     scopable: true,
     grantable: true,
   },
@@ -110,8 +121,15 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
   'units:manage': {
     group: 'properties',
     label: 'Manage units',
-    description: 'Add, edit, and archive units.',
+    description: 'Add, edit, archive, and restore units.',
     scopable: true,
+    grantable: true,
+  },
+  'property_types:manage': {
+    group: 'properties',
+    label: 'Manage property types',
+    description: 'Add, edit, archive, and restore the property types used when adding a property.',
+    scopable: false,
     grantable: true,
   },
   'residents:view': {
@@ -186,6 +204,13 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
     scopable: true,
     grantable: true,
   },
+  'billing_setup:manage': {
+    group: 'billing',
+    label: 'Manage charge items and late fees',
+    description: 'Add, edit, archive, and restore charge items, and change the default late fee rule.',
+    scopable: false,
+    grantable: true,
+  },
   'payments:view': {
     group: 'payments',
     label: 'View payments',
@@ -256,10 +281,11 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
     scopable: true,
     grantable: true,
   },
-  'parking:confirm_shift': {
+  'parking_shifts:verify': {
     group: 'parking',
-    label: 'Confirm parking shifts',
-    description: 'Confirm the cash an attendant declared at the end of a shift.',
+    label: 'Verify shift cash',
+    description:
+      'Count the cash an attendant hands over at the end of a shift and record it against what they declared. A verified shift is final.',
     scopable: true,
     grantable: true,
   },
@@ -277,10 +303,17 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
     scopable: true,
     grantable: true,
   },
-  'parking_setup:manage': {
+  'parking_rates:manage': {
     group: 'parking',
-    label: 'Manage parking setup',
-    description: 'Edit rate plans, vehicle types, parking rules, and terminals.',
+    label: 'Manage parking rates',
+    description: 'Edit rate plans, vehicle types, parking rules, and monthly pass prices.',
+    scopable: false,
+    grantable: true,
+  },
+  'parking_terminals:manage': {
+    group: 'parking',
+    label: 'Manage parking terminals',
+    description: 'Add, rename, and remove the terminals attendants sign in on.',
     scopable: false,
     grantable: true,
   },
@@ -291,10 +324,52 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
     scopable: false,
     grantable: true,
   },
-  'reports:view': {
+  'reports:view_collections': {
     group: 'insights',
-    label: 'View reports',
-    description: 'See collections, aging, occupancy, delinquency, revenue, and parking reports.',
+    label: 'View collections report',
+    description: 'See what was billed and collected each month.',
+    scopable: true,
+    grantable: true,
+  },
+  'reports:view_aging': {
+    group: 'insights',
+    label: 'View aging reports',
+    description: 'See AR aging and the unpaid bills list, by days overdue.',
+    scopable: true,
+    grantable: true,
+  },
+  'reports:view_occupancy': {
+    group: 'insights',
+    label: 'View occupancy report',
+    description: 'See occupied and vacant units per property.',
+    scopable: true,
+    grantable: true,
+  },
+  'reports:view_delinquency': {
+    group: 'insights',
+    label: 'View delinquency report',
+    description: 'See tenants with repeat overdue bills, and the reminders already sent.',
+    scopable: true,
+    grantable: true,
+  },
+  'reports:view_revenue': {
+    group: 'insights',
+    label: 'View revenue by tenant',
+    description: 'See charges and payments in a period, grouped by tenant.',
+    scopable: true,
+    grantable: true,
+  },
+  'reports:view_deposits': {
+    group: 'insights',
+    label: 'View deposits held',
+    description: 'See refundable deposits still held, per tenant and lease.',
+    scopable: true,
+    grantable: true,
+  },
+  'reports:view_parking': {
+    group: 'insights',
+    label: 'View parking reports',
+    description: 'See parking revenue, shift cash variance, voided stays, and monthly pass reports.',
     scopable: true,
     grantable: true,
   },
@@ -316,13 +391,6 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
     group: 'organization',
     label: 'Edit organization profile',
     description: 'Change the company name, address, contact email, and logo, and publish a new privacy notice.',
-    scopable: false,
-    grantable: true,
-  },
-  'settings:manage': {
-    group: 'organization',
-    label: 'Manage settings',
-    description: 'Edit charge items, property types, and the late fee rule.',
     scopable: false,
     grantable: true,
   },
@@ -377,16 +445,21 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
   },
 };
 
+/** Every report code. A page or link for the Reports area opens with any one of them. */
+export const REPORT_PERMISSIONS = ALL_PERMISSIONS.filter((code) => code.startsWith('reports:'));
+
 /**
  * Exactly what a `member` reached through `@OrgRoles` before permissions,
  * plus `roles:view` for the catalog. Listed, not derived, so a new permission
- * starts as owner and admin only.
+ * starts as owner and admin only. A code split into finer ones (reports:view,
+ * settings:manage, parking_setup:manage) left every one of its parts here.
  */
 const MEMBER_PERMISSIONS: readonly Permission[] = [
   'properties:view',
   'properties:manage',
   'units:view',
   'units:manage',
+  'property_types:manage',
   'residents:view',
   'residents:manage',
   'leases:view',
@@ -395,16 +468,17 @@ const MEMBER_PERMISSIONS: readonly Permission[] = [
   'bills:manage',
   'soa:view',
   'soa:manage',
+  'billing_setup:manage',
   'payments:view',
   'payment_submissions:view',
   'maintenance_requests:view',
   'maintenance_requests:manage',
   'parking:view',
-  'parking_setup:manage',
-  'reports:view',
+  'parking_rates:manage',
+  'parking_terminals:manage',
+  ...REPORT_PERMISSIONS,
   'kit:use',
   'organization:view',
-  'settings:manage',
   'members:view',
   'roles:view',
 ];
@@ -485,7 +559,7 @@ export const ROLE_METADATA: Record<OrganizationMemberRole, { label: string; desc
   member: {
     label: 'Member',
     description:
-      'Day-to-day work. Recording, approving, and voiding payments, payment destinations, parking voids and shift confirmations, app logins, the team, and the organization profile stay with owners and admins.',
+      'Day-to-day work. Recording, approving, and voiding payments, payment destinations, parking voids, shift cash verification, app logins, the team, and the organization profile stay with owners and admins.',
   },
   [RESIDENT_ROLE]: { label: 'Resident', description: 'Residence Care app only. Cannot be given to staff.' },
   [PARKING_ATTENDANT_ROLE]: {

@@ -9,6 +9,18 @@ const PDF_PATTERN = /\bpdf\b/i;
 const XLSX_PATTERN =
   /\b(?:excel|xlsx?|spread\s?sheets?|workbooks?|worksheets?|(?<!\b(?:balance|fact|spec|cover|term|tear|cheat)\s)sheets?)\b/i;
 
+const FILE_KIND = String.raw`(?:pdf|excel|xlsx?|spread\s?sheets?|workbooks?|worksheets?|files?)`;
+const ARTICLE = String.raw`(?:(?:an?|the)\s+)?`;
+const EXPLICIT_FILE_REQUEST = new RegExp(
+  [
+    String.raw`^\s*(?:please\s+)?(?:${ARTICLE}${FILE_KIND}|export|download)\b`,
+    String.raw`\b(?:as|into|in|to)\s+${ARTICLE}${FILE_KIND}\b`,
+    String.raw`\b(?:make|create|generate|build|attach|send|give|save|want|need)\s+(?:(?:me|it|that|this)\s+)?${ARTICLE}${FILE_KIND}\b`,
+    String.raw`\b(?:(?:can|for|to)\s+download|downloadable)\b`,
+  ].join('|'),
+  'i',
+);
+
 export interface DocumentCommand {
   instruction: string;
   explicitFormat: KitDocumentFormat | null;
@@ -20,6 +32,10 @@ export function parseDocumentCommand(content: string): DocumentCommand | null {
 
   const instruction = trimmed.replace(COMMAND_PATTERN, '').trim();
   return { instruction, explicitFormat: detectExplicitFormat(mentionsAsText(instruction)) };
+}
+
+export function requestsFile(instruction: string): boolean {
+  return EXPLICIT_FILE_REQUEST.test(instruction);
 }
 
 export function detectExplicitFormat(instruction: string): KitDocumentFormat | null {

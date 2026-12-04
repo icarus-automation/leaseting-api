@@ -9,15 +9,17 @@ import { PropertyScopeService } from '../../../core/auth/property-scope.service'
 import { PrismaService } from '../../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../../core/database/tenant-context';
 import { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
+import { canReadDataset, datasetTitles } from '../data/dataset-catalog';
 import { buildDigest } from '../data/dataset-digest.util';
 import type { DataPlan } from '../data/data-plan';
 import type { KitEntity } from '../data/kit-entity';
-import { KitDataService, type KitReadOutcome, type ResidentTarget } from '../data/kit-data.service';
+import { KitDataService, PARKING_ACCESS_DENIED, type KitReadOutcome, type ResidentTarget } from '../data/kit-data.service';
 import { CHAT_ROW_LIMIT } from '../data/row-limits.const';
 import {
   type DocumentCommand,
   detectExplicitFormat,
   parseDocumentCommand,
+  requestsFile,
 } from '../documents/document-command.util';
 import {
   DOCUMENT_SELECT,
@@ -35,7 +37,9 @@ import { type KitAppPage, appPagesFor } from './kit-app-pages';
 import type { KitMessageDTO } from './kit-chat.dto';
 import {
   CHAT_SYSTEM_PROMPT,
+  type RecordsGap,
   guideContext,
+  noRecordsContext,
   recordsContext,
   residentsContext,
   sourcesContext,
@@ -53,6 +57,7 @@ import {
   type ReplyLanguage,
   ambiguousReply,
   knownDataAsk,
+  knownReplyRows,
   knownStaticReply,
   noMatchReply,
   offTopicReply,
@@ -62,7 +67,8 @@ import {
   unavailableReply,
 } from './kit-known-ask';
 import type { KitStreamEmit } from './kit-chat-stream';
-import { readEntities, replyEntities } from './kit-entities.util';
+import { type ReplyUse, readEntities, replyEntities } from './kit-entities.util';
+import { rowsUsedByReply } from './kit-reply-rows.util';
 
 const HISTORY_LIMIT = 20;
 
@@ -215,7 +221,7 @@ export class KitChatService {
   async startConversation(author: KitChatAuthor, body: KitMessageDTO): Promise<KitConversationDetail> {
     const ask = await this.prepareUserAsk(body);
     const organizationId = this.tenantPrisma.organizationId;
-    const plan = await this.planAsk(organizationId, ask, NO_HISTORY);
+    const plan = await this.planAsk(organizationId, ask, NO_HISTORY, author.permissions);
     const greeting = openingGreeting(author.name);
     if (plan.mode === 'document') return this.startWithDocument(author, ask, plan, NO_HISTORY, greeting);
 
@@ -234,7 +240,7 @@ export class KitChatService {
   ): Promise<void> {
     const ask = await this.prepareUserAsk(body);
     const organizationId = this.tenantPrisma.organizationId;
-    const plan = await this.planAsk(organizationId, ask, NO_HISTORY);
+    const plan = await this.planAsk(organizationId, ask, NO_HISTORY, author.permissions);
     const greeting = openingGreeting(author.name);
     if (plan.mode === 'document') {
       emit({ event: 'started', data: { status: 'started', mode: 'document' } });
@@ -270,7 +276,7 @@ export class KitChatService {
     const ask = await this.prepareUserAsk(body);
     const history = await this.historyFor(conversationId, author.id);
     const organizationId = this.tenantPrisma.organizationId;
-    const plan = await this.planAsk(organizationId, ask, history);
+    const plan = await this.planAsk(organizationId, ask, history, author.permissions);
     if (plan.mode === 'document') {
       const [first] = await this.sendWithDocument(conversationId, author, ask, plan, history);
       return first;
@@ -293,7 +299,7 @@ export class KitChatService {
     const ask = await this.prepareUserAsk(body);
     const history = await this.historyFor(conversationId, author.id);
     const organizationId = this.tenantPrisma.organizationId;
-    const plan = await this.planAsk(organizationId, ask, history);
+    const plan = await this.planAsk(organizationId, ask, history, author.permissions);
     if (plan.mode === 'document') {
       emit({
         event: 'started',
@@ -337,7 +343,7 @@ export class KitChatService {
     if (!command) throw new BadRequestException(EMPTY_COMMAND_HINT);
 
     const history = await this.historyFor(source.conversationId, author.id);
-    const plan = await this.planDocument(organizationId, ask, history, command);
+    const plan = await this.planDocument(organizationId, ask, history, command, author.permissions);
     if (plan.mode === 'reply') {
       return this.saveSentMessage(source.conversationId, ask, resolveReply(plan.reply, plan, author));
     }
@@ -364,9 +370,14 @@ export class KitChatService {
     return ask;
   }
 
-  private async planAsk(organizationId: string, ask: KitAsk, history: KitHistory): Promise<KitAskPlan> {
+  private async planAsk(
+    organizationId: string,
+    ask: KitAsk,
+    history: KitHistory,
+    permissions?: readonly Permission[],
+  ): Promise<KitAskPlan> {
     const command = parseDocumentCommand(ask.content);
-    if (command) return this.planDocument(organizationId, ask, history, command);
+    if (command) return this.planDocument(organizationId, ask, history, command, permissions);
 
     const staticReply = knownStaticReply(ask.text);
     if (staticReply) return { mode: 'reply', reply: staticReply };
@@ -378,6 +389,7 @@ export class KitChatService {
       history: history.messages,
       limit: CHAT_ROW_LIMIT,
       propertyScope,
+      permissions,
       residents: ask.residents,
       recentResidentIds: history.residentIds,
     };
@@ -398,9 +410,11 @@ export class KitChatService {
       residents: ask.residents,
     });
     if (!routed.ok) {
+      // No query ran, so this is not a load failure: the model still drafts, advises,
+      // and says plainly that it could not look anything up.
       return {
         mode: 'chat',
-        outcome: { kind: 'unavailable', reason: routed.reason },
+        outcome: { kind: 'unplanned', reason: routed.reason },
         language: replyLanguage(ask.text),
       };
     }
@@ -419,9 +433,9 @@ export class KitChatService {
       };
     }
 
-    if (routed.plan.topic === 'in_scope' && routed.plan.shape) {
+    if (routed.plan.topic === 'in_scope' && requestsFile(ask.text)) {
       const command = { instruction: ask.content.trim(), explicitFormat: detectExplicitFormat(ask.text) };
-      return this.planDocument(organizationId, ask, history, command, routed.plan);
+      return this.planDocument(organizationId, ask, history, command, permissions, routed.plan);
     }
 
     const outcome = await this.data.read({ ...readRequest, plan: routed.plan });
@@ -437,9 +451,13 @@ export class KitChatService {
     ask: KitAsk,
     history: KitHistory,
     command: DocumentCommand,
+    permissions: readonly Permission[] | undefined,
     routedPlan?: DataPlan,
   ): Promise<ReplyAskPlan | DocumentAskPlan> {
     const dataPlan = routedPlan ?? (await this.routeDocument(organizationId, ask, history, command));
+    if (!canReadDataset(dataPlan?.dataset, permissions)) {
+      return { mode: 'reply', reply: PARKING_ACCESS_DENIED };
+    }
     const target: ResidentTarget = dataPlan
       ? await this.data.targetResidents(dataPlan, {
           organizationId,
@@ -490,6 +508,7 @@ export class KitChatService {
   private cannedReply(turn: ChatTurn): string | null {
     const { outcome, language, intent } = turn;
     if (outcome.kind === 'off_topic') return offTopicReply(language);
+    if (outcome.kind === 'forbidden') return PARKING_ACCESS_DENIED;
     if (outcome.kind === 'no_match') return noMatchReply(outcome.search, language);
     if (outcome.kind === 'ambiguous') return ambiguousReply(outcome.search, outcome.candidates, language);
     if (outcome.kind === 'unavailable') return unavailableReply(language);
@@ -500,8 +519,10 @@ export class KitChatService {
   private chatRequest(turn: ChatTurn): AiTextRequest {
     const { outcome, ask } = turn;
     const named = outcome.kind === 'records' && outcome.residents.length > 0 ? outcome.residents : ask.residents;
+    const gap = recordsGap(outcome);
     const context = [
       outcome.kind === 'records' ? recordsContext(buildDigest(outcome.result)) : null,
+      gap && !turn.guide ? noRecordsContext(gap, readableDatasets()) : null,
       named.length > 0 ? residentsContext(named) : null,
       turn.guide ? guideContext(turn.guide) : null,
       sourcesContext(citableSources(turn.guide, turn.pages)),
@@ -727,6 +748,7 @@ export class KitChatService {
             documentId,
             organizationId,
             propertyScope,
+            permissions: author.permissions,
             userId: author.id,
             messageId: assistant.id,
             instruction: job.command.instruction,
@@ -825,10 +847,46 @@ function turnTimes(replies: number): Date[] {
  */
 function resolveReply(text: string, plan: ChatAskPlan | ReplyAskPlan, author: KitChatAuthor): SettledReply {
   const pages = pagesOf(author);
+  const cited = citeReply(text, citableSources(plan.mode === 'chat' ? plan.guide : undefined, pages));
   return {
-    ...citeReply(text, citableSources(plan.mode === 'chat' ? plan.guide : undefined, pages)),
-    entities: plan.mode === 'chat' ? replyEntities(plan.outcome, author.permissions) : [],
+    ...cited,
+    entities:
+      plan.mode === 'chat'
+        ? replyEntities(plan.outcome, author.permissions, replyUse(withoutCitations(cited.content), plan))
+        : [],
   };
+}
+
+/**
+ * The rows a reply stated: a canned reply's are known, a written one's are
+ * found in its text. Chips come only from these.
+ */
+function replyUse(text: string, plan: ChatAskPlan): ReplyUse {
+  if (plan.outcome.kind !== 'records') return { text, rows: [] };
+  const { result } = plan.outcome;
+  return {
+    text,
+    rows: plan.intent ? knownReplyRows(plan.intent, result) : rowsUsedByReply(text, result.rows, result.dataset.columns),
+  };
+}
+
+/** Why a chat turn has no records to answer from, or null when it has them or needs none said. */
+function recordsGap(outcome: KitReadOutcome): RecordsGap | null {
+  switch (outcome.kind) {
+    case 'no_records_needed':
+      return { kind: 'not_needed' };
+    case 'unsupported':
+      return { kind: 'unsupported', dataset: outcome.dataset };
+    case 'unplanned':
+      return { kind: 'unplanned' };
+    default:
+      return null;
+  }
+}
+
+/** What Kit can read from chat, by the titles the records carry. */
+function readableDatasets(): string[] {
+  return datasetTitles().map((title) => title.toLowerCase());
 }
 
 /**

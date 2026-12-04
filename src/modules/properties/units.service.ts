@@ -187,7 +187,10 @@ export class UnitsService {
     const today = dateOnlyToday();
     const scope = await this.propertyScope.resolve();
     const units = await this.tenantPrisma.client.unit.findMany({
-      where: scope.unitWhere({ isArchived: false }),
+      where: scope.unitWhere({
+        isArchived: query.scope === 'archived',
+        ...(query.propertyId ? { propertyId: query.propertyId } : {}),
+      }),
       orderBy: [{ property: { name: 'asc' } }, { unitNo: 'asc' }],
       include: {
         floor: { select: { id: true, level: true } },
@@ -397,6 +400,34 @@ export class UnitsService {
       return updated;
     });
     return this.toUnitResponse(unit, existing.property?.defaultRatePerSqm ?? null);
+  }
+
+  /** Puts an archived unit back on its floor. Its property must be current: restore that first. */
+  async restoreUnit(id: string, actor: AuditActor | null = null): Promise<UnitResponse> {
+    const existing = await this.tenantPrisma.client.unit.findFirst({
+      where: { id, isArchived: true },
+      include: { property: { select: { name: true, isArchived: true, defaultRatePerSqm: true } } },
+    });
+    if (!existing) throw new NotFoundException('Archived unit not found');
+    await this.propertyScope.assertProperty(existing.propertyId);
+    if (existing.property.isArchived) {
+      throw new ConflictException(`${existing.property.name} is archived. Restore the property first.`);
+    }
+
+    const unit = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const updated = await tx.unit.update({ where: { id }, data: { isArchived: false } });
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.UNIT_RESTORED,
+        actor,
+        target: { type: AuditTargetType.UNIT, id: updated.id, label: updated.unitNo },
+        propertyId: updated.propertyId,
+        before: { status: 'Archived' },
+        after: { status: 'Active' },
+      });
+      return updated;
+    });
+    return this.toUnitResponse(unit, existing.property.defaultRatePerSqm);
   }
 
   private toUnitResponse(unit: Unit, defaultRatePerSqm: Prisma.Decimal | null): UnitResponse {

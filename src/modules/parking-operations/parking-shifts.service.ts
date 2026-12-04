@@ -4,12 +4,20 @@ import { ParkingSessionStatus, ParkingShiftStatus, Prisma } from '@prisma/client
 import { claimExclusiveUpdate } from '../../common/utils/claim-exclusive-update.util';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import {
+  PaymentDestinationSummary,
+  PaymentDestinationsService,
+} from '../payment-destinations/payment-destinations.service';
 import { DeclareParkingShiftDTO } from './dto/declare-parking-shift.dto';
 import { OpenParkingShiftDTO } from './dto/open-parking-shift.dto';
 import {
+  NO_NON_CASH,
   SHIFT_PASS_PAYMENT_SELECT,
   ShiftCashBreakdown,
+  ShiftNonCash,
+  loadShiftNonCash,
   shiftCashBreakdown,
+  shiftGateCashWhere,
   shiftPassPaymentsWhere,
   sumPassCashByShift,
 } from './shift-cash.util';
@@ -31,13 +39,16 @@ export interface ParkingShiftResponse {
   attendantName: string;
 }
 
-export interface ParkingShiftSummary {
+export interface ParkingShiftSummary extends ShiftNonCash {
   shiftId: string;
   status: ParkingShiftStatus;
   openedAt: Date;
   entryCount: number;
   paidExitCount: number;
-  /** Gate fees plus cash pass payments, less their refunds. Fixed once the shift is declared. */
+  /**
+   * Cash in the drawer: cash gate fees plus cash pass payments, less their refunds. Fixed once
+   * the shift is declared. Non-cash exits are in `nonCash`, never here.
+   */
   expectedCash: string;
   gateCash: string;
   passCash: string;
@@ -56,6 +67,7 @@ export class ParkingShiftsService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly propertyScope: PropertyScopeService,
+    private readonly destinations: PaymentDestinationsService,
   ) {}
 
   /**
@@ -105,13 +117,14 @@ export class ParkingShiftsService {
   async getShiftSummary(id: string, attendantId: string): Promise<ParkingShiftSummary> {
     const shift = await this.requireOwnShift(id, attendantId);
 
-    const [entryCount, paid, cash] = await Promise.all([
+    const [entryCount, paid, cash, nonCash] = await Promise.all([
       this.tenantPrisma.client.parkingSession.count({ where: { entryShiftId: id } }),
       this.tenantPrisma.client.parkingSession.aggregate({
         where: { exitShiftId: id, status: ParkingSessionStatus.PAID },
         _count: { _all: true },
       }),
       this.cashOnShift(shift),
+      loadShiftNonCash(this.tenantPrisma.client, [id]),
     ]);
 
     return {
@@ -124,7 +137,23 @@ export class ParkingShiftsService {
       gateCash: cash.gateCash.toFixed(2),
       passCash: cash.passCash.toFixed(2),
       passRefunds: cash.passRefunds.toFixed(2),
+      ...(nonCash.get(id) ?? NO_NON_CASH),
     };
+  }
+
+  /**
+   * Where a payer can send an exit fee instead of cash: the enabled destinations of the open
+   * shift's property, or the organization's when the property has none of its own.
+   */
+  async getPaymentDestinations(id: string, attendantId: string): Promise<PaymentDestinationSummary[]> {
+    const shift = await this.requireOpenShift(id, attendantId);
+    const destinations = await this.destinations.getEffectiveDestinations(shift.propertyId);
+    return destinations.map((destination) => ({
+      id: destination.id,
+      displayName: destination.displayName,
+      type: destination.type,
+      providerName: destination.providerName,
+    }));
   }
 
   async declareShift(
@@ -174,11 +203,11 @@ export class ParkingShiftsService {
     return { id: shift.id, terminalId: shift.terminalId, propertyId: shift.terminal.property.id };
   }
 
-  /** Gate fees on the shift's paid exits plus its cash pass payments, less their refunds. */
+  /** Cash gate fees on the shift's paid exits plus its cash pass payments, less their refunds. */
   private async cashOnShift(shift: { id: string; declaredAt: Date | null }): Promise<ShiftCashBreakdown> {
     const [gate, passPayments] = await Promise.all([
       this.tenantPrisma.client.parkingSession.aggregate({
-        where: { exitShiftId: shift.id, status: ParkingSessionStatus.PAID },
+        where: shiftGateCashWhere([shift.id]),
         _sum: { feeAmount: true },
       }),
       this.tenantPrisma.client.parkingPassPayment.findMany({

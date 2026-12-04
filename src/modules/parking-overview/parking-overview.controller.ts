@@ -3,10 +3,12 @@ import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
+import { toAuditActor } from '../members/member-records';
 import { FilterParkingOverviewSessionsDTO } from './dto/filter-parking-overview-sessions.dto';
 import { FilterParkingOverviewShiftsDTO } from './dto/filter-parking-overview-shifts.dto';
 import { FilterParkingRevenueTrendsDTO } from './dto/filter-parking-revenue-trends.dto';
 import { ParkingOverviewScopeDTO } from './dto/parking-overview-scope.dto';
+import { VerifyParkingShiftDTO } from './dto/verify-parking-shift.dto';
 import { VoidParkingSessionDTO } from './dto/void-parking-session.dto';
 import { ParkingRevenueTrends } from './parking-revenue-trends.util';
 import {
@@ -58,12 +60,14 @@ export class ParkingOverviewController {
     return this.overview.getShifts(query);
   }
 
-  @Post('shifts/:id/confirm')
-  @RequirePermission('parking:confirm_shift')
-  async confirmShift(
+  /** Replaces the blind confirm: the supervisor records the cash they actually received. */
+  @Post('shifts/:id/verify')
+  @RequirePermission('parking_shifts:verify')
+  async verifyShift(
     @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: VerifyParkingShiftDTO,
     @Session() session: UserSession,
   ): Promise<ParkingOverviewShiftResponse> {
-    return this.overview.confirmShift(id, session.user.id);
+    return this.overview.verifyShift(id, body, toAuditActor(session));
   }
 }

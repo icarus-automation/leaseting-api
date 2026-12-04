@@ -64,6 +64,15 @@
   { "ask": "why does the utility run say a row was skipped?", "topic": "app_help", "dataset": null, "shape": null },
   { "ask": "who's overdue?", "topic": "in_scope", "dataset": "unpaid_bills" },
 
+  { "ask": "how much parking income today?", "topic": "in_scope", "dataset": "parking_summary", "requireParams": { "parking_summary": { "period": "today" } } },
+  { "ask": "in richmond square organization. how much there parking income. as of today.", "topic": "in_scope", "dataset": "parking_summary" },
+  { "ask": "how much did parking collect from Nov 1 to Nov 15?", "topic": "in_scope", "dataset": "parking_summary", "requireParams": { "parking_summary": { "period": "custom" } } },
+  { "ask": "which cars are still parked right now?", "topic": "in_scope", "dataset": "parking_sessions" },
+  { "ask": "who bought a monthly parking pass this month?", "topic": "in_scope", "dataset": "parking_pass_payments" },
+  { "ask": "which parking shifts are waiting for cash verification?", "topic": "in_scope", "dataset": "parking_shifts" },
+  { "ask": "where can tenants download Residence Care?", "topic": "app_help", "dataset": null },
+  { "ask": "draft a polite reminder for a tenant who is two weeks late on rent", "topic": "in_scope", "dataset": null, "shape": null },
+
   { "ask": "create a PDF for my assignment. \"what is science\"", "topic": "off_topic", "dataset": null },
   { "ask": "what is rocks?", "topic": "off_topic", "dataset": null },
   { "ask": "how many r is strawberry?", "topic": "off_topic", "dataset": null },

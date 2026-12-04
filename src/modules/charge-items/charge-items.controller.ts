@@ -13,7 +13,7 @@ export class ChargeItemsController {
   constructor(private readonly chargeItemsService: ChargeItemsService) {}
 
   @Post()
-  @RequirePermission('settings:manage')
+  @RequirePermission('billing_setup:manage')
   async createChargeItem(
     @Body() body: CreateChargeItemDTO,
     @Session() session: UserSession,
@@ -28,7 +28,7 @@ export class ChargeItemsController {
   }
 
   @Patch(':id')
-  @RequirePermission('settings:manage')
+  @RequirePermission('billing_setup:manage')
   async updateChargeItem(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateChargeItemDTO,
@@ -38,7 +38,7 @@ export class ChargeItemsController {
   }
 
   @Delete(':id')
-  @RequirePermission('settings:manage')
+  @RequirePermission('billing_setup:manage')
   async archiveChargeItem(
     @Param('id', ParseUUIDPipe) id: string,
     @Session() session: UserSession,
@@ -47,7 +47,7 @@ export class ChargeItemsController {
   }
 
   @Post(':id/restore')
-  @RequirePermission('settings:manage')
+  @RequirePermission('billing_setup:manage')
   async restoreChargeItem(@Param('id', ParseUUIDPipe) id: string): Promise<ChargeItemResponse> {
     return this.chargeItemsService.restoreChargeItem(id);
   }

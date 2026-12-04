@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { env } from '../../../core/config/env.config';
 import type { DocsSection } from '../docs/docs-library.util';
 import { type KitAppPage, findAppPage } from './kit-app-pages';
 
@@ -45,6 +46,15 @@ export const ICARUS_WEBSITE: CitableSource = {
   use: 'when you point the user to Icarus.Automation, the company that built and runs Kit, or to its support',
 };
 
+/**
+ * Where tenants get Residence Care, as configured for the invite and receipt
+ * emails. A fixed source, so Kit can point there even when the help site is down.
+ */
+export const RESIDENCE_CARE_APP: CitableSource = {
+  source: { kind: 'docs', title: 'Residence Care', section: 'Download', url: env.RESIDENCE_CARE_DOWNLOAD_URL },
+  use: 'when you tell the user where tenants download Residence Care, the tenant app',
+};
+
 const MARKER_GROUP = /((?:[ \t]*\[\^?\d{1,2}(?:\s*,\s*\^?\d{1,2})*\])+)([.!?](?!\d))?/g;
 const MARKER_NUMBER = /\d{1,2}/g;
 /** Markers once settled: `[n]` in a row, nothing else. */
@@ -63,8 +73,8 @@ const LABEL_SEPARATOR = /\s*[›>»|/]\s*/g;
 
 /**
  * The sources of one turn, numbered from 1: the guide sections, the fixed
- * website, then the app pages the asker may open. Canned replies cite the
- * website as [1], so it comes before the pages.
+ * website and Residence Care download page, then the app pages the asker may
+ * open. Canned replies cite the website as [1], so it comes before the rest.
  */
 export function citableSources(
   guide: readonly DocsSection[] = [],
@@ -78,6 +88,7 @@ export function citableSources(
       }),
     ),
     ICARUS_WEBSITE,
+    RESIDENCE_CARE_APP,
     ...pages.map(
       (page): CitableSource => ({
         source: { kind: 'app', title: page.title, section: null, route: page.route },

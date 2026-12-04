@@ -14,6 +14,7 @@ import type { KitResident } from '../residents/resident-lookup';
 import { mentionsAsText, writeMention } from '../residents/resident-mention.util';
 import type { ResidentTarget, ResidentTargetRequest } from '../data/kit-data.service';
 import { KitChatService } from './kit-chat.service';
+import { unavailableReply } from './kit-known-ask';
 import type { KitStreamEvent } from './kit-chat-stream';
 import { propertyScopeServiceFor } from '../../../core/auth/property-scope.fixture';
 import { fixtureResult, fixtureRow } from '../data/dataset-fixture';
@@ -155,6 +156,48 @@ function build() {
 beforeEach(() => jest.clearAllMocks());
 
 describe('KitChatService document routing', () => {
+  it('writes a notice in chat even when the router suggests a letter file', async () => {
+    const { service, data, ai, documents } = build();
+    data.plan.mockResolvedValue({ ok: true, plan: { topic: 'in_scope', shape: 'letter' } });
+    data.read.mockResolvedValue({ kind: 'no_records_needed', shape: 'letter' });
+
+    await service.startConversation(AUTHOR, { content: 'Write a notice to tenants about water interruption' });
+
+    expect(ai.text).toHaveBeenCalledTimes(1);
+    expect(documents.createPendingDocument).not.toHaveBeenCalled();
+  });
+
+  it('creates a PDF when the user asks to convert the previous draft', async () => {
+    const { service, data, documents, tenantPrisma } = build();
+    const draft = 'Dear tenants, please prepare for a water interruption.';
+    tenantPrisma.client.kitConversation.findFirst.mockResolvedValue({
+      messages: [{ role: KitChatRole.ASSISTANT, content: draft }],
+    });
+    data.plan.mockResolvedValue({ ok: true, plan: { topic: 'in_scope', shape: null } });
+
+    await service.sendMessage('conversation-1', AUTHOR, { content: 'Make that a PDF' });
+
+    expect(documents.generateDocument).toHaveBeenCalledWith(
+      expect.objectContaining({
+        explicitFormat: KitDocumentFormat.PDF,
+        history: [{ role: 'assistant', content: draft }],
+      }),
+    );
+  });
+
+  it('denies a parking PDF before starting document generation without parking view', async () => {
+    const { service, data, documents, savedMessages } = build();
+    data.plan.mockResolvedValue({ ok: true, plan: { topic: 'in_scope', shape: 'list', dataset: 'parking_sessions' } });
+
+    await service.startConversation(
+      { ...AUTHOR, permissions: ['kit:use'] },
+      { content: 'Make a PDF of parking stays today' },
+    );
+
+    expect(savedMessages.at(-1)?.content).toContain("You don't have access to parking data.");
+    expect(documents.createPendingDocument).not.toHaveBeenCalled();
+  });
+
   it('starts the document path for a natural Excel export request', async () => {
     const { service, data, documents, document } = build();
     data.plan.mockResolvedValue({ ok: true, plan: EXPORT_PLAN });
@@ -462,7 +505,7 @@ describe('KitChatService tenant mentions', () => {
     data.plan.mockResolvedValue({ ok: true, plan: LETTER_PLAN });
     const body = pickedAsk(
       built,
-      (maria, ace) => `Create a notice of late payment for ${maria} and ${ace}`,
+      (maria, ace) => `Create a notice of late payment for ${maria} and ${ace} as a PDF`,
       [LAKEVIEW_MARIA, ACE],
     );
 
@@ -473,7 +516,7 @@ describe('KitChatService tenant mentions', () => {
     expect(built.residents.prepareAsk).toHaveBeenCalledWith(body.content, body.mentions);
     expect(data.plan).toHaveBeenCalledWith(
       expect.objectContaining({
-        instruction: 'Create a notice of late payment for Maria Santos and Ace Gabriel Pasiliao',
+        instruction: 'Create a notice of late payment for Maria Santos and Ace Gabriel Pasiliao as a PDF',
         residents: [LAKEVIEW_MARIA, ACE],
       }),
     );
@@ -482,8 +525,8 @@ describe('KitChatService tenant mentions', () => {
       ([, input]) => input.instruction,
     );
     expect(instructions).toEqual([
-      `Create a notice of late payment for ${writeMention(LAKEVIEW_MARIA.name, LAKEVIEW_MARIA.id)} and Ace Gabriel Pasiliao`,
-      `Create a notice of late payment for Maria Santos and ${writeMention(ACE.name, ACE.id)}`,
+      `Create a notice of late payment for ${writeMention(LAKEVIEW_MARIA.name, LAKEVIEW_MARIA.id)} and Ace Gabriel Pasiliao as a PDF`,
+      `Create a notice of late payment for Maria Santos and ${writeMention(ACE.name, ACE.id)} as a PDF`,
     ]);
 
     expect(documents.generateDocument).toHaveBeenCalledTimes(2);
@@ -523,7 +566,7 @@ describe('KitChatService tenant mentions', () => {
       candidates: [BRICKSTONE_MARIA, LAKEVIEW_MARIA],
     });
 
-    await service.startConversation(AUTHOR, { content: 'Create a notice of late payment for Maria Santos' });
+    await service.startConversation(AUTHOR, { content: 'Create a PDF notice of late payment for Maria Santos' });
 
     const reply = savedMessages.find((message) => message.role === KitChatRole.ASSISTANT)?.content ?? '';
     expect(reply).toContain('2 tenants match “Maria Santos”');
@@ -698,7 +741,7 @@ describe('KitChatService app help', () => {
     const { service, ai, data, docs, savedMessages } = build();
     data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
     docs.sectionsFor.mockResolvedValue([]);
-    ai.text.mockResolvedValue("There's no guide for parking passes yet.[2] See https://docs.leaseting.com/parking.");
+    ai.text.mockResolvedValue("There's no guide for parking passes yet.[3] See https://docs.leaseting.com/parking.");
 
     await service.startConversation(AUTHOR, { content: 'How do I sell a parking pass?' });
 
@@ -829,13 +872,13 @@ describe('KitChatService app page links', () => {
     const { service, ai, data, docs, savedMessages } = build();
     data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
     docs.sectionsFor.mockResolvedValue([]);
-    // [1] the website, [2] Dashboard, [3] Properties, [4] Settings.
-    ai.text.mockResolvedValue('Go to Properties and click New property.[3]');
+    // [1] the website, [2] Residence Care, [3] Dashboard, [4] Properties, [5] Settings.
+    ai.text.mockResolvedValue('Go to Properties and click New property.[4]');
 
     await service.startConversation(PROPERTY_MANAGER, { content: 'How do I add a property?' });
 
     const system = systemOf(ai.text);
-    expect(system).toContain('[3] App page › Properties: cite it when you tell the user to open Properties.');
+    expect(system).toContain('[4] App page › Properties: cite it when you tell the user to open Properties.');
     expect(system).toContain('The New property button adds a property');
     expect(system).not.toContain('App page › Bills');
     expect(system).not.toContain('App page › Audit log');
@@ -850,7 +893,7 @@ describe('KitChatService app page links', () => {
     const { service, ai, data, docs, savedMessages } = build();
     data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
     docs.sectionsFor.mockResolvedValue([]);
-    ai.text.mockResolvedValue('Go to Properties.[2]');
+    ai.text.mockResolvedValue('Go to Properties.[3]');
 
     await service.startConversation(AUTHOR, { content: 'How do I add a property?' });
 
@@ -878,7 +921,14 @@ describe('KitChatService entities', () => {
   const BILL = { type: 'bill' as const, id: 'bill-1', label: 'Rent · due 5 Jul 2026', sublabel: '₱12,500', status: 'OVERDUE' };
   const TENANT = { type: 'tenant' as const, id: LAKEVIEW_MARIA.id, label: 'Maria Santos', sublabel: 'Unit A1' };
 
-  function recordsTurn(built: ReturnType<typeof build>) {
+  const MARIA_REPLY = 'Maria Santos is 42 days late on her ₱12,500.00 rent.';
+
+  function recordsTurn(built: ReturnType<typeof build>, reply = MARIA_REPLY) {
+    built.ai.text.mockResolvedValue(reply);
+    built.ai.streamText.mockImplementation((_request, onDelta: (text: string) => void) => {
+      onDelta(reply);
+      return Promise.resolve(reply);
+    });
     built.data.plan.mockResolvedValue({
       ok: true,
       plan: { topic: 'in_scope', shape: null, dataset: 'unpaid_bills', params: {} },
@@ -906,6 +956,15 @@ describe('KitChatService entities', () => {
       { type: 'tenant', id: LAKEVIEW_MARIA.id, label: 'Maria Santos', sublabel: 'Unit A1' },
       BILL,
     ]);
+  });
+
+  it('saves none for records the reply does not use', async () => {
+    const built = build();
+    recordsTurn(built, 'Here is a reminder you can send: Hi [Tenant name], your rent is overdue.');
+
+    await built.service.sendMessage('conversation-1', STAFF, { content: 'How late is Maria on rent?' });
+
+    expect(savedAssistant(built)?.entities).toEqual([]);
   });
 
   it('saves none when the asker’s permissions are unknown', async () => {
@@ -959,5 +1018,70 @@ describe('KitChatService entities', () => {
     const conversation = await service.getConversation('conversation-1', AUTHOR.id);
 
     expect(conversation.messages.map((message) => message.entities)).toEqual([[], [], [], [BILL]]);
+  });
+});
+
+describe('KitChatService drafts and honest gaps', () => {
+  const LOAD_FAILURE = unavailableReply('english');
+  const DRAFT = 'Hi [Tenant name], this is a friendly reminder that your rent of [Amount] is now two weeks overdue.';
+  const NO_DATASET: DataPlan = { topic: 'in_scope', shape: null, dataset: null, params: null };
+
+  function assistantText(saved: unknown[]): string {
+    const message = saved.find((entry) => (entry as { role: KitChatRole }).role === KitChatRole.ASSISTANT);
+    return (message as { content?: string } | undefined)?.content ?? '';
+  }
+
+  it('drafts a reminder for a late tenant instead of listing due bills', async () => {
+    const { service, ai, data, savedMessages } = build();
+    data.plan.mockResolvedValue({ ok: true, plan: NO_DATASET });
+    data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
+    ai.text.mockResolvedValue(DRAFT);
+
+    await service.startConversation(AUTHOR, {
+      content: 'Draft a polite reminder for a tenant who is two weeks late on rent.',
+    });
+
+    expect(data.plan).toHaveBeenCalled();
+    expect(systemOf(ai.text)).toContain('Never refuse a draft because records are\nmissing');
+    expect(assistantText(savedMessages)).toContain(DRAFT);
+    expect(assistantText(savedMessages)).not.toContain(LOAD_FAILURE);
+  });
+
+  it('still answers through the model, not the load-failure line, when the router fails', async () => {
+    const { service, ai, data, savedMessages } = build();
+    ai.text.mockResolvedValue(DRAFT);
+
+    await service.startConversation(AUTHOR, { content: 'Where is the polite reminder?' });
+
+    expect(data.read).not.toHaveBeenCalled();
+    expect(systemOf(ai.text)).toContain('Kit could not work out which records this message needs just now');
+    expect(assistantText(savedMessages)).toContain(DRAFT);
+    expect(assistantText(savedMessages)).not.toContain(LOAD_FAILURE);
+  });
+
+  it('says what Kit cannot see when the records are not ones it reads', async () => {
+    const { service, ai, data, savedMessages } = build();
+    data.plan.mockResolvedValue({ ok: true, plan: { ...NO_DATASET, dataset: 'work_orders' } });
+    data.read.mockResolvedValue({ kind: 'unsupported', dataset: 'work_orders', shape: null });
+    ai.text.mockResolvedValue("I can't see work orders from chat. Open Work Orders to check them.");
+
+    await service.startConversation(AUTHOR, { content: 'Which work orders are still open?' });
+
+    const system = systemOf(ai.text);
+    expect(system).toContain('"work_orders" records, which Kit cannot read from chat');
+    expect(system).toContain('parking totals');
+    expect(system).toContain('work orders (Work Orders)');
+    expect(assistantText(savedMessages)).not.toContain(LOAD_FAILURE);
+  });
+
+  it('gives the load-failure line only when a query actually errored', async () => {
+    const { service, ai, data, savedMessages } = build();
+    data.plan.mockResolvedValue({ ok: true, plan: { ...NO_DATASET, dataset: 'unpaid_bills', params: {} } });
+    data.read.mockResolvedValue({ kind: 'unavailable', reason: 'connection terminated' });
+
+    await service.startConversation(AUTHOR, { content: 'Which bills are unpaid at Lakeview?' });
+
+    expect(ai.text).not.toHaveBeenCalled();
+    expect(assistantText(savedMessages)).toContain(LOAD_FAILURE);
   });
 });

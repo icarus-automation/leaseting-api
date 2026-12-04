@@ -10,7 +10,7 @@ export class VehicleTypesController {
   constructor(private readonly vehicleTypesService: VehicleTypesService) {}
 
   @Post()
-  @RequirePermission('parking_setup:manage')
+  @RequirePermission('parking_rates:manage')
   async createVehicleType(@Body() body: CreateVehicleTypeDTO): Promise<VehicleTypeResponse> {
     return this.vehicleTypesService.createVehicleType(body);
   }
@@ -22,7 +22,7 @@ export class VehicleTypesController {
   }
 
   @Patch(':id')
-  @RequirePermission('parking_setup:manage')
+  @RequirePermission('parking_rates:manage')
   async updateVehicleType(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateVehicleTypeDTO,
@@ -31,14 +31,21 @@ export class VehicleTypesController {
   }
 
   @Delete(':id')
-  @RequirePermission('parking_setup:manage')
+  @RequirePermission('parking_rates:manage')
   async archiveVehicleType(@Param('id', ParseUUIDPipe) id: string): Promise<VehicleTypeResponse> {
     return this.vehicleTypesService.archiveVehicleType(id);
   }
 
   @Post(':id/restore')
-  @RequirePermission('parking_setup:manage')
+  @RequirePermission('parking_rates:manage')
   async restoreVehicleType(@Param('id', ParseUUIDPipe) id: string): Promise<VehicleTypeResponse> {
     return this.vehicleTypesService.restoreVehicleType(id);
+  }
+
+  /** `DELETE :id` archives. This deletes for good, and only a type nothing has used. */
+  @Delete(':id/permanent')
+  @RequirePermission('parking_rates:manage')
+  async deleteVehicleType(@Param('id', ParseUUIDPipe) id: string): Promise<{ id: string }> {
+    return this.vehicleTypesService.deleteVehicleType(id);
   }
 }

@@ -15,12 +15,12 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 
-import { PaginationQueryDTO } from '../../common/dto/pagination-query.dto';
 import { toAuditActor } from '../members/member-records';
 import { buildImageUploadPipe, MAX_IMAGE_SIZE_BYTES } from '../../common/pipes/image-upload.pipe';
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { CreatePropertyDTO } from './dto/create-property.dto';
+import { FilterPropertiesDTO } from './dto/filter-properties.dto';
 import { UpdatePropertyDTO } from './dto/update-property.dto';
 import { PropertiesService, PropertyDetail, PropertyListItem, PropertyResponse } from './properties.service';
 
@@ -41,7 +41,7 @@ export class PropertiesController {
 
   @Get()
   @RequirePermission('properties:view')
-  async getAllProperties(@Query() query: PaginationQueryDTO): Promise<PaginatedResponse<PropertyListItem>> {
+  async getAllProperties(@Query() query: FilterPropertiesDTO): Promise<PaginatedResponse<PropertyListItem>> {
     return this.propertiesService.getAllProperties(query);
   }
 
@@ -70,5 +70,14 @@ export class PropertiesController {
     @Session() session: UserSession,
   ): Promise<PropertyResponse> {
     return this.propertiesService.archiveProperty(id, toAuditActor(session));
+  }
+
+  @Post(':id/restore')
+  @RequirePermission('properties:manage')
+  async restoreProperty(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Session() session: UserSession,
+  ): Promise<PropertyResponse> {
+    return this.propertiesService.restoreProperty(id, toAuditActor(session));
   }
 }

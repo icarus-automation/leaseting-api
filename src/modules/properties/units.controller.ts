@@ -53,4 +53,13 @@ export class UnitsController {
   ): Promise<UnitResponse> {
     return this.unitsService.archiveUnit(id, toAuditActor(session));
   }
+
+  @Post('units/:id/restore')
+  @RequirePermission('units:manage')
+  async restoreUnit(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Session() session: UserSession,
+  ): Promise<UnitResponse> {
+    return this.unitsService.restoreUnit(id, toAuditActor(session));
+  }
 }

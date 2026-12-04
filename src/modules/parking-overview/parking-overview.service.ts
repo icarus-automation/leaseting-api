@@ -1,16 +1,19 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { ParkingSessionStatus, ParkingShiftStatus, Prisma } from '@prisma/client';
+import { AuditAction, AuditTargetType, ParkingSessionStatus, ParkingShiftStatus, PaymentMethod, Prisma } from '@prisma/client';
 
 import { claimExclusiveUpdate } from '../../common/utils/claim-exclusive-update.util';
 import { manilaDateOnly, manilaDayRange, manilaDayStart } from '../../common/utils/date.util';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
+import { PrismaService } from '../../core/database/prisma.service';
+import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import {
-  SHIFT_PASS_PAYMENT_SELECT,
-  shiftCashBreakdown,
-  shiftPassPaymentsWhere,
-  sumPassCashByShift,
+  NO_NON_CASH,
+  ShiftNonCash,
+  loadRunningCash,
+  loadShiftNonCash,
 } from '../parking-operations/shift-cash.util';
 import {
   FilterParkingOverviewSessionsDTO,
@@ -19,7 +22,9 @@ import {
 } from './dto/filter-parking-overview-sessions.dto';
 import { FilterParkingOverviewShiftsDTO } from './dto/filter-parking-overview-shifts.dto';
 import { FilterParkingRevenueTrendsDTO } from './dto/filter-parking-revenue-trends.dto';
+import { paidExitsWhere, passPaymentsWhere, voidedStaysWhere } from './parking-collections.util';
 import { ParkingOverviewScopeDTO } from './dto/parking-overview-scope.dto';
+import { VerifyParkingShiftDTO } from './dto/verify-parking-shift.dto';
 import { VoidParkingSessionDTO } from './dto/void-parking-session.dto';
 import {
   ParkingRevenueTrendEvent,
@@ -43,10 +48,17 @@ export interface ParkingOverviewSessionResponse {
   vehicleTypeId: string;
   vehicleTypeName: string;
   ratePlanName: string | null;
+  /** The attendant charged a plan that cost more than the best rate. */
+  ratePlanOverridden: boolean;
   billedMinutes: number | null;
   feeAmount: string | null;
   amountTendered: string | null;
   changeGiven: string | null;
+  /** CASH, or ONLINE to a payment destination. */
+  paymentMethod: PaymentMethod;
+  paymentDestinationName: string | null;
+  paymentReferenceLast4: string | null;
+  paymentReference: string | null;
   entryAttendantId: string;
   entryAttendantName: string;
   exitAttendantId: string | null;
@@ -59,7 +71,12 @@ export interface ParkingOverviewSessionResponse {
   passId: string | null;
 }
 
-export interface ParkingOverviewShiftResponse {
+/**
+ * A shift's cash. `expectedCash` is the drawer only; the shift's non-cash exits are in
+ * `nonCash`, by destination, and never in the supervisor's count. CONFIRMED is verified:
+ * `confirmedAt` and `confirmedBy*` say when and who.
+ */
+export interface ParkingOverviewShiftResponse extends ShiftNonCash {
   id: string;
   status: ParkingShiftStatus;
   openedAt: Date;
@@ -67,8 +84,16 @@ export interface ParkingOverviewShiftResponse {
   confirmedAt: Date | null;
   expectedCash: string;
   declaredCash: string | null;
+  /** Declared less expected: the attendant's own count against the drawer. */
   variance: string | null;
+  /** The cash the supervisor counted. Null until verified, and on shifts confirmed before verification. */
+  receivedCash: string | null;
+  /** Received less declared. Null without a received amount. */
+  receivedVariance: string | null;
+  /** The attendant's note from the declaration. */
   note: string | null;
+  /** The supervisor's note from the verification. */
+  verifyNote: string | null;
   terminalId: string;
   terminalName: string;
   propertyId: string;
@@ -111,8 +136,10 @@ const ZERO = new Prisma.Decimal(0);
 @Injectable()
 export class ParkingOverviewService {
   constructor(
+    private readonly prisma: PrismaService,
     private readonly tenantPrisma: TenantPrismaService,
     private readonly propertyScope: PropertyScopeService,
+    private readonly audit: AuditEventsService,
   ) {}
 
   async getSessions(
@@ -184,36 +211,73 @@ export class ParkingOverviewService {
       take: query.limit ?? PARKING_OVERVIEW_DEFAULT_LIMIT,
     });
 
-    const running = await this.runningCashByShift(shifts);
-    return shifts.map((shift) => toShiftResponse(shift, running.get(shift.id) ?? ZERO));
+    const ids = shifts.map((shift) => shift.id);
+    const [running, nonCash] = await Promise.all([
+      this.runningCashByShift(shifts),
+      loadShiftNonCash(this.tenantPrisma.client, ids),
+    ]);
+    return shifts.map((shift) =>
+      toShiftResponse(shift, running.get(shift.id) ?? ZERO, nonCash.get(shift.id) ?? NO_NON_CASH),
+    );
   }
 
-  async confirmShift(id: string, staffUserId: string): Promise<ParkingOverviewShiftResponse> {
-    const shift = await this.tenantPrisma.client.parkingShift.findFirst({
-      where: { id },
-      select: { id: true, status: true, terminal: { select: { propertyId: true } } },
-    });
+  /**
+   * The supervisor records the cash they received from a declared shift. Expected and declared
+   * cash are left exactly as the attendant's declaration fixed them, and a verified shift is
+   * final: it cannot be verified again.
+   */
+  async verifyShift(
+    id: string,
+    body: VerifyParkingShiftDTO,
+    supervisor: AuditActor,
+  ): Promise<ParkingOverviewShiftResponse> {
+    const shift = await this.tenantPrisma.client.parkingShift.findFirst({ where: { id }, include: shiftInclude });
     if (!shift) throw new NotFoundException('Shift not found');
     await this.propertyScope.assertProperty(shift.terminal.propertyId);
-    assertConfirmable(shift.status);
+    assertVerifiable(shift.status);
 
-    await claimExclusiveUpdate(
-      this.tenantPrisma.client.parkingShift.updateMany({
-        where: { id, status: ParkingShiftStatus.DECLARED },
-        data: {
-          status: ParkingShiftStatus.CONFIRMED,
-          confirmedAt: new Date(),
-          confirmedById: staffUserId,
+    const receivedCash = new Prisma.Decimal(body.receivedCash);
+    const verifyNote = body.note?.trim() || null;
+    const declaredCash = shift.declaredCash ?? ZERO;
+    await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      await claimExclusiveUpdate(
+        tx.parkingShift.updateMany({
+          where: { id, status: ParkingShiftStatus.DECLARED },
+          data: {
+            status: ParkingShiftStatus.CONFIRMED,
+            confirmedAt: new Date(),
+            confirmedById: supervisor.id,
+            receivedCash,
+            verifyNote,
+          },
+        }),
+        VERIFIED_ALREADY,
+      );
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: AuditAction.PARKING_SHIFT_VERIFIED,
+        actor: supervisor,
+        target: {
+          type: AuditTargetType.PARKING_SHIFT,
+          id,
+          label: `${shift.terminal.name} · ${shift.attendant.name}`,
         },
-      }),
-      'This shift was already confirmed.',
-    );
-
-    const confirmed = await this.tenantPrisma.client.parkingShift.findFirstOrThrow({
-      where: { id },
-      include: shiftInclude,
+        propertyId: shift.terminal.propertyId,
+        after: {
+          expected: (shift.expectedCash ?? ZERO).toFixed(2),
+          declared: declaredCash.toFixed(2),
+          received: receivedCash.toFixed(2),
+          variance: receivedCash.minus(declaredCash).toFixed(2),
+          ...(verifyNote && { note: verifyNote }),
+        },
+      });
     });
-    return toShiftResponse(confirmed, ZERO);
+
+    const [verified, nonCash] = await Promise.all([
+      this.tenantPrisma.client.parkingShift.findFirstOrThrow({ where: { id }, include: shiftInclude }),
+      loadShiftNonCash(this.tenantPrisma.client, [id]),
+    ]);
+    return toShiftResponse(verified, ZERO, nonCash.get(id) ?? NO_NON_CASH);
   }
 
   async getSummary(query: ParkingOverviewScopeDTO): Promise<ParkingOverviewSummary> {
@@ -233,12 +297,12 @@ export class ParkingOverviewService {
           where: scope.parkingShiftWhere({ status: ParkingShiftStatus.DECLARED, ...filter }),
         }),
         this.tenantPrisma.client.parkingSession.aggregate({
-          where: scope.parkingSessionWhere({ status: ParkingSessionStatus.PAID, exitAt: { gte: since }, ...filter }),
+          where: paidExitsWhere(scope, { gte: since }, filter),
           _count: { _all: true },
           _sum: { feeAmount: true },
         }),
         this.tenantPrisma.client.parkingSession.count({
-          where: scope.parkingSessionWhere({ status: ParkingSessionStatus.VOID, voidedAt: { gte: since }, ...filter }),
+          where: voidedStaysWhere(scope, { gte: since }, filter),
         }),
       ]);
 
@@ -261,10 +325,7 @@ export class ParkingOverviewService {
     const window = resolveParkingRevenueTrendWindow(query, manilaDateOnly(new Date()));
     const { start, end } = manilaDayRange(window.from, window.to);
     const scope = await this.propertyScope.assertParkingFilter(query);
-    const paymentWhere: Prisma.ParkingPassPaymentWhereInput = {
-      pass: scope.parkingPassWhere(query.propertyId ? { propertyId: query.propertyId } : {}),
-      ...(query.terminalId && { shift: { terminalId: query.terminalId } }),
-    };
+    const paymentWhere = passPaymentsWhere(scope, query);
 
     const [sessions, payments, refunds] = await Promise.all([
       this.tenantPrisma.client.parkingSession.findMany({
@@ -310,36 +371,22 @@ export class ParkingOverviewService {
     };
   }
 
-  /** Live expected cash for open shifts: gate fees plus cash pass payments, less their refunds. */
-  private async runningCashByShift(
+  /** Live expected cash for open shifts: cash gate fees plus cash pass payments, less their refunds. */
+  private runningCashByShift(
     shifts: { id: string; status: ParkingShiftStatus }[],
   ): Promise<Map<string, Prisma.Decimal>> {
-    const open = shifts.filter((shift) => shift.status === ParkingShiftStatus.OPEN);
-    if (open.length === 0) return new Map();
-    const openIds = open.map((shift) => shift.id);
-
-    const [grouped, passPayments] = await Promise.all([
-      this.tenantPrisma.client.parkingSession.groupBy({
-        by: ['exitShiftId'],
-        where: { exitShiftId: { in: openIds }, status: ParkingSessionStatus.PAID },
-        _sum: { feeAmount: true },
-      }),
-      this.tenantPrisma.client.parkingPassPayment.findMany({
-        where: shiftPassPaymentsWhere(openIds),
-        select: SHIFT_PASS_PAYMENT_SELECT,
-      }),
-    ]);
-    const gateByShift = new Map(
-      grouped.flatMap((row) => (row.exitShiftId ? [[row.exitShiftId, row._sum.feeAmount] as const] : [])),
-    );
-    const passByShift = sumPassCashByShift(
-      passPayments,
-      open.map((shift) => ({ id: shift.id, declaredAt: null })),
-    );
-    return new Map(
-      openIds.map((id) => [id, shiftCashBreakdown(gateByShift.get(id) ?? null, passByShift.get(id)).expectedCash]),
-    );
+    const openIds = shifts.filter((shift) => shift.status === ParkingShiftStatus.OPEN).map((shift) => shift.id);
+    return loadRunningCash(this.tenantPrisma.client, openIds);
   }
+}
+
+/** Received less declared, the shortfall or excess the supervisor found. */
+export function receivedVariance(
+  receivedCash: Prisma.Decimal | null,
+  declaredCash: Prisma.Decimal | null,
+): string | null {
+  if (receivedCash === null) return null;
+  return receivedCash.minus(declaredCash ?? ZERO).toFixed(2);
 }
 
 function assertVoidable(status: ParkingSessionStatus): void {
@@ -353,15 +400,15 @@ function assertVoidable(status: ParkingSessionStatus): void {
   }
 }
 
-function assertConfirmable(status: ParkingShiftStatus): void {
+const VERIFIED_ALREADY = 'This shift was already verified. A verified shift is final.';
+
+function assertVerifiable(status: ParkingShiftStatus): void {
   if (status === ParkingShiftStatus.OPEN) {
     throw new ConflictException(
       'This shift is still open. The attendant declares the cash on the terminal first.',
     );
   }
-  if (status === ParkingShiftStatus.CONFIRMED) {
-    throw new ConflictException('This shift was already confirmed.');
-  }
+  if (status === ParkingShiftStatus.CONFIRMED) throw new ConflictException(VERIFIED_ALREADY);
 }
 
 function toSessionResponse(session: SessionWithContext): ParkingOverviewSessionResponse {
@@ -379,10 +426,15 @@ function toSessionResponse(session: SessionWithContext): ParkingOverviewSessionR
     vehicleTypeId: session.vehicleType.id,
     vehicleTypeName: session.vehicleType.name,
     ratePlanName: session.ratePlanName,
+    ratePlanOverridden: session.ratePlanOverridden,
     billedMinutes: session.billedMinutes,
     feeAmount: session.feeAmount?.toFixed(2) ?? null,
     amountTendered: session.amountTendered?.toFixed(2) ?? null,
     changeGiven: session.changeGiven?.toFixed(2) ?? null,
+    paymentMethod: session.paymentMethod,
+    paymentDestinationName: session.paymentDestinationName,
+    paymentReferenceLast4: session.paymentReferenceLast4,
+    paymentReference: session.paymentReference,
     entryAttendantId: session.entryAttendant.id,
     entryAttendantName: session.entryAttendant.name,
     exitAttendantId: session.exitAttendant?.id ?? null,
@@ -398,6 +450,7 @@ function toSessionResponse(session: SessionWithContext): ParkingOverviewSessionR
 function toShiftResponse(
   shift: ShiftWithContext,
   runningCash: Prisma.Decimal,
+  nonCash: ShiftNonCash,
 ): ParkingOverviewShiftResponse {
   const expected = shift.expectedCash ?? runningCash;
   return {
@@ -409,7 +462,11 @@ function toShiftResponse(
     expectedCash: expected.toFixed(2),
     declaredCash: shift.declaredCash?.toFixed(2) ?? null,
     variance: shift.declaredCash === null ? null : shift.declaredCash.minus(expected).toFixed(2),
+    receivedCash: shift.receivedCash?.toFixed(2) ?? null,
+    receivedVariance: receivedVariance(shift.receivedCash, shift.declaredCash),
     note: shift.note,
+    verifyNote: shift.verifyNote,
+    ...nonCash,
     terminalId: shift.terminal.id,
     terminalName: shift.terminal.name,
     propertyId: shift.terminal.propertyId,

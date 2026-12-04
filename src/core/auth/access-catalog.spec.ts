@@ -49,8 +49,12 @@ describe('access catalog', () => {
     expect(scopable).toMatchObject({
       'residents:manage': true,
       'payments:void': true,
-      'parking:confirm_shift': true,
-      'settings:manage': false,
+      'parking_shifts:verify': true,
+      'billing_setup:manage': false,
+      'property_types:manage': false,
+      'parking_rates:manage': false,
+      'parking_terminals:manage': false,
+      'reports:view_parking': true,
       'organization:update': false,
       'members:invite': false,
     });

@@ -1,5 +1,5 @@
 import { ConflictException, NotFoundException, ValidationPipe } from '@nestjs/common';
-import { PricingBasis, Prisma, PropertyMode } from '@prisma/client';
+import { AuditAction, PricingBasis, Prisma, PropertyMode } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
@@ -427,6 +427,55 @@ describe('PropertiesService', () => {
       client.property.findFirst.mockResolvedValue(null);
 
       await expect(service.archiveProperty('missing')).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('archived properties', () => {
+    it('lists the archived ones on request, and current ones by default', async () => {
+      client.property.findMany.mockResolvedValue([]);
+      client.property.count.mockResolvedValue(0);
+
+      await service.getAllProperties({ page: 1, limit: 10, scope: 'archived' });
+      await service.getAllProperties({ page: 1, limit: 10 });
+
+      const wheres = client.property.findMany.mock.calls.map(([args]: [{ where: unknown }]) => args.where);
+      expect(wheres).toEqual([{ isArchived: true }, { isArchived: false }]);
+    });
+
+    it('restores an archived property and records who did it', async () => {
+      client.property.findFirst.mockResolvedValue({ ...baseProperty, isArchived: true });
+      client.property.update.mockResolvedValue(baseProperty);
+
+      const restored = await service.restoreProperty('prop-1');
+
+      expect(client.property.findFirst).toHaveBeenCalledWith({ where: { id: 'prop-1', isArchived: true } });
+      expect(client.property.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'prop-1' }, data: { isArchived: false } }),
+      );
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          action: AuditAction.PROPERTY_RESTORED,
+          before: { status: 'Archived' },
+          after: { status: 'Active' },
+        }),
+      );
+      expect(restored.name).toBe(baseProperty.name);
+    });
+
+    it('refuses a restore whose name a current property took meanwhile', async () => {
+      client.property.findFirst.mockResolvedValue({ ...baseProperty, isArchived: true });
+      client.property.update.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'test' }),
+      );
+
+      await expect(service.restoreProperty('prop-1')).rejects.toThrow('Property name already in use');
+    });
+
+    it('finds nothing to restore for a current property', async () => {
+      client.property.findFirst.mockResolvedValue(null);
+
+      await expect(service.restoreProperty('prop-1')).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 });

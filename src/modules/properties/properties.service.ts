@@ -3,7 +3,6 @@ import { AuditAction, AuditTargetType, PricingBasis, Prisma, Property, PropertyM
 
 import { constrainSourceImage } from '../../core/media/constrain-source-image';
 import { publicMediaUrl } from '../../core/media/media-registry';
-import { PaginationQueryDTO } from '../../common/dto/pagination-query.dto';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { changedFields } from '../audit-events/audit-display';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
@@ -16,6 +15,7 @@ import { dateOnlyToday } from '../../common/utils/date.util';
 import { activeLeaseFilter, overdueBillFilter } from '../leases/lease-filters.util';
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { CreatePropertyDTO } from './dto/create-property.dto';
+import { FilterPropertiesDTO } from './dto/filter-properties.dto';
 import { UpdatePropertyDTO } from './dto/update-property.dto';
 import { resolveUnitDisplay, summarizeUnits, UnitSummary } from './unit-status.util';
 import { LateFeeAmount, lateFeePolicyWords, propertyLateFeePolicy } from '../late-fees/late-fee-policy';
@@ -121,10 +121,10 @@ export class PropertiesService {
     }
   }
 
-  async getAllProperties(query: PaginationQueryDTO): Promise<PaginatedResponse<PropertyListItem>> {
+  async getAllProperties(query: FilterPropertiesDTO): Promise<PaginatedResponse<PropertyListItem>> {
     const today = dateOnlyToday();
     const scope = await this.propertyScope.resolve();
-    const where: Prisma.PropertyWhereInput = scope.propertyWhere({ isArchived: false });
+    const where: Prisma.PropertyWhereInput = scope.propertyWhere({ isArchived: query.scope === 'archived' });
 
     const [properties, total] = await Promise.all([
       this.tenantPrisma.client.property.findMany({
@@ -303,6 +303,36 @@ export class PropertiesService {
       return updated;
     });
     return this.toPropertyResponse(property);
+  }
+
+  /** Brings an archived property back with its floors and units, which archiving left as they were. */
+  async restoreProperty(id: string, actor: AuditActor | null = null): Promise<PropertyResponse> {
+    await this.propertyScope.assertProperty(id);
+    const existing = await this.tenantPrisma.client.property.findFirst({ where: { id, isArchived: true } });
+    if (!existing) throw new NotFoundException('Archived property not found');
+
+    try {
+      const property = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+        const updated = await tx.property.update({
+          where: { id },
+          data: { isArchived: false },
+          include: propertyTypeInclude,
+        });
+        await this.audit.record(tx, {
+          organizationId: this.tenantPrisma.organizationId,
+          action: AuditAction.PROPERTY_RESTORED,
+          actor,
+          target: { type: AuditTargetType.PROPERTY, id: updated.id, label: updated.name },
+          propertyId: updated.id,
+          before: { status: 'Archived' },
+          after: { status: 'Active' },
+        });
+        return updated;
+      });
+      return this.toPropertyResponse(property);
+    } catch (error) {
+      throw mapPrismaWriteError(error, 'Property name already in use');
+    }
   }
 
   private async assertActivePropertyType(propertyTypeId: string): Promise<void> {

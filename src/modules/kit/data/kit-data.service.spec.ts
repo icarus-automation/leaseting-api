@@ -102,6 +102,20 @@ function build(options: {
 afterEach(() => jest.clearAllMocks());
 
 describe('KitDataService.read', () => {
+  it.each(['parking_summary', 'parking_sessions', 'parking_pass_payments', 'parking_shifts'])(
+    'denies the %s dataset before querying without parking view',
+    async (dataset) => {
+      const { service, run } = build({});
+      const plan: DataPlan = { topic: 'in_scope', dataset };
+
+      const outcome = await service.read({ ...request, plan, permissions: ['kit:use'] });
+
+      expect(outcome).toEqual({ kind: 'forbidden' });
+      expect(withTenantContextMock).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+    },
+  );
+
   it('carries the document shape through, since it is what fixes the format', async () => {
     const { service } = build({
       plan: { topic: 'in_scope', shape: 'list', dataset: 'unpaid_bills', params: {} },
@@ -230,18 +244,18 @@ describe('KitDataService.read', () => {
     expect((await service.read(request)).kind).toBe('no_records_needed');
   });
 
-  it('reports no records needed when the router names a dataset that does not exist', async () => {
-    const { service } = build({ plan: { topic: 'in_scope', dataset: 'invented', params: null } });
-    expect((await service.read(request)).kind).toBe('no_records_needed');
+  it('reports unsupported, not a load failure, when the router names a dataset Kit does not have', async () => {
+    const { service } = build({ plan: { topic: 'in_scope', dataset: 'work_orders', params: null } });
+    expect(await service.read(request)).toEqual({ kind: 'unsupported', dataset: 'work_orders', shape: null });
   });
 
-  it('reports unavailable — not "no records needed" — when the router call fails', async () => {
+  it('reports unplanned — not a load failure — when the router call fails, since no query ran', async () => {
     const { service } = build({
       planError: new ServiceUnavailableException('Kit came back empty. Try rephrasing.'),
     });
 
     const outcome = await service.read(request);
-    if (outcome.kind !== 'unavailable') throw new Error(`expected unavailable, got ${outcome.kind}`);
+    if (outcome.kind !== 'unplanned') throw new Error(`expected unplanned, got ${outcome.kind}`);
     expect(outcome.reason).toContain('came back empty');
   });
 
@@ -256,10 +270,10 @@ describe('KitDataService.read', () => {
     expect(outcome.reason).toContain('connection terminated');
   });
 
-  it('reports unavailable, rather than guessing, when no router model is configured', async () => {
+  it('reports unplanned, rather than guessing, when no router model is configured', async () => {
     const { service, object } = build({ configured: false });
 
-    expect((await service.read(request)).kind).toBe('unavailable');
+    expect((await service.read(request)).kind).toBe('unplanned');
     expect(object).not.toHaveBeenCalled();
   });
 

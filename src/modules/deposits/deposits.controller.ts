@@ -54,7 +54,7 @@ export class DepositsController {
   }
 
   @Get('reports/deposits-held')
-  @RequirePermission('reports:view')
+  @RequirePermission('reports:view_deposits')
   async getDepositsHeld(@Query() query: DepositsHeldQueryDTO): Promise<DepositsHeldReport> {
     return this.depositsHeld.getReport(query);
   }

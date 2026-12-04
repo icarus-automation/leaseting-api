@@ -19,7 +19,7 @@ export class LateFeeRuleController {
   }
 
   @Patch()
-  @RequirePermission('settings:manage')
+  @RequirePermission('billing_setup:manage')
   async updateLateFeeRule(
     @Body(ParseLateFeeRuleBodyPipe) body: UpdateLateFeeRuleDTO,
     @Session() session: UserSession,

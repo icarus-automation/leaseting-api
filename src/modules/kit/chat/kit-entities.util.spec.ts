@@ -4,7 +4,7 @@ import { fixtureResult, fixtureRow } from '../data/dataset-fixture';
 import type { KitReadOutcome } from '../data/kit-data.service';
 import { type KitEntity, rowEntities, withEntities } from '../data/kit-entity';
 import type { KitResident } from '../residents/resident-lookup';
-import { MAX_REPLY_ENTITIES, readEntities, replyEntities } from './kit-entities.util';
+import { MAX_REPLY_ENTITIES, type ReplyUse, readEntities, replyEntities } from './kit-entities.util';
 
 const ALL: Permission[] = [
   'bills:view',
@@ -28,13 +28,20 @@ function records(rows: KitEntity[][], residents: KitResident[] = []): KitReadOut
   };
 }
 
+/** A reply that states every row and names everyone the read found. */
+function usingAll(outcome: KitReadOutcome): ReplyUse {
+  if (outcome.kind === 'ambiguous') return { text: outcome.candidates.map((c) => c.name).join(' or '), rows: [] };
+  if (outcome.kind !== 'records') return { text: '', rows: [] };
+  return { text: outcome.residents.map((r) => r.name).join(', '), rows: outcome.result.rows };
+}
+
 describe('replyEntities', () => {
   it('takes every row’s main record before any row’s second one', () => {
     const outcome = records([
       [bill('b1'), tenant('t1')],
       [bill('b2'), tenant('t2')],
     ]);
-    expect(replyEntities(outcome, ALL).map((entity) => entity.id)).toEqual(['b1', 'b2', 't1', 't2']);
+    expect(replyEntities(outcome, ALL, usingAll(outcome)).map((entity) => entity.id)).toEqual(['b1', 'b2', 't1', 't2']);
   });
 
   it('puts the tenants the ask named first and dedupes by type and id', () => {
@@ -45,32 +52,35 @@ describe('replyEntities', () => {
       ],
       [{ id: 't1', name: 'Maria Santos', unitNo: 'A1', propertyName: 'Lakeview' }],
     );
-    expect(replyEntities(outcome, ALL)).toEqual([
+    expect(replyEntities(outcome, ALL, usingAll(outcome))).toEqual([
       { type: 'tenant', id: 't1', label: 'Maria Santos', sublabel: 'Unit A1' },
       bill('b1'),
     ]);
   });
 
   it('keeps the same id under two types apart', () => {
-    expect(replyEntities(records([[bill('x'), tenant('x')]]), ALL)).toHaveLength(2);
+    const outcome = records([[bill('x'), tenant('x')]]);
+    expect(replyEntities(outcome, ALL, usingAll(outcome))).toHaveLength(2);
   });
 
   it(`caps a reply at ${MAX_REPLY_ENTITIES}`, () => {
     const rows = Array.from({ length: 10 }, (_, index) => [bill(`b${index}`), tenant(`t${index}`)]);
-    const picked = replyEntities(records(rows), ALL);
+    const outcome = records(rows);
+    const picked = replyEntities(outcome, ALL, usingAll(outcome));
     expect(picked).toHaveLength(MAX_REPLY_ENTITIES);
     expect(picked.every((entity) => entity.type === 'bill')).toBe(true);
   });
 
   it('leaves out records the asker cannot open, before the cap', () => {
     const outcome = records([[bill('b1'), tenant('t1'), unit('u1')]]);
-    expect(replyEntities(outcome, ['residents:view']).map((entity) => entity.type)).toEqual(['tenant']);
+    expect(replyEntities(outcome, ['residents:view'], usingAll(outcome)).map((entity) => entity.type)).toEqual(['tenant']);
   });
 
   it('gives none without known permissions, and none for reads with no records', () => {
-    expect(replyEntities(records([[bill('b1')]]), undefined)).toEqual([]);
-    expect(replyEntities({ kind: 'no_records_needed', shape: null }, ALL)).toEqual([]);
-    expect(replyEntities({ kind: 'no_match', search: 'zzz' }, ALL)).toEqual([]);
+    const outcome = records([[bill('b1')]]);
+    expect(replyEntities(outcome, undefined, usingAll(outcome))).toEqual([]);
+    expect(replyEntities({ kind: 'no_records_needed', shape: null }, ALL, { text: '', rows: [] })).toEqual([]);
+    expect(replyEntities({ kind: 'no_match', search: 'zzz' }, ALL, { text: '', rows: [] })).toEqual([]);
   });
 
   it('offers the candidates of an ambiguous name as tenants', () => {
@@ -82,9 +92,34 @@ describe('replyEntities', () => {
         { id: 't2', name: 'Maria Cruz', unitNo: null, propertyName: null },
       ],
     };
-    expect(replyEntities(outcome, ALL)).toEqual([
+    expect(replyEntities(outcome, ALL, usingAll(outcome))).toEqual([
       { type: 'tenant', id: 't1', label: 'Maria Santos', sublabel: 'Unit A1' },
       { type: 'tenant', id: 't2', label: 'Maria Cruz', sublabel: undefined },
+    ]);
+  });
+});
+
+describe('replyEntities for the records a reply used', () => {
+  const maria = { id: 't1', name: 'Maria Santos', unitNo: 'A1', propertyName: null };
+  const ana = { id: 't2', name: 'Ana Reyes', unitNo: null, propertyName: null };
+
+  it('links only the rows the reply stated', () => {
+    const outcome = records([[bill('b1')], [bill('b2')], [bill('b3')]]);
+    const rows = outcome.kind === 'records' ? outcome.result.rows : [];
+    expect(replyEntities(outcome, ALL, { text: '', rows: [rows[1]] })).toEqual([bill('b2')]);
+    expect(replyEntities(outcome, ALL, { text: '', rows: [] })).toEqual([]);
+  });
+
+  it('links a named tenant only when the reply names them', () => {
+    const outcome = records([], [maria]);
+    expect(replyEntities(outcome, ALL, { text: 'Maria Santos owes ₱1,000.', rows: [] })).toHaveLength(1);
+    expect(replyEntities(outcome, ALL, { text: 'Here is a reminder for [Tenant name].', rows: [] })).toEqual([]);
+  });
+
+  it('links only the ambiguous candidates the reply offers', () => {
+    const outcome: KitReadOutcome = { kind: 'ambiguous', search: 'a', candidates: [maria, ana] };
+    expect(replyEntities(outcome, ALL, { text: 'Did you mean Ana Reyes?', rows: [] })).toEqual([
+      { type: 'tenant', id: 't2', label: 'Ana Reyes', sublabel: undefined },
     ]);
   });
 });

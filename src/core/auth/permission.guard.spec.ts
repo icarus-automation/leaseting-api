@@ -10,7 +10,7 @@ import { RequirePermission } from './require-permission.decorator';
 @Controller('probe')
 class ProbeController {
   @Get('reports')
-  @RequirePermission('reports:view')
+  @RequirePermission('reports:view_collections')
   getReports(): string {
     return 'reports';
   }
@@ -160,7 +160,7 @@ describe('PermissionGuard', () => {
     };
 
     it("allows exactly the routes the role's codes cover", async () => {
-      actAsCustomRole({ reports: ['view'], payments: ['view'] });
+      actAsCustomRole({ reports: ['view_collections'], payments: ['view'] });
 
       await expect(guard.canActivate(contextFor('getReports'))).resolves.toBe(true);
       // payments:void is missing, so the route that needs both stays shut.
@@ -175,13 +175,13 @@ describe('PermissionGuard', () => {
     });
 
     it("grants nothing from another organization's role with the same id", async () => {
-      actAsCustomRole({ reports: ['view'] }, 'org-2');
+      actAsCustomRole({ reports: ['view_collections'] }, 'org-2');
 
       await expect(guard.canActivate(contextFor('getReports'))).rejects.toBeInstanceOf(ForbiddenException);
     });
 
     it('denies a custom role without an active organization', async () => {
-      actAsCustomRole({ reports: ['view'] });
+      actAsCustomRole({ reports: ['view_collections'] });
 
       await expect(guard.canActivate(contextFor('getReports', null))).rejects.toBeInstanceOf(ForbiddenException);
     });

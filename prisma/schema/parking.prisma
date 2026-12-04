@@ -191,6 +191,9 @@ model ParkingTerminal {
 }
 
 // Prisma has no partial-index concept. One OPEN shift per terminal is in prisma/rls/tenant-policies.sql.
+// CONFIRMED is a supervisor's verification: confirmedAt and confirmedBy say when and who,
+// and receivedCash is the cash they counted. Expected and declared cash never change after
+// the declaration. Expected cash is the drawer only; non-cash exits are reconciled apart.
 model ParkingShift {
   id           String             @id @default(uuid())
   status       ParkingShiftStatus @default(OPEN)
@@ -200,6 +203,9 @@ model ParkingShift {
   expectedCash Decimal?           @map("expected_cash") @db.Decimal(12, 2)
   declaredCash Decimal?           @map("declared_cash") @db.Decimal(12, 2)
   note         String?
+  // Null on a shift confirmed before verification existed: it has no variance.
+  receivedCash Decimal?           @map("received_cash") @db.Decimal(12, 2)
+  verifyNote   String?            @map("verify_note")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -237,6 +243,17 @@ model ParkingSession {
   feeAmount      Decimal? @map("fee_amount") @db.Decimal(12, 2)
   amountTendered Decimal? @map("amount_tendered") @db.Decimal(12, 2)
   changeGiven    Decimal? @map("change_given") @db.Decimal(12, 2)
+  // The exit charged another plan than the lowest-fee one the API priced at that moment.
+  ratePlanOverridden Boolean @default(false) @map("rate_plan_overridden")
+
+  // How the exit fee was paid: CASH into the shift's drawer, or ONLINE to one of the
+  // organization's payment destinations. ONLINE keeps the destination's name as it read
+  // then, and the payer's reference: its last 4 characters always, the whole of it if given.
+  // The allowed combinations are the CHECK in prisma/rls/tenant-policies.sql.
+  paymentMethod          PaymentMethod @default(CASH) @map("payment_method")
+  paymentDestinationName String?       @map("payment_destination_name")
+  paymentReferenceLast4  String?       @map("payment_reference_last4")
+  paymentReference       String?       @map("payment_reference")
 
   voidedAt     DateTime? @map("voided_at")
   voidedReason String?   @map("voided_reason")
@@ -267,6 +284,9 @@ model ParkingSession {
   voidedById       String?         @map("voided_by_id")
   voidedBy         User?           @relation("ParkingSessionVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
 
+  paymentDestinationId String?             @map("payment_destination_id")
+  paymentDestination   PaymentDestination? @relation(fields: [paymentDestinationId], references: [id], onDelete: Restrict)
+
   @@unique([organizationId, ticketCode])
   @@index([organizationId])
   @@index([terminalId, status])
@@ -277,6 +297,7 @@ model ParkingSession {
   @@index([ratePlanId])
   @@index([voidedById])
   @@index([passId])
+  @@index([paymentDestinationId])
   @@map("parking_sessions")
 }
 

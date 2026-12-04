@@ -18,9 +18,23 @@ jobs:
   test:
     runs-on: ubuntu-latest
     env:
-      # prisma.config.ts resolves the datasource from the environment. Nothing
-      # here connects; the URL only has to exist and parse.
+      # Unit specs never connect. Migrations and test/db specs use this database.
       DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+      APP_USER_DB_PASSWORD: ci-app-user
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v5
 
@@ -31,6 +45,21 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun x prisma generate
       - run: bun run test
+
+      # Real Postgres, as a NOBYPASSRLS role: mocked specs cannot catch SQL
+      # Postgres rejects, such as lower(jsonb) in the audit log search.
+      - run: bun x prisma migrate deploy
+      - run: bun run db:setup-app-role
+        env:
+          # Only to pass env validation; the script connects to Postgres alone.
+          BETTER_AUTH_SECRET: ci-better-auth-secret-at-least-32-chars
+          R2_ACCOUNT_ID: ci
+          R2_ACCESS_KEY_ID: ci
+          R2_SECRET_ACCESS_KEY: ci
+          R2_BUCKET: ci
+      - run: bun run test:db
+        env:
+          TEST_DATABASE_URL: postgresql://app_user:ci-app-user@localhost:5432/ci
 
   build:
     needs: test

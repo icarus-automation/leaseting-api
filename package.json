@@ -17,6 +17,8 @@
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
+    "test:db": "jest --config ./test/jest-db.json --runInBand",
+    "eval:kit": "bun test/evals/kit/kit.eval.ts",
     "db:setup-app-role": "bun scripts/setup-app-role.ts",
     "db:ensure-owner-role": "bun scripts/ensure-owner-role.ts",
     "db:migrate:deploy": "prisma migrate deploy",

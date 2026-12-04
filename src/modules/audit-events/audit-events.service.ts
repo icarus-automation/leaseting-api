@@ -3,8 +3,8 @@ import { AuditAction, AuditTargetType, Prisma } from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { manilaDayRange } from '../../common/utils/date.util';
-import { containsText, everyTerm } from '../../common/utils/text-search.util';
-import { auditTermWhere } from './audit-search';
+import { containsText, everyTerm, searchTerms } from '../../common/utils/text-search.util';
+import { auditSearchNeedle, auditTermWhere, snapshotMatchSql, snapshotNeedle } from './audit-search';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { actionsForArea, areaOf, AuditArea } from './audit-areas';
@@ -106,7 +106,7 @@ export class AuditEventsService {
         ? { action: query.action }
         : query.area && { action: { in: actionsForArea(query.area) } }),
       ...(query.propertyId && { propertyId: query.propertyId }),
-      ...searchWhere(q, query.actor),
+      ...searchWhere(q, query.actor, await this.snapshotMatches(q)),
       ...((query.from || query.to) && {
         createdAt: {
           ...(query.from && { gte: manilaDayRange(query.from, query.from).start }),
@@ -133,6 +133,24 @@ export class AuditEventsService {
     );
   }
 
+  /**
+   * Event ids whose stored before/after text holds each snapshot word of `q`,
+   * keyed by the word's needle. One batch, so `set_config` and the reads share
+   * a connection and the organization's RLS applies to them.
+   */
+  private async snapshotMatches(q: string | undefined): Promise<Map<string, string[]>> {
+    const needles = [...new Set(searchTerms(q).flatMap((term) => snapshotNeedle(term) ?? []))];
+    if (needles.length === 0) return new Map();
+
+    const { client, organizationId } = this.tenantPrisma;
+    const [, ...matches] = (await client.$transaction([
+      client.$executeRaw`SELECT set_config('app.current_org_id', ${organizationId}, true)`,
+      ...needles.map((needle) => client.$queryRaw<{ id: string }[]>(snapshotMatchSql(organizationId, needle))),
+    ])) as [number, ...{ id: string }[][]];
+
+    return new Map(needles.map((needle, index) => [needle, matches[index].map((row) => row.id)]));
+  }
+
   /** People on events this viewer can see, alphabetical by the stored name. */
   async listActors(viewerScope: PropertyScope = PropertyScope.ALL): Promise<AuditActorOption[]> {
     const rows = await this.tenantPrisma.client.auditEvent.findMany({
@@ -155,9 +173,13 @@ export class AuditEventsService {
  * on the same object, which a second OR would replace. A target word may
  * match the label, the action, the target type, or the snapshot.
  */
-function searchWhere(target: string | undefined, actor: string | undefined): Prisma.AuditEventWhereInput {
+function searchWhere(
+  target: string | undefined,
+  actor: string | undefined,
+  snapshotMatches: ReadonlyMap<string, readonly string[]>,
+): Prisma.AuditEventWhereInput {
   const clauses = [
-    everyTerm(target, auditTermWhere),
+    everyTerm(target, (term) => auditTermWhere(term, snapshotMatches.get(auditSearchNeedle(term)))),
     everyTerm(actor, (term) => ({ OR: [{ actorName: containsText(term) }, { actorEmail: containsText(term) }] })),
   ].filter((clause) => clause !== null);
   return clauses.length ? { AND: clauses } : {};

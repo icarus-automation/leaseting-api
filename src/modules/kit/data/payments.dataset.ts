@@ -36,11 +36,12 @@ export const paymentsDataset = defineDataset({
   id: 'payments',
   title: 'Payments Received',
   summary:
-    'Payments actually collected, with the date, tenant, unit, bill settled, amount, method ' +
+    'Tenant bill payments actually collected, with the date, tenant, unit, bill settled, amount, method ' +
     '(with the destination an online payment went to) ' +
     'and reference number. Use for collection summaries, receipt logs, remittance reports, ' +
     '"what did we collect", "who paid". Refundable deposits are not revenue and are left out; ' +
-    'a deposit applied to a bill shows here with method DEPOSIT.',
+    'a deposit applied to a bill shows here with method DEPOSIT. Parking gate fees are not here: ' +
+    'use the parking_ datasets for parking money.',
   paramsDoc:
     'from and to (yyyy-mm-dd, defaults to the last 90 days), propertyId, search (tenant name), ' +
     `method (${Object.values(PaymentMethod).join(' | ')})`,

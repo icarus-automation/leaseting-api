@@ -162,7 +162,6 @@ export const ROUTE_ACCESS_BASELINE: Readonly<Record<string, readonly Organizatio
   'POST /parking-attendants/:id/enable': ['owner', 'admin'],
   'POST /parking-attendants/:id/password': ['owner', 'admin'],
   'POST /parking-overview/sessions/:id/void': ['owner', 'admin'],
-  'POST /parking-overview/shifts/:id/confirm': ['owner', 'admin'],
   'POST /parking-terminals': ['owner', 'admin', 'member'],
   'POST /parking/sessions': ['owner', 'admin', 'member', 'parking_attendant'],
   'POST /parking/sessions/:id/exit': ['owner', 'admin', 'member', 'parking_attendant'],

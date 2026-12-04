@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { AuditAction, AuditTargetType, ParkingBillingBasis, Prisma } from '@prisma/client';
 
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
@@ -34,6 +34,8 @@ export interface RatePlanResponse {
   windowStartMinute: number | null;
   windowEndMinute: number | null;
   isArchived: boolean;
+  /** Never priced a parking stay and is not the gate default, so it can be deleted for good. */
+  deletable: boolean;
   amounts: RatePlanAmountResponse[];
   durationTiers: RatePlanDurationTierResponse[];
   overtimeAmounts: RatePlanAmountResponse[];
@@ -50,11 +52,22 @@ const amountInclude = {
     include: { amounts: { include: { vehicleType: vehicleTypeSelect } } },
   },
   overtimeAmounts: { include: { vehicleType: vehicleTypeSelect } },
+  _count: { select: { parkingSessions: true, defaultForParkingRules: true } },
 } as const;
+
+/**
+ * Prices for a live vehicle type. A save rewrites only these: an archived type's stored prices
+ * stay, so restoring the type brings them back.
+ */
+const LIVE_TYPE = { vehicleType: { isArchived: false } } as const;
 
 type RatePlanWithAmounts = Prisma.RatePlanGetPayload<{ include: typeof amountInclude }>;
 
 type PricedAmount = { vehicleTypeId: string; amount: Prisma.Decimal };
+
+const usedPlanMessage = (name: string) => `${name} has priced parking stays, so it can only be archived.`;
+const gateDefaultMessage = (name: string) =>
+  `${name} is the default plan at the gate. Choose another default in Parking rules first.`;
 
 @Injectable()
 export class RatePlansService {
@@ -190,7 +203,7 @@ export class RatePlansService {
           await tx.ratePlan.update({ where: { id }, data: header });
           if (amounts !== null) {
             await tx.ratePlanAmount.deleteMany({
-              where: { ratePlanId: id, organizationId: this.tenantPrisma.organizationId },
+              where: { ratePlanId: id, organizationId: this.tenantPrisma.organizationId, ...LIVE_TYPE },
             });
             await tx.ratePlanAmount.createMany({
               data: amounts.map((amount) => ({
@@ -202,10 +215,13 @@ export class RatePlansService {
             });
           }
           if (durationTiers !== null) {
+            const keptByLength = await this.archivedTypeTierPrices(tx, id);
             await tx.ratePlanDurationTier.deleteMany({
               where: { ratePlanId: id, organizationId: this.tenantPrisma.organizationId },
             });
             for (const [sortOrder, tier] of durationTiers.entries()) {
+              const kept = keptByLength.get(tier.incrementCount) ?? [];
+              keptByLength.delete(tier.incrementCount);
               await tx.ratePlanDurationTier.create({
                 data: {
                   organizationId: this.tenantPrisma.organizationId,
@@ -213,7 +229,7 @@ export class RatePlansService {
                   sortOrder,
                   incrementCount: tier.incrementCount,
                   amounts: {
-                    create: tier.amounts.map((amount) => ({
+                    create: [...tier.amounts, ...kept].map((amount) => ({
                       organizationId: this.tenantPrisma.organizationId,
                       vehicleTypeId: amount.vehicleTypeId,
                       amount: amount.amount,
@@ -224,8 +240,14 @@ export class RatePlansService {
             }
           }
           if (overtimeAmounts !== null) {
+            // Without a window no overtime price applies, an archived type's included.
+            const keepsWindow = windowStartMinute !== null && windowEndMinute !== null;
             await tx.ratePlanOvertimeAmount.deleteMany({
-              where: { ratePlanId: id, organizationId: this.tenantPrisma.organizationId },
+              where: {
+                ratePlanId: id,
+                organizationId: this.tenantPrisma.organizationId,
+                ...(keepsWindow ? LIVE_TYPE : {}),
+              },
             });
             if (overtimeAmounts.length > 0) {
               await tx.ratePlanOvertimeAmount.createMany({
@@ -266,7 +288,8 @@ export class RatePlansService {
   }
 
   private async setArchived(id: string, isArchived: boolean, actor: AuditActor | null = null): Promise<RatePlanResponse> {
-    await this.getRatePlanHeader(id);
+    const header = await this.getRatePlanHeader(id);
+    if (isArchived) await this.assertNotGateDefault(header);
 
     const ratePlan = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
       const updated = await tx.ratePlan.update({
@@ -287,6 +310,57 @@ export class RatePlansService {
       return updated;
     });
     return this.toRatePlanResponse(ratePlan);
+  }
+
+  /** Deletes a plan for good, only when no stay was priced with it and the gate does not default to it. */
+  async deleteRatePlan(id: string, actor: AuditActor | null = null): Promise<{ id: string }> {
+    const plan = await this.tenantPrisma.client.ratePlan.findFirst({
+      where: { id },
+      select: {
+        id: true,
+        name: true,
+        isArchived: true,
+        _count: { select: { parkingSessions: true, defaultForParkingRules: true } },
+      },
+    });
+    if (!plan) throw new NotFoundException('Rate plan not found');
+    if (plan._count.parkingSessions > 0) throw new ConflictException(usedPlanMessage(plan.name));
+    if (plan._count.defaultForParkingRules > 0) throw new ConflictException(gateDefaultMessage(plan.name));
+
+    await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      await tx.ratePlan.delete({ where: { id } });
+      await this.recordPlan(
+        tx,
+        actor,
+        AuditAction.RATE_PLAN_DELETED,
+        plan,
+        { status: plan.isArchived ? 'Archived' : 'Active' },
+        { status: 'Deleted' },
+      );
+    });
+    return { id };
+  }
+
+  /** Opening-band prices of archived types, keyed by band length, to carry over a save. */
+  private async archivedTypeTierPrices(
+    tx: Prisma.TransactionClient,
+    ratePlanId: string,
+  ): Promise<Map<number, PricedAmount[]>> {
+    const rows = await tx.ratePlanDurationTierAmount.findMany({
+      where: { durationTier: { ratePlanId }, vehicleType: { isArchived: true } },
+      select: { vehicleTypeId: true, amount: true, durationTier: { select: { incrementCount: true, sortOrder: true } } },
+      orderBy: { durationTier: { sortOrder: 'asc' } },
+    });
+    const byLength = new Map<number, { sortOrder: number; amounts: PricedAmount[] }>();
+    for (const row of rows) {
+      const { incrementCount, sortOrder } = row.durationTier;
+      const band = byLength.get(incrementCount) ?? { sortOrder, amounts: [] };
+      // Two bands of one length: the first keeps its prices, as it is the one a save matches.
+      if (band.sortOrder !== sortOrder) continue;
+      band.amounts.push({ vehicleTypeId: row.vehicleTypeId, amount: row.amount });
+      byLength.set(incrementCount, band);
+    }
+    return new Map([...byLength].map(([length, band]) => [length, band.amounts]));
   }
 
   private async recordPlan(
@@ -337,10 +411,16 @@ export class RatePlansService {
 
     const vehicleTypes = await this.tenantPrisma.client.vehicleType.findMany({
       where: { id: { in: ids } },
-      select: { id: true },
+      select: { id: true, name: true, isArchived: true },
     });
     if (vehicleTypes.length !== ids.length) {
       throw new BadRequestException('One or more vehicle types were not found');
+    }
+    const archived = vehicleTypes.filter((type) => type.isArchived).map((type) => type.name);
+    if (archived.length > 0) {
+      throw new BadRequestException(
+        `${archived.join(', ')} ${archived.length === 1 ? 'is' : 'are'} archived. Restore it in Vehicle types to set a price.`,
+      );
     }
 
     return amounts.map((amount) => ({
@@ -368,6 +448,17 @@ export class RatePlansService {
     }
   }
 
+  /**
+   * The gate charges the cheapest live plan, so it needs at least one: the default plan cannot be
+   * archived or deleted, which keeps one live plan for every organization.
+   */
+  private async assertNotGateDefault(plan: { id: string; name: string }): Promise<void> {
+    const defaults = await this.tenantPrisma.client.parkingRules.count({
+      where: { defaultTransientRatePlanId: plan.id },
+    });
+    if (defaults > 0) throw new ConflictException(gateDefaultMessage(plan.name));
+  }
+
   private async getRatePlanHeader(id: string): Promise<{
     id: string;
     name: string;
@@ -382,7 +473,7 @@ export class RatePlansService {
         name: true,
         windowStartMinute: true,
         windowEndMinute: true,
-        _count: { select: { overtimeAmounts: true } },
+        _count: { select: { overtimeAmounts: { where: LIVE_TYPE } } },
       },
     });
     if (!existing) throw new NotFoundException('Rate plan not found');
@@ -405,6 +496,7 @@ export class RatePlansService {
       windowStartMinute: ratePlan.windowStartMinute,
       windowEndMinute: ratePlan.windowEndMinute,
       isArchived: ratePlan.isArchived,
+      deletable: ratePlan._count.parkingSessions === 0 && ratePlan._count.defaultForParkingRules === 0,
       amounts: this.toAmountResponses(ratePlan.amounts),
       durationTiers: ratePlan.durationTiers.map((tier) => ({
         incrementCount: tier.incrementCount,

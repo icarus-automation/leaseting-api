@@ -6,7 +6,7 @@ Chart data for Dashboard → Parking overview → Revenue trends. A success body
 
 ## Auth
 
-`parking:view`, the same permission as `GET /parking-overview/summary`. Owner, admin, and member have it. A custom role needs `parking:view`. `reports:view` does not open this route. Parking attendants and residents cannot call it.
+`parking:view`, the same permission as `GET /parking-overview/summary`. Owner, admin, and member have it. A custom role needs `parking:view`. `reports:view_parking` does not open this route. Parking attendants and residents cannot call it.
 
 A caller limited to some properties sees only those. `propertyId` outside that list is 403.
 

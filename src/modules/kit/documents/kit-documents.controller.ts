@@ -1,12 +1,13 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Res } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Req, Res } from '@nestjs/common';
 import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 
+import { AccessContextService, type RequestWithSession } from '../../../core/auth/access-context.service';
 import { RequirePermission } from '../../../core/auth/require-permission.decorator';
 import { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
 import { KitMessageDTO } from '../chat/kit-chat.dto';
-import { KitChatAuthor, KitChatMessageResponse, KitChatService } from '../chat/kit-chat.service';
+import { KitChatMessageResponse, KitChatService } from '../chat/kit-chat.service';
 import { KitDocumentService, KitDocumentTurn } from './kit-document.service';
 
 @Controller()
@@ -15,6 +16,7 @@ export class KitDocumentsController {
     private readonly kitDocuments: KitDocumentService,
     private readonly kitChat: KitChatService,
     private readonly tenantPrisma: TenantPrismaService,
+    private readonly accessContext: AccessContextService,
   ) {}
 
   @Get('kit/documents/:id')
@@ -32,8 +34,10 @@ export class KitDocumentsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: KitMessageDTO,
     @Session() session: UserSession,
+    @Req() request: Request,
   ): Promise<KitChatMessageResponse> {
-    return this.kitChat.refineDocument(id, toAuthor(session), body.content);
+    const { permissions } = await this.accessContext.resolve(request as RequestWithSession);
+    return this.kitChat.refineDocument(id, { id: session.user.id, name: session.user.name, permissions }, body.content);
   }
 
   @Get('kit/documents/:id/download')
@@ -53,8 +57,4 @@ export class KitDocumentsController {
     response.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
     response.end(file.bytes);
   }
-}
-
-function toAuthor(session: UserSession): KitChatAuthor {
-  return { id: session.user.id, name: session.user.name };
 }

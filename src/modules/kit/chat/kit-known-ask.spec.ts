@@ -2,6 +2,7 @@ import type { ChatMessage } from '../../../core/ai/ai.types';
 import type { DatasetResult, KitDataset } from '../data/dataset.types';
 import {
   knownDataAsk,
+  knownReplyRows,
   knownStaticReply,
   openingGreeting,
   renderKnownDataReply,
@@ -71,6 +72,85 @@ describe('known Ask Kit questions', () => {
     expect(knownDataAsk('How do I mark an overdue bill as paid?', NO_HISTORY)).toBeNull();
     expect(knownDataAsk('Paano i-check kung sino ang late?', NO_HISTORY)).toBeNull();
     expect(knownDataAsk("Who's overdue?", NO_HISTORY)?.plan.dataset).toBe('unpaid_bills');
+  });
+
+  it.each([
+    'Draft a polite reminder for a tenant who is two weeks late on rent.',
+    'Write a message to tenants with overdue bills',
+    'Can you rewrite this for a late tenant: pay now',
+    'Polite reminder for tenants with due bills',
+    'Gawan mo ng paalala ang mga late na tenant',
+    'Translate this notice for the tenants who owe',
+    'What does overdue mean in Leaseting?',
+  ])('leaves writing and how-to requests to the model: %s', (question) => {
+    expect(knownDataAsk(question, NO_HISTORY)).toBeNull();
+  });
+
+  it.each([
+    ['How much parking income today?', 'today'],
+    ['in richmond square organization. how much there parking income. as of today.', 'today'],
+    ['How much did parking collect yesterday?', 'yesterday'],
+    ['Parking revenue this week', 'this_week'],
+    ['Magkano ang kinita ng parking ngayong buwan?', 'this_month'],
+    ['What is our parking income?', 'today'],
+  ])('reads %s as parking totals for %s', (question, period) => {
+    expect(planFor(question)).toEqual({
+      topic: 'in_scope',
+      shape: null,
+      dataset: 'parking_summary',
+      params: { period },
+    });
+  });
+
+  it('leaves other parking ranges and parking how-tos to the router', () => {
+    expect(knownDataAsk('Parking income last 3 days', NO_HISTORY)).toBeNull();
+    expect(knownDataAsk('Parking revenue for November', NO_HISTORY)).toBeNull();
+    expect(knownDataAsk('Parking income today and yesterday', NO_HISTORY)).toBeNull();
+    expect(knownDataAsk('How do I see parking income?', NO_HISTORY)).toBeNull();
+    expect(knownDataAsk('Export parking income today to Excel', NO_HISTORY)).toBeNull();
+  });
+
+  it("gives today's parking income as Parking Overview's Collected today, passes apart", () => {
+    const totals = result('parking_summary', [
+      {
+        period: 'today, Dec 4, 2026',
+        collected: 1_240,
+        paidExits: 9,
+        passPayments: 1_500,
+        passPaymentCount: 1,
+        passRefunds: 0,
+      },
+    ]);
+    const reply = renderKnownDataReply({ kind: 'parking_income', period: 'today' }, totals, 'english');
+
+    expect(reply).toContain('**₱1,240.00** today');
+    expect(reply).toContain('9 paid exits');
+    expect(reply).toContain('Collected today figure on Parking Overview');
+    expect(reply).toContain('₱1,500.00 from 1 payment');
+    expect(reply).not.toMatch(/\[\d\]|https?:/);
+  });
+
+  it('says plainly when no car has paid yet, without the pass line when there are no passes', () => {
+    const totals = result('parking_summary', [
+      { period: 'yesterday', collected: 0, paidExits: 0, passPayments: 0, passPaymentCount: 0, passRefunds: 0 },
+    ]);
+    const reply = renderKnownDataReply({ kind: 'parking_income', period: 'yesterday' }, totals, 'english');
+    expect(reply).toBe('No vehicle has paid at the gate yesterday, so parking has collected ₱0.00.');
+    expect(renderKnownDataReply({ kind: 'parking_income', period: 'today' }, totals, 'taglish')).toContain(
+      'Wala pang paid exit ngayong araw',
+    );
+  });
+
+  it('chips only the rows a canned reply states', () => {
+    const rows = Array.from({ length: 8 }, (_, index) => ({ residentName: `Tenant ${index}`, unitNo: `${index}` }));
+    expect(knownReplyRows({ kind: 'vacant_units' }, result('units', rows))).toHaveLength(5);
+    expect(knownReplyRows({ kind: 'due_bills', overdueOnly: false }, result('unpaid_bills', rows))).toHaveLength(8);
+  });
+
+  it('says nothing is outstanding instead of a load failure when no bill is open', () => {
+    const reply = renderKnownDataReply({ kind: 'outstanding_balance' }, result('outstanding_balance', []), 'english');
+    expect(reply).toContain('nothing is outstanding');
+    expect(reply).not.toContain("couldn't load");
   });
 
   it('greets with the first name only', () => {

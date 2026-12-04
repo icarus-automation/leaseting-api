@@ -2,7 +2,9 @@ import type { ChatMessage } from '../../../core/ai/ai.types';
 import type { DataPlan } from '../data/data-plan';
 import { formatValue } from '../data/dataset-format.util';
 import type { DatasetResult, DatasetRow } from '../data/dataset.types';
+import type { ParkingPeriod } from '../data/parking/parking-window';
 import { readHorizonDays } from '../query/date-phrase.util';
+import { MONTH_NAME_PATTERN } from '../query/month-names.const';
 import { residentPlace } from '../residents/resident-label.util';
 import type { KitResident } from '../residents/resident-lookup';
 
@@ -18,7 +20,8 @@ export type KnownDataIntent =
   | { kind: 'outstanding_balance' }
   | { kind: 'resident_account'; search: string }
   | { kind: 'expiring_leases'; withinDays: number }
-  | { kind: 'vacant_units' };
+  | { kind: 'vacant_units' }
+  | { kind: 'parking_income'; period: ParkingPeriod };
 
 export interface KnownDataAsk {
   intent: KnownDataIntent;
@@ -36,9 +39,30 @@ const IDENTITY_QUESTION =
   /\b(?:who\s+(?:created|made|built|developed|manages?|owns?)\s+you|who\s+are\s+you|what(?:'s|\s+is)\s+(?:the\s+)?company\s+name|your\s+(?:creator|company)|sino\s+(?:ang\s+)?(?:gumawa|nag-?build|developer)|anong\s+(?:pangalan\s+ng\s+)?company)\b/i;
 /** "How do I…", "where is…": a question about using the app, which the router sends to the guides. */
 const HOW_TO_QUESTION =
-  /^\s*(?:how\s+(?:do|can|should|would)\s+(?:i|we|you)\b|how\s+to\b|where\s+(?:do|can|is|are)\b|paano\b|saan\b)/i;
+  /^\s*(?:how\s+(?:do|can|should|would)\s+(?:i|we|you)\b|how\s+to\b|where\s+(?:do|can|is|are)\b|what\s+does\b|paano\b|saan\b)/i;
 const DOCUMENT_REQUEST =
   /\b(?:build|create|document|download|excel|export|file|make|pdf|spreadsheet|xlsx)\b/i;
+/**
+ * Writing for the user: a draft, a rewrite, a message to send. Those need the
+ * model, even when they name a late tenant or a bill.
+ */
+const WRITING_REQUEST =
+  /\b(?:draft|write|compose|rewrite|re-?word|rephrase|paraphrase|polish|proofread|translate|template|letter|message|reminder|notice|e-?mail|sms|text|memo|announcement|reply|polite(?:ly)?|friendly|firm(?:ly)?|gentle|gently|isulat|sulatan|paalala|mensahe)\b/i;
+
+/** "Parking income today", "magkano ang kinita ng parking": the money the gate and the passes took. */
+const PARKING_MONEY =
+  /\b(?:income|revenue|collect(?:ed|ions?)?|earn(?:ed|ings?)?|made|sales?|kita|kinita|benta|nakolekta)\b/i;
+const PARKING_PERIOD_WORDS: readonly [RegExp, ParkingPeriod][] = [
+  [/\b(?:yesterday|kahapon)\b/i, 'yesterday'],
+  [/\bthis\s+week\b|\bngayong\s+linggo\b/i, 'this_week'],
+  [/\bthis\s+month\b|\bngayong\s+buwan\b/i, 'this_month'],
+  [/\b(?:today|ngayon|so\s+far)\b/i, 'today'],
+];
+/** Any other time phrase: a range only the router can read. */
+const OTHER_PERIOD = new RegExp(
+  String.raw`\b(?:last|past|previous|next|since|between|from)\b|\b(?:days?|weeks?|months?|years?)\b|\d|${MONTH_NAME_PATTERN.source}`,
+  'i',
+);
 
 export function replyLanguage(content: string): ReplyLanguage {
   return TAGALOG_WORDS.test(content) ? 'taglish' : 'english';
@@ -90,6 +114,29 @@ export function renderKnownDataReply(
       return expiringLeasesReply(result, intent.withinDays, language);
     case 'vacant_units':
       return vacantUnitsReply(result, language);
+    case 'parking_income':
+      return parkingIncomeReply(result, intent.period, language);
+  }
+}
+
+/**
+ * The rows a canned reply states, so its chips are only records it used. The
+ * due-bills reply totals every row; the lists show their first few.
+ */
+export function knownReplyRows(intent: KnownDataIntent, result: DatasetResult): DatasetRow[] {
+  switch (intent.kind) {
+    case 'due_bills':
+    case 'outstanding_balance':
+    case 'parking_income':
+      return result.rows;
+    case 'resident_account': {
+      const payments = result.rows.filter(isPaymentRow).slice(0, INLINE_RECORD_LIMIT);
+      return result.rows[0] ? [result.rows[0], ...payments.filter((row) => row !== result.rows[0])] : [];
+    }
+    case 'on_time_payers':
+    case 'expiring_leases':
+    case 'vacant_units':
+      return result.rows.slice(0, INLINE_RECORD_LIMIT);
   }
 }
 
@@ -144,8 +191,21 @@ export function openingGreeting(name: string): string {
 function detectKnownDataAsk(content: string): KnownDataAsk | null {
   const language = replyLanguage(content);
   const normalized = content.trim();
-  if (DOCUMENT_REQUEST.test(normalized) || HOW_TO_QUESTION.test(normalized)) return null;
+  // Shortcuts take plain lookups only: files, how-tos and writing go to the router.
+  if (DOCUMENT_REQUEST.test(normalized) || HOW_TO_QUESTION.test(normalized) || WRITING_REQUEST.test(normalized)) {
+    return null;
+  }
   const lower = normalized.toLocaleLowerCase();
+
+  if (/\bparking\b/i.test(normalized) && PARKING_MONEY.test(normalized)) {
+    const period = readParkingPeriod(normalized);
+    if (!period) return null;
+    return {
+      language,
+      intent: { kind: 'parking_income', period },
+      plan: { topic: 'in_scope', shape: null, dataset: 'parking_summary', params: { period } },
+    };
+  }
 
   const residentName = extractResidentName(normalized);
   const asksResidentAccount =
@@ -240,6 +300,19 @@ function detectKnownDataAsk(content: string): KnownDataAsk | null {
   }
 
   return null;
+}
+
+/** Today when no time is named; null for any range but the four Kit reads itself. */
+function readParkingPeriod(content: string): ParkingPeriod | null {
+  let rest = content;
+  const found: ParkingPeriod[] = [];
+  for (const [pattern, period] of PARKING_PERIOD_WORDS) {
+    if (!pattern.test(rest)) continue;
+    found.push(period);
+    rest = rest.replace(pattern, ' ');
+  }
+  if (found.length > 1 || OTHER_PERIOD.test(rest)) return null;
+  return found[0] ?? 'today';
 }
 
 function extractResidentName(content: string): string | null {
@@ -363,9 +436,72 @@ function onTimePayersReply(result: DatasetResult, language: ReplyLanguage): stri
   return [intro, ...lines].join('\n');
 }
 
+const PARKING_WHEN: Record<ReplyLanguage, Record<ParkingPeriod, string>> = {
+  english: { today: 'today', yesterday: 'yesterday', this_week: 'this week', this_month: 'this month', custom: '' },
+  taglish: {
+    today: 'ngayong araw',
+    yesterday: 'kahapon',
+    this_week: 'ngayong linggo',
+    this_month: 'ngayong buwan',
+    custom: '',
+  },
+};
+
+/**
+ * Parking money in Parking Overview's own terms: Collected is the paid exit
+ * fees, so today's figure is its "Collected today". Pass payments are said
+ * apart, because that card leaves them out.
+ */
+function parkingIncomeReply(result: DatasetResult, period: ParkingPeriod, language: ReplyLanguage): string {
+  const row = result.rows[0];
+  const when = PARKING_WHEN[language][period] || `for ${textValue(row ?? {}, 'period')}`;
+  const isToday = period === 'today';
+  const exits = row ? numberValue(row, 'paidExits') : 0;
+  const collected = money(row ? numberValue(row, 'collected') : 0);
+  const plural = exits === 1 ? '' : 's';
+
+  const gate =
+    language === 'taglish'
+      ? exits === 0
+        ? `Wala pang paid exit ${when}, kaya ${collected} pa ang na-collect ng parking.`
+        : `Naka-collect ang parking ng **${collected}** ${when} sa mga property mo, mula sa ${exits} paid exit${plural}, cash at non-cash.`
+      : exits === 0
+        ? `No vehicle has paid at the gate ${when}, so parking has collected ${collected}.`
+        : `Parking collected **${collected}** ${when} across your properties, from ${exits} paid exit${plural}, cash and non-cash.`;
+  const overview = !isToday
+    ? ''
+    : language === 'taglish'
+      ? ' Ito ang Collected today sa Parking Overview.'
+      : " That's the Collected today figure on Parking Overview.";
+  return `${gate}${overview}${row ? passPaymentsLine(row, isToday, language) : ''}`;
+}
+
+function passPaymentsLine(row: DatasetRow, isToday: boolean, language: ReplyLanguage): string {
+  const count = numberValue(row, 'passPaymentCount');
+  const refunds = numberValue(row, 'passRefunds');
+  if (count === 0 && refunds === 0) return '';
+
+  const plural = count === 1 ? '' : 's';
+  const leftOut = isToday ? 'Collected today' : language === 'taglish' ? 'figure na iyan' : 'that figure';
+  if (language === 'taglish') {
+    const less = refunds > 0 ? `, bawas ang ${money(refunds)} na refund` : '';
+    return count === 0
+      ? ` May ${money(refunds)} na pass refund din, na hindi kasama sa ${leftOut}.`
+      : ` Hiwalay pa ang ${money(numberValue(row, 'passPayments'))} mula sa ${count} monthly pass payment${plural}${less}, na hindi kasama sa ${leftOut}.`;
+  }
+  const less = refunds > 0 ? `, less ${money(refunds)} in refunds` : '';
+  return count === 0
+    ? ` Pass refunds of ${money(refunds)} were recorded too, which ${leftOut} leaves out.`
+    : ` Monthly pass payments add ${money(numberValue(row, 'passPayments'))} from ${count} payment${plural}${less}, which ${leftOut} leaves out.`;
+}
+
 function outstandingBalanceReply(result: DatasetResult, language: ReplyLanguage): string {
   const row = result.rows[0];
-  if (!row) return unavailableReply(language);
+  if (!row) {
+    return language === 'taglish'
+      ? 'Walang open bill sa live records ngayon, kaya wala kang outstanding balance.'
+      : 'There are no open bills in the live records right now, so nothing is outstanding.';
+  }
   const balance = money(numberValue(row, 'balance'));
   const billCount = numberValue(row, 'billCount');
   const residentCount = numberValue(row, 'residentCount');
@@ -394,9 +530,7 @@ function residentAccountReply(
   const intro = language === 'taglish'
     ? `Ang current balance ni **${residentName}**, Unit ${unitNo}, ay **${balance}** as of ${balanceAsOf}.`
     : `**${residentName}**, Unit ${unitNo}, has a current balance of **${balance}** as of ${balanceAsOf}.`;
-  const payments = result.rows.filter(
-    (candidate) => candidate.paidOn instanceof Date && typeof candidate.paymentAmount === 'number',
-  );
+  const payments = result.rows.filter(isPaymentRow);
   if (payments.length === 0) {
     return language === 'taglish'
       ? `${intro} Wala pang confirmed payment history sa records.`
@@ -458,6 +592,11 @@ function vacantUnitsReply(result: DatasetResult, language: ReplyLanguage): strin
     lines.push(language === 'taglish' ? 'Pwede kong i-export ang buong listahan.' : 'I can export the full list.');
   }
   return [intro, ...lines].join('\n');
+}
+
+/** A row of a tenant's account that is one confirmed payment. */
+function isPaymentRow(row: DatasetRow): boolean {
+  return row.paidOn instanceof Date && typeof row.paymentAmount === 'number';
 }
 
 function textValue(row: DatasetRow, key: string): string {

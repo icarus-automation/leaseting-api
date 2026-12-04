@@ -7,10 +7,18 @@ import {
   PERMISSION_METADATA,
   PERMISSION_STATEMENT,
   Permission,
+  REPORT_PERMISSIONS,
   customRoleOf,
   permissionsOf,
   toStatement,
 } from './permissions';
+import {
+  MEMBER_PERMISSIONS_BEFORE_SPLIT,
+  PERMISSION_MOVES,
+  PERMISSION_SPLITS,
+  withMovedCodes,
+  withSplitCodes,
+} from './permission-splits.fixture';
 
 /**
  * What the old `@OrgRoles(['owner', 'admin'])` lists kept from members, plus
@@ -25,7 +33,7 @@ const OWNER_AND_ADMIN_ONLY: Permission[] = [
   'payment_submissions:review',
   'payment_destinations:manage',
   'parking:void',
-  'parking:confirm_shift',
+  'parking_shifts:verify',
   'parking_passes:sell',
   'parking_passes:administer',
   'parking_attendants:manage',
@@ -117,6 +125,39 @@ describe('system roles', () => {
     );
   });
 
+  it('keeps every code member held before the coarse codes were split', () => {
+    const before = withSplitCodes(MEMBER_PERMISSIONS_BEFORE_SPLIT);
+
+    expect(new Set(permissionsOf('member'))).toEqual(new Set(before));
+  });
+
+  it('gives owner and admin every part of every split code', () => {
+    const parts = Object.values(PERMISSION_SPLITS).flat();
+
+    for (const role of ['owner', 'admin'] as const) {
+      expect(permissionsOf(role)).toEqual(expect.arrayContaining(parts));
+    }
+  });
+
+  it('replaces each split code with catalog codes only, and drops the old code', () => {
+    for (const [legacy, parts] of Object.entries(PERMISSION_SPLITS)) {
+      expect(ALL_PERMISSIONS).not.toContain(legacy);
+      expect(ALL_PERMISSIONS).toEqual(expect.arrayContaining([...parts]));
+    }
+    expect(REPORT_PERMISSIONS).toEqual(PERMISSION_SPLITS['reports:view']);
+  });
+
+  it('moves shift confirmation to parking_shifts:verify, held by owner and admin and not by member', () => {
+    for (const [legacy, moved] of Object.entries(PERMISSION_MOVES)) {
+      expect(ALL_PERMISSIONS).not.toContain(legacy);
+      expect(ALL_PERMISSIONS).toEqual(expect.arrayContaining([...moved]));
+    }
+    expect(permissionsOf('owner')).toContain('parking_shifts:verify');
+    expect(permissionsOf('admin')).toContain('parking_shifts:verify');
+    expect(permissionsOf('member')).not.toContain('parking_shifts:verify');
+    expect(PERMISSION_METADATA['parking_shifts:verify']).toMatchObject({ group: 'parking', grantable: true });
+  });
+
   it('gives the dedicated app roles nothing in the organization', () => {
     for (const role of ['resident', 'parking_attendant'] as const) {
       expect(permissionsOf(role)).toEqual([]);
@@ -179,6 +220,49 @@ describe('permissionsOf', () => {
       const shadow = new Map([['member', customRoleOf(JSON.stringify({ payments: ['void'] }))]]);
 
       expect(permissionsOf('member', shadow)).toEqual(permissionsOf('member'));
+    });
+
+    it('grants parking reports alone, without any leasing or financial report', () => {
+      const parkingReports = new Map([[CUSTOM_ROLE_ID, customRoleOf(JSON.stringify({ reports: ['view_parking'] }))]]);
+
+      expect(permissionsOf(CUSTOM_ROLE_ID, parkingReports)).toEqual(['reports:view_parking']);
+    });
+
+    it('reads a backfilled statement, which still carries the old action, as the new codes only', () => {
+      const backfilled = JSON.stringify({
+        reports: ['view', ...PERMISSION_SPLITS['reports:view'].map((code) => code.split(':')[1])],
+        settings: ['manage'],
+        billing_setup: ['manage'],
+        property_types: ['manage'],
+        parking_setup: ['manage'],
+        parking_rates: ['manage'],
+        parking_terminals: ['manage'],
+      });
+      const roles = new Map([[CUSTOM_ROLE_ID, customRoleOf(backfilled)]]);
+
+      expect(new Set(permissionsOf(CUSTOM_ROLE_ID, roles))).toEqual(
+        new Set(withSplitCodes(['reports:view', 'settings:manage', 'parking_setup:manage'])),
+      );
+    });
+
+    it('reads a role backfilled for verification, which still carries confirm_shift, as verify only', () => {
+      const backfilled = JSON.stringify({ parking: ['view', 'confirm_shift'], parking_shifts: ['verify'] });
+      const roles = new Map([[CUSTOM_ROLE_ID, customRoleOf(backfilled)]]);
+
+      expect(permissionsOf(CUSTOM_ROLE_ID, roles)).toEqual(withMovedCodes(['parking:view', 'parking:confirm_shift']));
+      expect(permissionsOf(CUSTOM_ROLE_ID, roles)).toEqual(['parking:view', 'parking_shifts:verify']);
+    });
+
+    it('grants verify on its own, without any other parking permission', () => {
+      const verifier = new Map([[CUSTOM_ROLE_ID, customRoleOf(JSON.stringify({ parking_shifts: ['verify'] }))]]);
+
+      expect(permissionsOf(CUSTOM_ROLE_ID, verifier)).toEqual(['parking_shifts:verify']);
+    });
+
+    it('grants nothing for a split code that was never backfilled', () => {
+      const legacy = new Map([[CUSTOM_ROLE_ID, customRoleOf(JSON.stringify({ reports: ['view'], settings: ['manage'] }))]]);
+
+      expect(permissionsOf(CUSTOM_ROLE_ID, legacy)).toEqual([]);
     });
 
     it('grants no code for Better Auth defaults, unknown actions, or an unreadable statement', () => {

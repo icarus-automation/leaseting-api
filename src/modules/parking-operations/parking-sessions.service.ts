@@ -1,17 +1,23 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { ParkingSessionStatus, Prisma } from '@prisma/client';
+import { AuditAction, AuditTargetType, ParkingSessionStatus, PaymentMethod, Prisma } from '@prisma/client';
 
 import { claimExclusiveUpdate } from '../../common/utils/claim-exclusive-update.util';
 import { dateOnlyToday, manilaDateOnly } from '../../common/utils/date.util';
-import { ParkingFeePlan, computeParkingFee } from './parking-fee.util';
+import { changeFor, resolveExitPayment } from './parking-exit-payment.util';
+import { PlanQuote, QuotablePlan, chooseRate, quoteEveryPlan } from './parking-rate-quotes.util';
 import {
   generateTicketCode,
   normalizeTicketCode,
 } from './parking-ticket-code.util';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
+import { PrismaService } from '../../core/database/prisma.service';
+import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { passCovers, plateMatchKey } from '../parking-passes/parking-pass.util';
 import { ParkingRulesService } from '../parking-rules/parking-rules.service';
+import { PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
+import { sortRatePlans } from '../rate-plans/rate-plan-order.util';
 import { CreateParkingSessionDTO } from './dto/create-parking-session.dto';
 import { ExitParkingSessionDTO } from './dto/exit-parking-session.dto';
 import { FilterParkingSessionsDTO } from './dto/filter-parking-sessions.dto';
@@ -35,12 +41,30 @@ export interface ParkingSessionResponse {
   feeAmount: string | null;
   amountTendered: string | null;
   changeGiven: string | null;
+  /** The attendant charged a plan that cost more than the best rate. */
+  ratePlanOverridden: boolean;
+  /** CASH, or ONLINE to a payment destination. CASH until the stay is paid. */
+  paymentMethod: PaymentMethod;
+  paymentDestinationId: string | null;
+  /** The destination's name when the exit was paid. */
+  paymentDestinationName: string | null;
+  /** The last 4 characters of the payer's reference, in capitals. ONLINE only. */
+  paymentReferenceLast4: string | null;
+  /** The payer's whole reference, when the attendant entered it. */
+  paymentReference: string | null;
   entryShiftId: string;
   entryAttendantDisplayName: string;
   exitShiftId: string | null;
   exitAttendantDisplayName: string | null;
   /** Set on a monthly pass stay, whatever it ends up costing. */
   passId: string | null;
+}
+
+/** What a stay costs under one live rate plan. */
+export interface RateQuoteResponse {
+  ratePlanId: string;
+  ratePlanName: string;
+  feeAmount: string;
 }
 
 export interface ParkingFeeQuote {
@@ -54,10 +78,19 @@ export interface ParkingFeeQuote {
   stayMinutes: number;
   billedMinutes: number;
   graceMinutes: number;
-  /** Null with the name when a pass covers the stay: no rate plan priced it. */
+  /**
+   * The plan and fee the exit charges now: the requested plan, or the best rate. Null with
+   * the name when a pass covers the stay: no rate plan priced it.
+   */
   ratePlanId: string | null;
   ratePlanName: string | null;
   feeAmount: string;
+  /** The lowest fee among the organization's live plans for this stay. Null when a pass covers it. */
+  bestRate: RateQuoteResponse | null;
+  /** Every live plan that prices this stay for its vehicle type, lowest fee first. Empty when a pass covers it. */
+  quotes: RateQuoteResponse[];
+  /** The requested plan costs more than the best rate. */
+  ratePlanOverridden: boolean;
   /** Set on a monthly pass stay, whatever it costs. */
   passId: string | null;
 }
@@ -70,6 +103,9 @@ interface PricedStay {
   ratePlanId: string | null;
   ratePlanName: string | null;
   feeAmount: Prisma.Decimal;
+  bestRate: PlanQuote | null;
+  quotes: PlanQuote[];
+  ratePlanOverridden: boolean;
 }
 
 const sessionInclude = {
@@ -118,10 +154,13 @@ const MINUTE_MS = 60_000;
 @Injectable()
 export class ParkingSessionsService {
   constructor(
+    private readonly prisma: PrismaService,
     private readonly tenantPrisma: TenantPrismaService,
     private readonly parkingRules: ParkingRulesService,
     private readonly shifts: ParkingShiftsService,
     private readonly propertyScope: PropertyScopeService,
+    private readonly destinations: PaymentDestinationsService,
+    private readonly audit: AuditEventsService,
   ) {}
 
   async openSession(
@@ -217,46 +256,81 @@ export class ParkingSessionsService {
       ratePlanId: priced.ratePlanId,
       ratePlanName: priced.ratePlanName,
       feeAmount: priced.feeAmount.toFixed(2),
+      bestRate: priced.bestRate && toRateQuoteResponse(priced.bestRate),
+      quotes: priced.quotes.map(toRateQuoteResponse),
+      ratePlanOverridden: priced.ratePlanOverridden,
       passId: session.passId,
     };
   }
 
+  /**
+   * Closes the stay at the fee priced now: the best rate, or the plan the attendant picked.
+   * Cash goes into the shift's drawer. A non-cash payment names an enabled destination of
+   * the shift's property and the payer's reference, and stays out of the drawer.
+   */
   async payExit(
     id: string,
     body: ExitParkingSessionDTO,
-    attendantId: string,
+    attendant: AuditActor,
   ): Promise<ParkingSessionResponse> {
-    const shift = await this.shifts.requireOpenShift(body.shiftId, attendantId);
+    const shift = await this.shifts.requireOpenShift(body.shiftId, attendant.id);
     const session = await this.requireOpenSession(id);
+    const payment = resolveExitPayment(body);
+    const destination = payment.destinationId
+      ? (
+          await this.destinations.resolvePaymentMethod(shift.propertyId, {
+            method: PaymentMethod.ONLINE,
+            destinationId: payment.destinationId,
+          })
+        ).destination
+      : null;
 
     const exitAt = new Date();
     const priced = await this.priceStay(session, exitAt, body.ratePlanId);
-
     const tendered = new Prisma.Decimal(body.amountTendered);
-    if (tendered.lessThan(priced.feeAmount)) {
-      throw new BadRequestException(
-        `Cash tendered is less than the ${priced.feeAmount.toFixed(2)} fee`,
-      );
-    }
+    const changeGiven = changeFor(payment.method, priced.feeAmount, tendered);
 
-    await claimExclusiveUpdate(
-      this.tenantPrisma.client.parkingSession.updateMany({
-        where: { id, status: ParkingSessionStatus.OPEN },
-        data: {
-          status: ParkingSessionStatus.PAID,
-          exitAt,
-          ratePlanId: priced.ratePlanId,
-          ratePlanName: priced.ratePlanName,
-          billedMinutes: priced.billedMinutes,
-          feeAmount: priced.feeAmount,
-          amountTendered: tendered,
-          changeGiven: tendered.minus(priced.feeAmount),
-          exitShiftId: shift.id,
-          exitAttendantId: attendantId,
-        },
-      }),
-      'This stub has already been paid',
-    );
+    await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      await claimExclusiveUpdate(
+        tx.parkingSession.updateMany({
+          where: { id, status: ParkingSessionStatus.OPEN },
+          data: {
+            status: ParkingSessionStatus.PAID,
+            exitAt,
+            ratePlanId: priced.ratePlanId,
+            ratePlanName: priced.ratePlanName,
+            ratePlanOverridden: priced.ratePlanOverridden,
+            billedMinutes: priced.billedMinutes,
+            feeAmount: priced.feeAmount,
+            amountTendered: tendered,
+            changeGiven,
+            paymentMethod: payment.method,
+            paymentDestinationId: destination?.id ?? null,
+            paymentDestinationName: destination?.displayName ?? null,
+            paymentReferenceLast4: payment.referenceLast4,
+            paymentReference: payment.reference,
+            exitShiftId: shift.id,
+            exitAttendantId: attendant.id,
+          },
+        }),
+        'This stub has already been paid',
+      );
+      if (priced.ratePlanOverridden && priced.bestRate) {
+        await this.audit.record(tx, {
+          organizationId: this.tenantPrisma.organizationId,
+          action: AuditAction.PARKING_RATE_OVERRIDDEN,
+          actor: attendant,
+          target: {
+            type: AuditTargetType.PARKING_SESSION,
+            id: session.id,
+            label: `${session.plateNumber} · ${session.ticketCode}`,
+          },
+          propertyId: session.terminal.propertyId,
+          before: { ratePlan: priced.bestRate.ratePlanName, fee: toFeeDecimal(priced.bestRate.fee).toFixed(2) },
+          after: { ratePlan: priced.ratePlanName ?? '', fee: priced.feeAmount.toFixed(2) },
+        });
+      }
+    });
 
     const paid = await this.tenantPrisma.client.parkingSession.findFirstOrThrow({
       where: { id },
@@ -265,11 +339,15 @@ export class ParkingSessionsService {
     return this.toSessionResponse(paid);
   }
 
-  /** A stay its pass still covers has no fee and needs no rate plan. Every other stay takes the normal rate. */
+  /**
+   * A stay its pass still covers has no fee and needs no rate plan. Every other stay is priced
+   * under each live plan with a price for its vehicle type, and charges the lowest fee unless
+   * the attendant picked another of those plans.
+   */
   private async priceStay(
     session: SessionWithContext,
     exitAt: Date,
-    ratePlanIdOverride?: string,
+    pickedPlanId?: string,
   ): Promise<PricedStay> {
     const stayMinutes = Math.max(
       0,
@@ -284,59 +362,59 @@ export class ParkingSessionsService {
         ratePlanId: null,
         ratePlanName: null,
         feeAmount: new Prisma.Decimal(0),
+        bestRate: null,
+        quotes: [],
+        ratePlanOverridden: false,
       };
     }
 
-    const rules = await this.parkingRules.getParkingRules();
-    const ratePlanId = ratePlanIdOverride ?? rules.defaultTransientRatePlanId;
-    if (!ratePlanId) {
-      throw new BadRequestException(
-        'No default rate plan is set for this organization. Set one in Settings before collecting.',
-      );
-    }
-
-    const plan = await this.tenantPrisma.client.ratePlan.findFirst({
-      where: { id: ratePlanId },
-      include: ratePlanInclude,
-    });
-    if (!plan) throw new BadRequestException('Rate plan not found');
-    if (plan.isArchived) throw new BadRequestException(`${plan.name} is archived`);
-
-    const feePlan: ParkingFeePlan = {
-      billingBasis: plan.billingBasis,
-      increment: plan.increment,
-      amounts: plan.amounts.map(toFeeAmount),
-      durationTiers: plan.durationTiers.map((tier) => ({
-        incrementCount: tier.incrementCount,
-        amounts: tier.amounts.map(toFeeAmount),
-      })),
-      windowStartMinute: plan.windowStartMinute,
-      windowEndMinute: plan.windowEndMinute,
-      overtimeAmounts: plan.overtimeAmounts.map(toFeeAmount),
-    };
-
-    const fee = computeParkingFee({
+    const [rules, livePlans] = await Promise.all([
+      this.parkingRules.getParkingRules(),
+      this.tenantPrisma.client.ratePlan.findMany({ where: { isArchived: false }, include: ratePlanInclude }),
+    ]);
+    const quotes = quoteEveryPlan({
       entryAt: session.entryAt,
       exitAt,
       vehicleTypeId: session.vehicleTypeId,
-      plan: feePlan,
+      plans: sortRatePlans(livePlans).map(toQuotablePlan),
       rules: { graceMinutes: rules.graceMinutes, roundingMode: rules.roundingMode },
     });
-    if (fee === null) {
-      throw new BadRequestException(
-        `${plan.name} has no price for ${session.vehicleType.name}. Set one in Settings.`,
-      );
-    }
+    const choice = chooseRate(quotes, pickedPlanId);
+    if (!choice) throw await this.unpricedStayError(session, quotes.length, pickedPlanId);
 
     return {
       exitAt,
       stayMinutes,
       billedMinutes: Math.max(0, stayMinutes - rules.graceMinutes),
       graceMinutes: rules.graceMinutes,
-      ratePlanId: plan.id,
-      ratePlanName: plan.name,
-      feeAmount: new Prisma.Decimal(fee.toFixed(2)),
+      ratePlanId: choice.chosen.ratePlanId,
+      ratePlanName: choice.chosen.ratePlanName,
+      feeAmount: toFeeDecimal(choice.chosen.fee),
+      bestRate: choice.best,
+      quotes: choice.quotes,
+      ratePlanOverridden: choice.overridden,
     };
+  }
+
+  /** Why the stay has no fee to charge: no live plan prices it, or the picked plan cannot. */
+  private async unpricedStayError(
+    session: SessionWithContext,
+    quoteCount: number,
+    pickedPlanId: string | undefined,
+  ): Promise<BadRequestException> {
+    const vehicleType = session.vehicleType.name;
+    if (quoteCount === 0 || !pickedPlanId) {
+      return new BadRequestException(
+        `No live rate plan has a price for ${vehicleType}. Set one in Settings before collecting.`,
+      );
+    }
+    const plan = await this.tenantPrisma.client.ratePlan.findFirst({
+      where: { id: pickedPlanId },
+      select: { name: true, isArchived: true },
+    });
+    if (!plan) return new BadRequestException('Rate plan not found');
+    if (plan.isArchived) return new BadRequestException(`${plan.name} is archived. Pick another plan.`);
+    return new BadRequestException(`${plan.name} cannot price this stay for ${vehicleType}. Pick another plan.`);
   }
 
   /** The pass was checked a moment ago; a 409 here means it does not fit this entry after all. */
@@ -390,6 +468,12 @@ export class ParkingSessionsService {
       feeAmount: session.feeAmount?.toFixed(2) ?? null,
       amountTendered: session.amountTendered?.toFixed(2) ?? null,
       changeGiven: session.changeGiven?.toFixed(2) ?? null,
+      ratePlanOverridden: session.ratePlanOverridden,
+      paymentMethod: session.paymentMethod,
+      paymentDestinationId: session.paymentDestinationId,
+      paymentDestinationName: session.paymentDestinationName,
+      paymentReferenceLast4: session.paymentReferenceLast4,
+      paymentReference: session.paymentReference,
       entryShiftId: session.entryShiftId,
       entryAttendantDisplayName: session.entryAttendant.name,
       exitShiftId: session.exitShiftId,
@@ -418,6 +502,37 @@ function passEntryProblem(
 
 function toFeeAmount(row: { vehicleTypeId: string; amount: Prisma.Decimal }) {
   return { vehicleTypeId: row.vehicleTypeId, amount: row.amount.toFixed(2) };
+}
+
+type RatePlanWithPrices = Prisma.RatePlanGetPayload<{ include: typeof ratePlanInclude }>;
+
+function toQuotablePlan(plan: RatePlanWithPrices): QuotablePlan {
+  return {
+    id: plan.id,
+    name: plan.name,
+    billingBasis: plan.billingBasis,
+    increment: plan.increment,
+    amounts: plan.amounts.map(toFeeAmount),
+    durationTiers: plan.durationTiers.map((tier) => ({
+      incrementCount: tier.incrementCount,
+      amounts: tier.amounts.map(toFeeAmount),
+    })),
+    windowStartMinute: plan.windowStartMinute,
+    windowEndMinute: plan.windowEndMinute,
+    overtimeAmounts: plan.overtimeAmounts.map(toFeeAmount),
+  };
+}
+
+function toFeeDecimal(fee: number): Prisma.Decimal {
+  return new Prisma.Decimal(fee.toFixed(2));
+}
+
+function toRateQuoteResponse(quote: PlanQuote): RateQuoteResponse {
+  return {
+    ratePlanId: quote.ratePlanId,
+    ratePlanName: quote.ratePlanName,
+    feeAmount: toFeeDecimal(quote.fee).toFixed(2),
+  };
 }
 
 function normalizePlate(raw: string): string {

@@ -3,6 +3,7 @@ import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { AllowAudience } from '../../core/auth/allow-audience.decorator';
+import type { PaymentDestinationSummary } from '../payment-destinations/payment-destinations.service';
 import { DeclareParkingShiftDTO } from './dto/declare-parking-shift.dto';
 import { OpenParkingShiftDTO } from './dto/open-parking-shift.dto';
 import {
@@ -35,6 +36,14 @@ export class ParkingShiftsController {
     @Session() session: UserSession,
   ): Promise<ParkingShiftSummary> {
     return this.shifts.getShiftSummary(id, session.user.id);
+  }
+
+  @Get('shifts/:id/payment-destinations')
+  async getPaymentDestinations(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Session() session: UserSession,
+  ): Promise<PaymentDestinationSummary[]> {
+    return this.shifts.getPaymentDestinations(id, session.user.id);
   }
 
   @Post('shifts/:id/declare')

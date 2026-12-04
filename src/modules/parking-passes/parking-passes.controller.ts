@@ -197,7 +197,7 @@ export class ParkingPassPricesController {
   }
 
   @Put()
-  @RequirePermission('parking_setup:manage')
+  @RequirePermission('parking_rates:manage')
   async replaceParkingPassPrices(
     @Param('propertyId', ParseUUIDPipe) propertyId: string,
     @Body() body: ReplaceParkingPassPricesDTO,

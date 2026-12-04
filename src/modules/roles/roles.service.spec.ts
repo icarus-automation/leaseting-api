@@ -81,7 +81,7 @@ function createFakeDatabase() {
       'leases:manage',
     ]),
     role({ role: NIGHT_GUARD_ID, name: 'Night guard', isActive: false }, ['parking:view']),
-    role({ role: COLLECTIONS_ID, name: 'Collections clerk' }, ['reports:view', 'bills:view']),
+    role({ role: COLLECTIONS_ID, name: 'Collections clerk' }, ['reports:view_collections', 'bills:view']),
     // The same name in another organization does not collide.
     role({ id: 'row-b', role: '7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d', name: 'Courier', organizationId: ORG_B }, [
       'bills:view',
@@ -377,11 +377,11 @@ describe('RolesService', () => {
         const { writes, service } = setup();
 
         await expect(
-          refusalOf(service.createRole(people.clerk, { ...body, permissions: ['reports:view', 'bills:manage'] })),
+          refusalOf(service.createRole(people.clerk, { ...body, permissions: ['reports:view_collections', 'bills:manage'] })),
         ).resolves.toMatchObject({ status: 403, details: { permissions: ['bills:manage'] } });
         await expect(
-          service.createRole(people.clerk, { ...body, permissions: ['reports:view', 'bills:view'] }),
-        ).resolves.toMatchObject({ permissions: ['bills:view', 'reports:view'] });
+          service.createRole(people.clerk, { ...body, permissions: ['reports:view_collections', 'bills:view'] }),
+        ).resolves.toMatchObject({ permissions: ['bills:view', 'reports:view_collections'] });
         expect(writes).toEqual(['create Accountant']);
       });
 
@@ -508,7 +508,7 @@ describe('RolesService', () => {
         const { writes, service } = setup();
 
         await expect(
-          refusalOf(service.updateRole(people.clerk, COLLECTIONS_ID, { permissions: ['reports:view', 'bills:view', 'payments:void'] })),
+          refusalOf(service.updateRole(people.clerk, COLLECTIONS_ID, { permissions: ['reports:view_collections', 'bills:view', 'payments:void'] })),
         ).resolves.toMatchObject({ status: 403, code: ROLE_ERROR_CODES.notHeld, details: { permissions: ['payments:void'] } });
         expect(writes).toEqual([]);
       });

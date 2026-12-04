@@ -48,10 +48,10 @@ A renewal while the pass is `valid` starts the day after `paidUntil` and ends on
 | `POST /parking-passes/:id/bills` | `parking_passes:administer` |
 | `POST /parking-pass-payments/:id/refunds` | `parking_passes:administer` |
 | `GET /properties/:propertyId/parking-pass-prices` | `parking:view` |
-| `PUT /properties/:propertyId/parking-pass-prices` | `parking_setup:manage` |
-| `GET /reports/parking/passes` | `reports:view` |
-| `GET /reports/parking/pass-payments` | `reports:view` |
-| `GET /reports/parking/pass-bills` | `reports:view` |
+| `PUT /properties/:propertyId/parking-pass-prices` | `parking_rates:manage` |
+| `GET /reports/parking/passes` | `reports:view_parking` |
+| `GET /reports/parking/pass-payments` | `reports:view_parking` |
+| `GET /reports/parking/pass-bills` | `reports:view_parking` |
 | `GET /portal/parking-passes` | Residence Care resident |
 | `PUT /parking-attendants/:id/permissions` | `parking_attendants:manage` and `parking_passes:administer` |
 
@@ -69,7 +69,7 @@ Plate change, card link and unlink, end, and refund each write one audit event i
 }
 ```
 
-`PUT /properties/:propertyId/parking-pass-prices` replaces the price list and the grace days. A vehicle type omitted from `prices` is not offered. `graceDays` is 0 to 366. Each amount is greater than 0 and has at most two decimal places.
+`PUT /properties/:propertyId/parking-pass-prices` replaces the price list and the grace days. A vehicle type omitted from `prices` is not offered. An archived vehicle type is left out of `GET`, refused with 400 in `PUT`, and keeps its stored price through a `PUT`, so restoring the type offers it again at that price. `graceDays` is 0 to 366. Each amount is greater than 0 and has at most two decimal places.
 
 ```json
 {
@@ -90,7 +90,7 @@ The response matches the GET body. This call does not change an existing pass or
 
 An attendant sends `shiftId` for their own open shift at this property. Staff omit `shiftId`.
 
-A vehicle type with no price is rejected. A second open pass for the same property and plate match key is rejected.
+A vehicle type with no price is rejected, and so is an archived vehicle type, before any payment is taken. A second open pass for the same property and plate match key is rejected. A pass already sold keeps renewing at its type's price after the type is archived.
 
 ```json
 {
@@ -353,7 +353,7 @@ A parking shift's expected cash is the gate fees on its paid exits, plus the `CA
 { "expectedCash": "2120.50", "gateCash": "320.50", "passCash": "2300.00", "passRefunds": "500.00" }
 ```
 
-Pass payments by GCash, bank, or through a bill never reach the drawer, so they are left out.
+Pass payments by GCash, bank, or through a bill never reach the drawer, so they are left out. Exit fees paid to a payment destination are left out the same way and listed apart as `nonCash`; see `docs/fe-parking-best-rate-api.md`.
 
 ## Reports
 

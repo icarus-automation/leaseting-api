@@ -1,6 +1,6 @@
 import { ParkingBillingBasis, ParkingRoundingMode } from '@prisma/client';
 
-import { computeParkingFee, durationFee, type ParkingFeePlan } from './parking-fee.util';
+import { computeParkingFee, durationFee, snapUnits, type ParkingFeePlan } from './parking-fee.util';
 
 const carId = 'car';
 const pht = (local: string) => new Date(`${local}+08:00`);
@@ -80,5 +80,53 @@ describe('computeParkingFee — PH examples', () => {
       rules: ceil,
     });
     expect(fee).toBe(150 + 40);
+  });
+});
+
+describe('snapUnits — any unit and interval count', () => {
+  it('bills at least one increment once a stay is billable, under either rounding', () => {
+    const weekMinutes = 7 * 1440;
+    expect(snapUnits(120, weekMinutes, ParkingRoundingMode.NEAREST)).toBe(1);
+    expect(snapUnits(120, weekMinutes, ParkingRoundingMode.CEIL)).toBe(1);
+    expect(snapUnits(20, 60, ParkingRoundingMode.NEAREST)).toBe(1);
+  });
+
+  it('still rounds to the nearest increment past the first', () => {
+    expect(snapUnits(70 * 60, 1440, ParkingRoundingMode.NEAREST)).toBe(3);
+    expect(snapUnits(80 * 60, 60, ParkingRoundingMode.NEAREST)).toBe(80);
+    expect(snapUnits(89, 60, ParkingRoundingMode.NEAREST)).toBe(1);
+    expect(snapUnits(91, 60, ParkingRoundingMode.NEAREST)).toBe(2);
+  });
+
+  it('bills nothing for no billable time', () => {
+    expect(snapUnits(0, 60, ParkingRoundingMode.NEAREST)).toBe(0);
+  });
+});
+
+describe('computeParkingFee — a window with no overtime price for the type', () => {
+  const noCarOvertime = (): ParkingFeePlan => ({ ...overnightPlan(), overtimeAmounts: [] });
+
+  it('cannot price time outside the window, rather than billing it free', () => {
+    expect(
+      computeParkingFee({
+        entryAt: pht('2026-09-06T19:00:00'),
+        exitAt: pht('2026-09-07T08:00:00'),
+        vehicleTypeId: carId,
+        plan: noCarOvertime(),
+        rules: ceil,
+      }),
+    ).toBeNull();
+  });
+
+  it('still prices a stay that stays inside the window', () => {
+    expect(
+      computeParkingFee({
+        entryAt: pht('2026-09-06T19:00:00'),
+        exitAt: pht('2026-09-07T05:00:00'),
+        vehicleTypeId: carId,
+        plan: noCarOvertime(),
+        rules: ceil,
+      }),
+    ).toBe(150);
   });
 });

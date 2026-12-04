@@ -35,6 +35,11 @@ function amountMap(rows: ParkingFeeAmount[]): Map<string, number> {
   return new Map(rows.map((row) => [row.vehicleTypeId, Number(row.amount)]));
 }
 
+/**
+ * Billable minutes as whole increments. Any billable time is at least one increment, so
+ * NEAREST never rounds a stay down to nothing: a plan billed every 7 days would otherwise
+ * price every stay under 3.5 days at zero, whatever its unit and interval count.
+ */
 export function snapUnits(
   minutes: number,
   incrementMinutes: number,
@@ -42,8 +47,8 @@ export function snapUnits(
 ): number {
   if (minutes <= 0 || incrementMinutes <= 0) return 0;
   const raw = minutes / incrementMinutes;
-  if (roundingMode === ParkingRoundingMode.CEIL) return Math.ceil(raw);
-  return Math.round(raw);
+  const units = roundingMode === ParkingRoundingMode.CEIL ? Math.ceil(raw) : Math.round(raw);
+  return Math.max(1, units);
 }
 
 export function durationFee(
@@ -72,6 +77,11 @@ export function durationFee(
   return fee + remaining * succeeding;
 }
 
+/**
+ * What the stay costs under one plan, or null when the plan cannot price it for this
+ * vehicle type: no price for the type, or time outside the plan's window and no overtime
+ * price for the type. Null means the plan does not apply, never that the stay is free.
+ */
 export function computeParkingFee(args: {
   entryAt: Date;
   exitAt: Date;
@@ -107,11 +117,13 @@ export function computeParkingFee(args: {
   );
   if (inFee === null) return null;
 
-  const overtimeRate = amountMap(args.plan.overtimeAmounts).get(args.vehicleTypeId) ?? 0;
   const overtimeHours = snapUnits(
     split.outWindowMinutes,
     OVERTIME_INCREMENT_MINUTES,
     args.rules.roundingMode,
   );
+  if (overtimeHours === 0) return inFee;
+  const overtimeRate = amountMap(args.plan.overtimeAmounts).get(args.vehicleTypeId);
+  if (overtimeRate === undefined) return null;
   return inFee + overtimeHours * overtimeRate;
 }

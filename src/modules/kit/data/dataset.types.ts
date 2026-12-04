@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { dateOnlyToday } from '../../../common/utils/date.util';
+import type { Permission } from '../../../core/auth/permissions';
 import type { PropertyScope } from '../../../core/auth/property-scope';
 import type { TenantClient } from '../../../core/database/tenant-context';
 
@@ -25,6 +26,7 @@ export interface DatasetContext {
 }
 export interface KitDataset {
   readonly id: string;
+  readonly permission?: Permission;
   readonly title: string;
   readonly summary: string;
   readonly paramsDoc: string;
@@ -53,6 +55,7 @@ export interface DatasetResult {
 
 export interface DatasetConfig<P> {
   id: string;
+  permission?: Permission;
   title: string;
   summary: string;
   paramsDoc: string;
@@ -67,6 +70,7 @@ export interface DatasetConfig<P> {
 export function defineDataset<P>(config: DatasetConfig<P>): KitDataset {
   return {
     id: config.id,
+    permission: config.permission,
     title: config.title,
     summary: config.summary,
     paramsDoc: config.paramsDoc,

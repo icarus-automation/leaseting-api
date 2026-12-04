@@ -1,8 +1,10 @@
 import { z } from 'zod';
 
 import type { Permission } from '../../../core/auth/permissions';
+import type { DatasetRow } from '../data/dataset.types';
 import { KIT_ENTITY_TYPES, type KitEntity, type KitEntityType, rowEntities, tenantEntity } from '../data/kit-entity';
 import type { KitReadOutcome } from '../data/kit-data.service';
+import { namesPerson } from './kit-reply-rows.util';
 
 /** The most chips one reply carries. */
 export const MAX_REPLY_ENTITIES = 6;
@@ -18,18 +20,31 @@ const ENTITY_PERMISSION: Record<KitEntityType, Permission> = {
   payment_submission: 'payment_submissions:view',
 };
 
+/** What the settled reply says, so chips stay to the records it used. */
+export interface ReplyUse {
+  /** The reply as the user reads it. */
+  text: string;
+  /** The rows of this turn's read that the reply states. */
+  rows: readonly DatasetRow[];
+}
+
 /**
  * The records a reply links to, taken only from what this turn's read
- * returned: tenants the ask named, then each row's records in row order. Rows
- * list their main record first, so every row's main record comes before any
- * row's second one. Deduped by type and id, limited to records the asker can
- * open, capped at [MAX_REPLY_ENTITIES]. None when the asker's permissions are
+ * returned and the reply used: tenants the ask named that the reply names,
+ * then the records of each row the reply states, in row order. Rows list
+ * their main record first, so every row's main record comes before any row's
+ * second one. Deduped by type and id, limited to records the asker can open,
+ * capped at [MAX_REPLY_ENTITIES]. None when the asker's permissions are
  * unknown, as with app page links.
  */
-export function replyEntities(outcome: KitReadOutcome, permissions: readonly Permission[] | undefined): KitEntity[] {
+export function replyEntities(
+  outcome: KitReadOutcome,
+  permissions: readonly Permission[] | undefined,
+  use: ReplyUse,
+): KitEntity[] {
   if (!permissions) return [];
   const allowed = new Set(permissions);
-  const groups = entityGroups(outcome);
+  const groups = entityGroups(outcome, use);
   const depth = Math.max(0, ...groups.map((group) => group.length));
   const picked = new Map<string, KitEntity>();
 
@@ -45,12 +60,19 @@ export function replyEntities(outcome: KitReadOutcome, permissions: readonly Per
   return [...picked.values()];
 }
 
-function entityGroups(outcome: KitReadOutcome): KitEntity[][] {
-  if (outcome.kind === 'ambiguous') return outcome.candidates.map((candidate) => [tenantEntity(candidate)]);
+function entityGroups(outcome: KitReadOutcome, use: ReplyUse): KitEntity[][] {
+  if (outcome.kind === 'ambiguous') {
+    return outcome.candidates
+      .filter((candidate) => namesPerson(use.text, candidate.name))
+      .map((candidate) => [tenantEntity(candidate)]);
+  }
   if (outcome.kind !== 'records') return [];
+  const used = new Set(use.rows);
   return [
-    ...outcome.residents.map((resident) => [tenantEntity(resident)]),
-    ...outcome.result.rows.map(rowEntities),
+    ...outcome.residents
+      .filter((resident) => namesPerson(use.text, resident.name))
+      .map((resident) => [tenantEntity(resident)]),
+    ...outcome.result.rows.filter((row) => used.has(row)).map(rowEntities),
   ];
 }
 

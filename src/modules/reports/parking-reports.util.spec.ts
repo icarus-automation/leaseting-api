@@ -1,4 +1,4 @@
-import { ParkingShiftStatus, Prisma } from '@prisma/client';
+import { ParkingShiftStatus, PaymentMethod, Prisma } from '@prisma/client';
 
 import {
   DeclaredShift,
@@ -30,6 +30,8 @@ const exit = (overrides: Partial<PaidExit> = {}): PaidExit => ({
   shiftId: 'shift-1',
   shiftOpenedAt: manila(3, 6),
   ratePlanName: 'Hourly',
+  ratePlanOverridden: false,
+  paymentMethod: PaymentMethod.CASH,
   passId: null,
   ...overrides,
 });
@@ -43,6 +45,9 @@ const shift = (overrides: Partial<DeclaredShift> = {}): DeclaredShift => ({
   confirmedByName: null,
   expectedCash: new Prisma.Decimal('1000.00'),
   declaredCash: new Prisma.Decimal('1000.00'),
+  receivedCash: null,
+  verifyNote: null,
+  nonCashCollected: new Prisma.Decimal('0'),
   note: null,
   propertyId: 'prop-1',
   propertyName: 'Brickstone',
@@ -86,10 +91,29 @@ describe('parking-reports.util', () => {
       expect(report.totals).toEqual({
         exits: 2,
         collected: '100.50',
+        nonCashCollected: '0.00',
         billedMinutes: 90,
         averageFee: '50.25',
         averageStayMinutes: 45,
+        overridden: 0,
       });
+    });
+
+    it('counts the exits charged above the best rate, by plan, and the money taken through destinations', () => {
+      const report = buildParkingRevenueReport(
+        [
+          exit({ id: 's1', ratePlanName: 'Hourly', ratePlanOverridden: true }),
+          exit({ id: 's2', ratePlanName: 'Daily', paymentMethod: PaymentMethod.ONLINE }),
+          exit({ id: 's3', ratePlanName: 'Daily' }),
+        ],
+        WINDOW,
+      );
+
+      expect(report.totals).toMatchObject({ collected: '300.00', nonCashCollected: '100.00', overridden: 1 });
+      expect(report.breakdowns['rate-plan'].map((row) => [row.label, row.overridden])).toEqual([
+        ['Daily', 0],
+        ['Hourly', 1],
+      ]);
     });
 
     it('has every breakdown add back up to the same cash', () => {
@@ -245,6 +269,38 @@ describe('parking-reports.util', () => {
       );
 
       expect(report.totals).toMatchObject({ shifts: 2, awaitingConfirm: 1, confirmed: 1 });
+    });
+
+    it('shows the counted cash against the declared amount, and the non-cash beside it', () => {
+      const report = buildShiftCashVarianceReport(
+        [
+          shift({
+            id: 'verified',
+            status: ParkingShiftStatus.CONFIRMED,
+            expectedCash: new Prisma.Decimal('850.00'),
+            declaredCash: new Prisma.Decimal('850.00'),
+            receivedCash: new Prisma.Decimal('800.00'),
+            verifyNote: 'Recounted with the attendant',
+            nonCashCollected: new Prisma.Decimal('300.00'),
+          }),
+          shift({ id: 'legacy', status: ParkingShiftStatus.CONFIRMED }),
+        ],
+        WINDOW,
+      );
+
+      expect(report.rows.find((row) => row.shiftId === 'verified')).toMatchObject({
+        declaredCash: '850.00',
+        receivedCash: '800.00',
+        receivedVariance: '-50.00',
+        verifyNote: 'Recounted with the attendant',
+        nonCashCollected: '300.00',
+        variance: '0.00',
+      });
+      expect(report.rows.find((row) => row.shiftId === 'legacy')).toMatchObject({
+        receivedCash: null,
+        receivedVariance: null,
+        nonCashCollected: '0.00',
+      });
     });
 
     it('totals expected and declared over the period', () => {

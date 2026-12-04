@@ -3,7 +3,9 @@ import { ParkingSessionStatus, Prisma } from '@prisma/client';
 
 import { manilaDayRange } from '../../common/utils/date.util';
 import { limitedTo, propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
+import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { AuditEventsService } from '../audit-events/audit-events.service';
 import { FilterParkingRevenueTrendsDTO, ParkingRevenueGranularity } from './dto/filter-parking-revenue-trends.dto';
 import { ParkingOverviewService } from './parking-overview.service';
 
@@ -13,9 +15,14 @@ describe('ParkingOverviewService revenue trends', () => {
     parkingPassPayment: { findMany: jest.fn() },
     parkingPassRefund: { findMany: jest.fn() },
   };
+  // Trends only read: nothing here opens a transaction or writes an audit event.
+  const unusedPrisma = {} as PrismaService;
+  const unusedAudit = {} as AuditEventsService;
   const service = new ParkingOverviewService(
+    unusedPrisma,
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     propertyScopeServiceFor(),
+    unusedAudit,
   );
 
   const pesos = (amount: string) => new Prisma.Decimal(amount);
@@ -192,8 +199,10 @@ describe('ParkingOverviewService revenue trends', () => {
 
   it('refuses a property outside the caller limits', async () => {
     const limited = new ParkingOverviewService(
+      unusedPrisma,
       { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
       propertyScopeServiceFor(limitedTo('prop-1')),
+      unusedAudit,
     );
 
     await expect(
@@ -204,8 +213,10 @@ describe('ParkingOverviewService revenue trends', () => {
 
   it('narrows a limited caller to their properties when they name none', async () => {
     const limited = new ParkingOverviewService(
+      unusedPrisma,
       { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
       propertyScopeServiceFor(limitedTo('prop-1')),
+      unusedAudit,
     );
 
     await limited.getRevenueTrends({ from: '2026-12-01', to: '2026-12-03' });

@@ -1,0 +1,72 @@
+/** The Origin the eval's API trusts, so Better Auth accepts sign-ins from node and bun alike. */
+export const EVAL_ORIGIN = 'http://localhost:4210';
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+
+type Query = Record<string, string | number | boolean | undefined>;
+
+/** A signed-in caller of the API under test. JSON replies are unwrapped from `{ statusCode, message, data }`. */
+export class EvalClient {
+  private constructor(
+    readonly baseUrl: string,
+    private readonly token: string,
+  ) {}
+
+  static async signIn(baseUrl: string, email: string, password: string): Promise<EvalClient> {
+    const response = await fetch(`${baseUrl}/auth/sign-in/email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: EVAL_ORIGIN },
+      body: JSON.stringify({ email, password }),
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+    });
+    const token = response.headers.get('set-auth-token');
+    if (!response.ok || !token) {
+      throw new Error(`Sign-in as ${email} failed (${response.status}): ${(await response.text()).slice(0, 200)}`);
+    }
+    return new EvalClient(baseUrl, token);
+  }
+
+  get<T>(path: string, query: Query = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+    const search = new URLSearchParams(
+      Object.entries(query)
+        .filter(([, value]) => value !== undefined)
+        .map(([key, value]) => [key, String(value)]),
+    );
+    const suffix = search.size > 0 ? `?${search}` : '';
+    return this.request<T>('GET', `${path}${suffix}`, undefined, timeoutMs);
+  }
+
+  post<T>(path: string, body: unknown, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+    return this.request<T>('POST', path, body, timeoutMs);
+  }
+
+  private async request<T>(method: string, path: string, body: unknown, timeoutMs: number): Promise<T> {
+    const response = await fetch(`${this.baseUrl}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        Origin: EVAL_ORIGIN,
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await response.text();
+    if (!response.ok) throw new Error(`${method} ${path} failed (${response.status}): ${text.slice(0, 300)}`);
+    return unwrap(text ? JSON.parse(text) : null) as T;
+  }
+}
+
+/** A paginated list as the API returns it. */
+export interface Page<T> {
+  data: T[];
+  meta: { total: number; page: number; limit: number; lastPage: number };
+}
+
+function unwrap(body: unknown): unknown {
+  if (body && typeof body === 'object' && 'statusCode' in body && 'data' in body) {
+    const { data, meta } = body as { data: unknown; meta?: unknown };
+    return meta === undefined ? data : { data, meta };
+  }
+  return body;
+}

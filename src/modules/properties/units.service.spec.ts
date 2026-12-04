@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { PricingBasis, Prisma, PropertyMode } from '@prisma/client';
+import { AuditAction, PricingBasis, Prisma, PropertyMode } from '@prisma/client';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -261,6 +261,58 @@ describe('UnitsService', () => {
 
       await expect(service.archiveUnit('unit-1')).rejects.toBeInstanceOf(ConflictException);
       expect(client.unit.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('archived units', () => {
+    const archivedUnit = (propertyIsArchived = false) => ({
+      ...baseUnit,
+      isArchived: true,
+      property: { name: 'Mabini Residences', isArchived: propertyIsArchived, defaultRatePerSqm: null },
+    });
+
+    it("lists one property's archived units on request, and current units by default", async () => {
+      client.unit.findMany.mockResolvedValue([]);
+
+      await service.getAllUnits({ scope: 'archived', propertyId: 'prop-1' });
+      await service.getAllUnits({});
+
+      const wheres = client.unit.findMany.mock.calls.map(([args]: [{ where: unknown }]) => args.where);
+      expect(wheres).toEqual([{ isArchived: true, propertyId: 'prop-1' }, { isArchived: false }]);
+    });
+
+    it('restores an archived unit and records who did it', async () => {
+      client.unit.findFirst.mockResolvedValue(archivedUnit());
+      client.unit.update.mockResolvedValue({ ...baseUnit, isArchived: false });
+
+      const unit = await service.restoreUnit('unit-1');
+
+      expect(client.unit.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'unit-1', isArchived: true } }));
+      expect(client.unit.update).toHaveBeenCalledWith({ where: { id: 'unit-1' }, data: { isArchived: false } });
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          action: AuditAction.UNIT_RESTORED,
+          before: { status: 'Archived' },
+          after: { status: 'Active' },
+        }),
+      );
+      expect(unit.id).toBe('unit-1');
+    });
+
+    it('asks to restore the property first while it is archived', async () => {
+      client.unit.findFirst.mockResolvedValue(archivedUnit(true));
+
+      await expect(service.restoreUnit('unit-1')).rejects.toThrow(
+        'Mabini Residences is archived. Restore the property first.',
+      );
+      expect(client.unit.update).not.toHaveBeenCalled();
+    });
+
+    it('finds nothing to restore for a current unit', async () => {
+      client.unit.findFirst.mockResolvedValue(null);
+
+      await expect(service.restoreUnit('unit-1')).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 });

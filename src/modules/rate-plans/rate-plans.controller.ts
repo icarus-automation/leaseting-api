@@ -13,7 +13,7 @@ export class RatePlansController {
   constructor(private readonly ratePlansService: RatePlansService) {}
 
   @Post()
-  @RequirePermission('parking_setup:manage')
+  @RequirePermission('parking_rates:manage')
   async createRatePlan(
     @Body() body: CreateRatePlanDTO,
     @Session() session: UserSession,
@@ -28,7 +28,7 @@ export class RatePlansController {
   }
 
   @Patch(':id')
-  @RequirePermission('parking_setup:manage')
+  @RequirePermission('parking_rates:manage')
   async updateRatePlan(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateRatePlanDTO,
@@ -38,7 +38,7 @@ export class RatePlansController {
   }
 
   @Delete(':id')
-  @RequirePermission('parking_setup:manage')
+  @RequirePermission('parking_rates:manage')
   async archiveRatePlan(
     @Param('id', ParseUUIDPipe) id: string,
     @Session() session: UserSession,
@@ -47,8 +47,18 @@ export class RatePlansController {
   }
 
   @Post(':id/restore')
-  @RequirePermission('parking_setup:manage')
+  @RequirePermission('parking_rates:manage')
   async restoreRatePlan(@Param('id', ParseUUIDPipe) id: string): Promise<RatePlanResponse> {
     return this.ratePlansService.restoreRatePlan(id);
+  }
+
+  /** `DELETE :id` archives. This deletes for good, and only a plan no stay was priced with. */
+  @Delete(':id/permanent')
+  @RequirePermission('parking_rates:manage')
+  async deleteRatePlan(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Session() session: UserSession,
+  ): Promise<{ id: string }> {
+    return this.ratePlansService.deleteRatePlan(id, toAuditActor(session));
   }
 }

@@ -39,7 +39,7 @@ const db = {
   parkingPassRefund: { create: jest.fn() },
   parkingShift: { findFirst: jest.fn() },
   property: { findFirst: jest.fn() },
-  vehicleType: { findMany: jest.fn() },
+  vehicleType: { findMany: jest.fn(), findFirst: jest.fn() },
   lease: { findFirst: jest.fn() },
   unitOwnership: { findFirst: jest.fn() },
 };
@@ -398,6 +398,41 @@ describe('ParkingPassesService', () => {
     beforeEach(() => {
       db.parkingPassPrice.findUnique.mockResolvedValue(price);
       db.parkingPass.findFirst.mockResolvedValue(null);
+      db.vehicleType.findFirst.mockResolvedValue({ name: 'Car', isArchived: false });
+    });
+
+    it('refuses a new pass for an archived vehicle type before taking any payment', async () => {
+      db.vehicleType.findFirst.mockResolvedValue({ name: 'Truck', isArchived: true });
+
+      await expect(
+        service.sellParkingPass(admin, { propertyId, vehicleTypeId: carId, plate: 'TRK-1', holderName: 'Ada' }, today),
+      ).rejects.toThrow('Truck is archived, so it has no monthly pass. Restore it in Vehicle types first.');
+      expect(db.parkingPassPrice.findUnique).not.toHaveBeenCalled();
+      expect(db.parkingPass.create).not.toHaveBeenCalled();
+    });
+
+    it('lists and rewrites monthly prices of live vehicle types only, so an archived type keeps its price', async () => {
+      db.parkingPassSettings.findUnique.mockResolvedValue({ graceDays: 0 });
+      db.parkingPassPrice.findMany.mockResolvedValue([]);
+      db.parkingPassSettings.upsert.mockResolvedValue({});
+      db.parkingPassPrice.deleteMany.mockResolvedValue({ count: 1 });
+      db.parkingPassPrice.createMany.mockResolvedValue({ count: 1 });
+      db.vehicleType.findMany.mockResolvedValue([{ id: carId, name: 'Car', isArchived: false }]);
+
+      await service.replaceParkingPassPrices(propertyId, { graceDays: 0, prices: [{ vehicleTypeId: carId, amount: 1800 }] });
+
+      const liveOnly = { propertyId, vehicleType: { isArchived: false } };
+      expect(db.parkingPassPrice.deleteMany).toHaveBeenCalledWith({ where: liveOnly });
+      expect(db.parkingPassPrice.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: liveOnly }));
+    });
+
+    it('refuses to price an archived vehicle type and changes nothing', async () => {
+      db.vehicleType.findMany.mockResolvedValue([{ id: carId, name: 'Truck', isArchived: true }]);
+
+      await expect(
+        service.replaceParkingPassPrices(propertyId, { graceDays: 0, prices: [{ vehicleTypeId: carId, amount: 900 }] }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(db.parkingPassPrice.deleteMany).not.toHaveBeenCalled();
     });
 
     it('rejects a vehicle type with no price and a second open pass', async () => {

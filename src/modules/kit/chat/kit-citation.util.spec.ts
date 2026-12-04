@@ -1,6 +1,14 @@
 import type { DocsSection } from '../docs/docs-library.util';
 import { appPagesFor } from './kit-app-pages';
-import { type KitSource, ICARUS_WEBSITE, citableSources, citeReply, readSources, withoutCitations } from './kit-citation.util';
+import {
+  type KitSource,
+  ICARUS_WEBSITE,
+  RESIDENCE_CARE_APP,
+  citableSources,
+  citeReply,
+  readSources,
+  withoutCitations,
+} from './kit-citation.util';
 
 const WEBSITE_URL = 'https://icarusautomation.tech';
 
@@ -33,7 +41,20 @@ describe('citableSources', () => {
       { kind: 'docs', title: 'Bill utilities from meter readings', section: 'How meter readings carry over', url: READINGS.url },
       { kind: 'docs', title: 'Bill utilities from meter readings', section: 'Choose how to price it', url: RATES.url },
       ICARUS_WEBSITE.source,
+      RESIDENCE_CARE_APP.source,
     ]);
+  });
+
+  it('offers the configured Residence Care download page as a source Kit can cite', () => {
+    expect(RESIDENCE_CARE_APP.source).toEqual({
+      kind: 'docs',
+      title: 'Residence Care',
+      section: 'Download',
+      url: process.env.RESIDENCE_CARE_DOWNLOAD_URL ?? 'https://docs.leaseting.com/residence-care',
+    });
+    const reply = citeReply('Tenants download Residence Care from its download page.[2]', citableSources());
+    expect(reply.content).toBe('Tenants download Residence Care from its download page.[1]');
+    expect(reply.sources).toEqual([RESIDENCE_CARE_APP.source]);
   });
 });
 
@@ -137,9 +158,9 @@ describe('app page sources', () => {
   const numberOf = (title: string) =>
     WITH_PAGES.findIndex(({ source }) => source.kind === 'app' && source.title === title) + 1;
 
-  it('lists the pages the asker may open after the guide and the website', () => {
-    expect(WITH_PAGES.map(({ source }) => source.kind)).toEqual(['docs', 'docs', 'app', 'app', 'app', 'app']);
-    expect(WITH_PAGES[2].source).toEqual({ kind: 'app', title: 'Dashboard', section: null, route: '/dashboard' });
+  it('lists the pages the asker may open after the guide and the fixed sources', () => {
+    expect(WITH_PAGES.map(({ source }) => source.kind)).toEqual(['docs', 'docs', 'docs', 'app', 'app', 'app', 'app']);
+    expect(WITH_PAGES[3].source).toEqual({ kind: 'app', title: 'Dashboard', section: null, route: '/dashboard' });
   });
 
   it('saves a cited page as an app source with its relative route', () => {
@@ -159,8 +180,14 @@ describe('app page sources', () => {
 
   it('cannot cite a page the asker may not open: it is not on their list', () => {
     const limited = citableSources([], appPagesFor(['bills:view']));
-    expect(limited.map(({ source }) => source.title)).toEqual(['Icarus.Automation', 'Dashboard', 'Bills', 'Settings']);
-    expect(citeReply('Open Audit log.[9] Or Properties.[5]', limited)).toEqual({
+    expect(limited.map(({ source }) => source.title)).toEqual([
+      'Icarus.Automation',
+      'Residence Care',
+      'Dashboard',
+      'Bills',
+      'Settings',
+    ]);
+    expect(citeReply('Open Audit log.[9] Or Properties.[6]', limited)).toEqual({
       content: 'Open Audit log. Or Properties.',
       sources: [],
     });
@@ -190,7 +217,7 @@ describe('pages named but not cited', () => {
   });
 
   it('links a page once when the model already cited it, and in Taglish too', () => {
-    expect(citeReply('Go to Properties and click New property.[4]', PAGES).sources.map(addressOf)).toEqual(['/properties']);
+    expect(citeReply('Go to Properties and click New property.[5]', PAGES).sources.map(addressOf)).toEqual(['/properties']);
     expect(citeReply('Pumunta sa Properties at i-click ang New property.', PAGES).content).toBe(
       'Pumunta sa Properties at i-click ang New property.[1]',
     );
