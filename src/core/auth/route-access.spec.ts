@@ -103,6 +103,8 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'POST /parking-pass-payments/:id/refunds': ['owner', 'admin'],
   'GET /properties/:propertyId/parking-pass-prices': ['owner', 'admin', 'member'],
   'PUT /properties/:propertyId/parking-pass-prices': ['owner', 'admin', 'member'],
+  // Same gate as the other parking overview reads: parking:view, not reports:view.
+  'GET /parking-overview/revenue-trends': ['owner', 'admin', 'member'],
   'GET /reports/parking/passes': ['owner', 'admin', 'member'],
   'GET /reports/parking/pass-payments': ['owner', 'admin', 'member'],
   'GET /reports/parking/pass-bills': ['owner', 'admin', 'member'],
@@ -405,6 +407,29 @@ describe('role parity with the @OrgRoles baseline', () => {
       expect(await canCall(remove, manager)).toBe(true);
       expect(await canCall(file, { role: 'member' })).toBe(false);
       expect(await canCall(file, { role: 'admin' })).toBe(true);
+    });
+
+    it('lets parking-only staff read the parking overview, including revenue trends', async () => {
+      const route = (key: string): Route => {
+        const found = routes.find((candidate) => candidate.key === key);
+        if (!found) throw new Error(`missing route ${key}`);
+        return found;
+      };
+      const parkingOnly = holding(ALL_PERMISSIONS.filter((code) => code.startsWith('parking')));
+      const overviewReads = [
+        'GET /parking-overview/summary',
+        'GET /parking-overview/sessions',
+        'GET /parking-overview/shifts',
+        'GET /parking-overview/revenue-trends',
+      ];
+
+      for (const key of overviewReads) {
+        expect(await canCall(route(key), parkingOnly)).toBe(true);
+      }
+      expect(await canCall(route('GET /reports/parking/revenue'), parkingOnly)).toBe(false);
+      expect(await canCall(route('GET /parking-overview/revenue-trends'), holding(['reports:view']))).toBe(false);
+      expect(await canCall(route('GET /parking-overview/revenue-trends'), holding(['parking:view']))).toBe(true);
+      expect(await canCall(route('POST /parking-overview/sessions/:id/void'), holding(['parking:view']))).toBe(false);
     });
 
     it('reaches no staff route when its role row is missing', async () => {
