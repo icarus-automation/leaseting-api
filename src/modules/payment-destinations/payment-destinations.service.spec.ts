@@ -5,6 +5,7 @@ import { validate } from 'class-validator';
 
 import {
   destinationPayee,
+  maskedDestinationNumber,
   PaymentDestinationsService,
   toDestinationResponse,
   toResidentDestinationResponse,
@@ -12,7 +13,7 @@ import {
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
-import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
+import { limitedTo, propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 import { CreatePaymentDestinationDTO } from './dto/create-payment-destination.dto';
 import { UpdatePaymentDestinationDTO } from './dto/update-payment-destination.dto';
 import { DESTINATION_FIELD_ERRORS } from './payment-method.rules';
@@ -109,6 +110,54 @@ describe('PaymentDestinationsService', () => {
         }) as Record<string, unknown>,
       }),
     );
+  });
+
+  describe('destination choices', () => {
+    it('lists enabled destinations with only what a picker shows, the account masked', async () => {
+      client.paymentDestination.findMany.mockResolvedValueOnce([
+        { id: 'dest-1', displayName: 'GCash', type: PaymentDestinationType.E_WALLET, providerName: 'GCash', accountNumber: '0917 555 7907', walletAddress: null, propertyId: null },
+        { id: 'dest-usdt', displayName: 'USDT', type: PaymentDestinationType.CRYPTO, providerName: 'USDT', accountNumber: null, walletAddress: 'TQ5n8LxkPq9ZoKt', propertyId: 'prop-1' },
+      ]);
+
+      const choices = await service.getDestinationChoices();
+
+      expect(choices).toEqual([
+        { id: 'dest-1', displayName: 'GCash', type: PaymentDestinationType.E_WALLET, providerName: 'GCash', maskedNumber: '•••• 7907', propertyId: null },
+        { id: 'dest-usdt', displayName: 'USDT', type: PaymentDestinationType.CRYPTO, providerName: 'USDT', maskedNumber: 'TQ5n8L…ZoKt', propertyId: 'prop-1' },
+      ]);
+      const [args] = client.paymentDestination.findMany.mock.calls[0] as [{ where: unknown; select: Record<string, boolean> }];
+      expect(args.where).toEqual({ organizationId: 'org-1', isEnabled: true });
+      expect(Object.keys(args.select).sort()).toEqual(
+        ['accountNumber', 'displayName', 'id', 'propertyId', 'providerName', 'type', 'walletAddress'],
+      );
+    });
+
+    it("keeps a caller with property limits to their properties' and the organization's destinations", async () => {
+      const limited = new PaymentDestinationsService(
+        prisma as unknown as PrismaService,
+        { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
+        storage as unknown as R2StorageService,
+        propertyScopeServiceFor(limitedTo('prop-1')),
+        audit as never,
+      );
+      client.paymentDestination.findMany.mockResolvedValueOnce([]);
+
+      await limited.getDestinationChoices();
+
+      const [args] = client.paymentDestination.findMany.mock.calls[0] as [{ where: unknown }];
+      expect(args.where).toEqual(limitedTo('prop-1').paymentDestinationWhere({ organizationId: 'org-1', isEnabled: true }));
+    });
+
+    it('masks the same way the client picker does, short numbers included', () => {
+      const bank = (accountNumber: string | null) => ({ type: PaymentDestinationType.BANK_TRANSFER, accountNumber, walletAddress: null });
+      const wallet = (walletAddress: string | null) => ({ type: PaymentDestinationType.CRYPTO, accountNumber: null, walletAddress });
+
+      expect(maskedDestinationNumber(bank('1234 5678 9012'))).toBe('•••• 9012');
+      expect(maskedDestinationNumber(bank('0917'))).toBe('0917');
+      expect(maskedDestinationNumber(bank(null))).toBe('');
+      expect(maskedDestinationNumber(wallet('TQ5n8LxkPq9ZoKt'))).toBe('TQ5n8L…ZoKt');
+      expect(maskedDestinationNumber(wallet('TQ5n8Lxk'))).toBe('TQ5n8Lxk');
+    });
   });
 
   describe('createDestination', () => {

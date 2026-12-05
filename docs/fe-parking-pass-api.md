@@ -38,6 +38,8 @@ A renewal while the pass is `valid` starts the day after `paidUntil` and ends on
 | `POST /parking-passes/:id/renewals` | Parking audience, or staff with `parking_passes:sell` |
 | `GET /parking-passes/plate-check` | Parking audience, or staff with `parking:view` or `parking_passes:sell` |
 | `GET /parking-passes/card-check` | Parking audience, or staff with `parking:view` or `parking_passes:sell` |
+| `GET /parking-passes/sell-properties` | `parking_passes:sell` |
+| `GET /parking-passes/sell-destinations` | `parking_passes:sell` |
 | `GET /parking-passes` | `parking:view` |
 | `GET /parking-passes/:id` | `parking:view` |
 | `PATCH /parking-passes/:id/plate` | `parking_passes:administer` |
@@ -47,7 +49,7 @@ A renewal while the pass is `valid` starts the day after `paidUntil` and ends on
 | `PATCH /parking-passes/:id/auto-renew` | `parking_passes:administer` |
 | `POST /parking-passes/:id/bills` | `parking_passes:administer` |
 | `POST /parking-pass-payments/:id/refunds` | `parking_passes:administer` |
-| `GET /properties/:propertyId/parking-pass-prices` | `parking:view` |
+| `GET /properties/:propertyId/parking-pass-prices` | `parking:view` or `parking_passes:sell` |
 | `PUT /properties/:propertyId/parking-pass-prices` | `parking_rates:manage` |
 | `GET /reports/parking/passes` | `reports:view_parking` |
 | `GET /reports/parking/pass-payments` | `reports:view_parking` |
@@ -79,6 +81,33 @@ Plate change, card link and unlink, end, and refund each write one audit event i
 ```
 
 The response matches the GET body. This call does not change an existing pass or payment.
+
+## Sell lookups
+
+The sell and renew dialogs load their pickers from these, so `parking_passes:sell` is enough: the seller needs neither `properties:view` nor `payments:view`. `GET /properties` and `GET /payment-destinations` keep their own permissions. Each returns only what a picker shows, within the caller's property limits.
+
+`GET /parking-passes/sell-properties`: active properties, by name.
+
+```json
+[{ "id": "2b0d6a1e-7c3a-4f1e-9a11-0c5e2d8b7a01", "name": "Brickstone Residences" }]
+```
+
+`GET /parking-passes/sell-destinations`: enabled destinations at the caller's properties and the organization-wide ones (`propertyId: null`), in picker order. The account number or wallet address is masked; the full one stays behind `payments:view`. Offer a property its own destinations when it has any, otherwise the organization's, which is the rule `POST /parking-passes` checks.
+
+```json
+[
+  {
+    "id": "8d2f4c1a-3b5e-4f7a-9c1d-6e8b2a4f0c37",
+    "displayName": "GCash Main",
+    "type": "E_WALLET",
+    "providerName": "GCash",
+    "maskedNumber": "•••• 7907",
+    "propertyId": null
+  }
+]
+```
+
+A crypto destination masks its wallet as the first six and last four characters, `TQ5n8L…ZoKt`.
 
 ## Sell
 

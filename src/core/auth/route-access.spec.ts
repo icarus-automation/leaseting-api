@@ -111,6 +111,10 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'PUT /properties/:propertyId/parking-pass-prices': ['owner', 'admin', 'member'],
   // Same gate as the other parking overview reads: parking:view, not reports:view.
   'GET /parking-overview/revenue-trends': ['owner', 'admin', 'member'],
+  'GET /parking-overview/peak-hours': ['owner', 'admin', 'member'],
+  // The sell and renew dialogs' pickers: selling a pass is enough to load them.
+  'GET /parking-passes/sell-properties': ['owner', 'admin'],
+  'GET /parking-passes/sell-destinations': ['owner', 'admin'],
   'GET /reports/parking/passes': ['owner', 'admin', 'member'],
   'GET /reports/parking/pass-payments': ['owner', 'admin', 'member'],
   'GET /reports/parking/pass-bills': ['owner', 'admin', 'member'],
@@ -438,6 +442,7 @@ describe('role parity with the @OrgRoles baseline', () => {
         'GET /parking-overview/sessions',
         'GET /parking-overview/shifts',
         'GET /parking-overview/revenue-trends',
+        'GET /parking-overview/peak-hours',
       ];
 
       for (const key of overviewReads) {
@@ -447,6 +452,33 @@ describe('role parity with the @OrgRoles baseline', () => {
       expect(await canCall(route('GET /parking-overview/revenue-trends'), holding(['reports:view_parking']))).toBe(false);
       expect(await canCall(route('GET /parking-overview/revenue-trends'), holding(['parking:view']))).toBe(true);
       expect(await canCall(route('POST /parking-overview/sessions/:id/void'), holding(['parking:view']))).toBe(false);
+    });
+
+    it('sells a pass with parking_passes:sell alone: its lookups, prices, and the sale itself', async () => {
+      const route = (key: string): Route => {
+        const found = routes.find((candidate) => candidate.key === key);
+        if (!found) throw new Error(`missing route ${key}`);
+        return found;
+      };
+      const seller = holding(['parking_passes:sell']);
+      const everythingElse = holding(ALL_PERMISSIONS.filter((code) => code !== 'parking_passes:sell'));
+      const lookups = ['GET /parking-passes/sell-properties', 'GET /parking-passes/sell-destinations'];
+
+      for (const key of lookups) {
+        expect(await canCall(route(key), seller)).toBe(true);
+        expect(await canCall(route(key), everythingElse)).toBe(false);
+        expect(await canCall(route(key), { role: 'member' })).toBe(false);
+      }
+      expect(await canCall(route('GET /properties/:propertyId/parking-pass-prices'), seller)).toBe(true);
+      expect(await canCall(route('GET /properties/:propertyId/parking-pass-prices'), holding(['parking:view']))).toBe(true);
+      // The guard lets staff through; ParkingPassesService checks parking_passes:sell.
+      expect(await canCall(route('POST /parking-passes'), seller)).toBe(true);
+
+      // The full lists keep their own permissions.
+      expect(await canCall(route('GET /properties'), seller)).toBe(false);
+      expect(await canCall(route('GET /payment-destinations'), seller)).toBe(false);
+      expect(await canCall(route('GET /properties'), holding(['properties:view']))).toBe(true);
+      expect(await canCall(route('GET /payment-destinations'), holding(['payments:view']))).toBe(true);
     });
 
     it('verifies shift cash with parking_shifts:verify alone, and with nothing else', async () => {

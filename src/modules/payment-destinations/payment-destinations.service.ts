@@ -73,6 +73,33 @@ export const PAYMENT_DESTINATION_SUMMARY_SELECT = {
   providerName: true,
 } as const;
 
+/**
+ * A destination as a payment picker shows it, for staff who record a payment
+ * without `payments:view`: the account number stays masked.
+ */
+export interface PaymentDestinationChoice extends PaymentDestinationSummary {
+  /** "•••• 7907", or "TQ5n8L…ZoKt" for a crypto wallet. */
+  maskedNumber: string;
+  /** Null for an organization-wide destination. */
+  propertyId: string | null;
+}
+
+const NUMBER_MASK = '••••';
+const VISIBLE_TAIL = 4;
+const WALLET_HEAD = 6;
+
+/** Enough of an account number or wallet address to recognise it, and no more. */
+export function maskedDestinationNumber(destination: Pick<DestinationAccount, 'type' | 'accountNumber' | 'walletAddress'>): string {
+  if (destination.type === PaymentDestinationType.CRYPTO) {
+    const address = (destination.walletAddress ?? '').trim();
+    if (address.length <= WALLET_HEAD + VISIBLE_TAIL) return address;
+    return `${address.slice(0, WALLET_HEAD)}…${address.slice(-VISIBLE_TAIL)}`;
+  }
+  const compact = (destination.accountNumber ?? '').replace(/\s+/g, '');
+  if (compact.length <= VISIBLE_TAIL) return compact;
+  return `${NUMBER_MASK} ${compact.slice(-VISIBLE_TAIL)}`;
+}
+
 export interface ResolvedPaymentMethod extends CheckDetails {
   method: PaymentMethod;
   /** Set for ONLINE only. */
@@ -145,6 +172,28 @@ export class PaymentDestinationsService {
       orderBy: [{ propertyId: 'asc' }, { displayOrder: 'asc' }, { displayName: 'asc' }],
     });
     return destinations.map(toDestinationResponse);
+  }
+
+  /**
+   * The enabled destinations a payment can name, at the caller's properties or
+   * organization-wide, in picker order. The caller applies the property fallback.
+   */
+  async getDestinationChoices(): Promise<PaymentDestinationChoice[]> {
+    const scope = await this.propertyScope.resolve();
+    const destinations = await this.tenantPrisma.client.paymentDestination.findMany({
+      where: scope.paymentDestinationWhere({ organizationId: this.tenantPrisma.organizationId, isEnabled: true }),
+      orderBy: [{ propertyId: 'asc' }, { displayOrder: 'asc' }, { displayName: 'asc' }],
+      select: {
+        ...PAYMENT_DESTINATION_SUMMARY_SELECT,
+        accountNumber: true,
+        walletAddress: true,
+        propertyId: true,
+      },
+    });
+    return destinations.map(({ accountNumber, walletAddress, ...destination }) => ({
+      ...destination,
+      maskedNumber: maskedDestinationNumber({ type: destination.type, accountNumber, walletAddress }),
+    }));
   }
 
   async getDestination(id: string): Promise<PaymentDestination> {

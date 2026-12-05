@@ -6,7 +6,8 @@ import type { UserSession } from '@thallesp/nestjs-better-auth';
 import { AccessContextService } from '../../core/auth/access-context.service';
 import type { RequestWithSession } from '../../core/auth/access-context.service';
 import { AllowAudience } from '../../core/auth/allow-audience.decorator';
-import { RequirePermission } from '../../core/auth/require-permission.decorator';
+import { RequireAnyPermission, RequirePermission } from '../../core/auth/require-permission.decorator';
+import type { PaymentDestinationChoice } from '../payment-destinations/payment-destinations.service';
 import { ChangeParkingPassPlateDTO } from './dto/change-parking-pass-plate.dto';
 import { CheckParkingPassDTO, FilterParkingPassesDTO } from './dto/filter-parking-passes.dto';
 import { EndParkingPassDTO } from './dto/end-parking-pass.dto';
@@ -25,6 +26,7 @@ import {
   ParkingPassesService,
   PassActor,
   PlateCheckResponse,
+  SellPropertyResponse,
 } from './parking-passes.service';
 
 @Controller('parking-passes')
@@ -70,6 +72,22 @@ export class ParkingPassesController {
     @Query() query: CheckParkingPassCardDTO,
   ): Promise<CardCheckResponse> {
     return this.passes.checkParkingPassCard(await this.actor(session), query.propertyId, query.cardUid);
+  }
+
+  /**
+   * The sell and renew dialogs' pickers. Selling is enough to load them, so a role
+   * that sells passes needs neither properties:view nor payments:view.
+   */
+  @Get('sell-properties')
+  @RequirePermission('parking_passes:sell')
+  async getSellProperties(): Promise<SellPropertyResponse[]> {
+    return this.passes.getSellProperties();
+  }
+
+  @Get('sell-destinations')
+  @RequirePermission('parking_passes:sell')
+  async getSellDestinations(): Promise<PaymentDestinationChoice[]> {
+    return this.passes.getSellDestinations();
   }
 
   @Get()
@@ -188,8 +206,9 @@ export class ParkingPassPaymentsController {
 export class ParkingPassPricesController {
   constructor(private readonly passes: ParkingPassesService) {}
 
+  /** Read by the pass pages and by the sell dialog, so selling is enough. */
   @Get()
-  @RequirePermission('parking:view')
+  @RequireAnyPermission('parking:view', 'parking_passes:sell')
   async getParkingPassPrices(
     @Param('propertyId', ParseUUIDPipe) propertyId: string,
   ): Promise<ParkingPassPricesResponse> {

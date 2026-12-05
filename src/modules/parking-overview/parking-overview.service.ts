@@ -21,11 +21,18 @@ import {
   ParkingOverviewView,
 } from './dto/filter-parking-overview-sessions.dto';
 import { FilterParkingOverviewShiftsDTO } from './dto/filter-parking-overview-shifts.dto';
+import { FilterParkingPeakHoursDTO } from './dto/filter-parking-peak-hours.dto';
 import { FilterParkingRevenueTrendsDTO } from './dto/filter-parking-revenue-trends.dto';
 import { paidExitsWhere, passPaymentsWhere, voidedStaysWhere } from './parking-collections.util';
 import { ParkingOverviewScopeDTO } from './dto/parking-overview-scope.dto';
 import { VerifyParkingShiftDTO } from './dto/verify-parking-shift.dto';
 import { VoidParkingSessionDTO } from './dto/void-parking-session.dto';
+import {
+  ParkingHourCount,
+  ParkingPeakHours,
+  buildParkingPeakHours,
+  parkingHourCountsSql,
+} from './parking-peak-hours.util';
 import {
   ParkingRevenueTrendEvent,
   ParkingRevenueTrends,
@@ -359,6 +366,32 @@ export class ParkingOverviewService {
       events.push({ at: refund.createdAt, amount: refund.amount.negated(), source: 'pass' });
     }
     return buildParkingRevenueTrends(events, window);
+  }
+
+  /**
+   * Arrivals and exits by Manila hour over the revenue trends window for the
+   * same query. One aggregate in Postgres: a long window never loads its stays.
+   * The batch sets the RLS organization on the connection the query runs on.
+   */
+  async getPeakHours(query: FilterParkingPeakHoursDTO): Promise<ParkingPeakHours> {
+    const window = resolveParkingRevenueTrendWindow(query, manilaDateOnly(new Date()));
+    const { start, end } = manilaDayRange(window.from, window.to);
+    const scope = await this.propertyScope.assertParkingFilter(query);
+    const { client, organizationId } = this.tenantPrisma;
+    const [, counts] = await client.$transaction([
+      client.$executeRaw`SELECT set_config('app.current_org_id', ${organizationId}, true)`,
+      client.$queryRaw<ParkingHourCount[]>(
+        parkingHourCountsSql({
+          organizationId,
+          start,
+          end,
+          terminalId: query.terminalId,
+          propertyId: query.propertyId,
+          scopePropertyIds: scope.propertyIds,
+        }),
+      ),
+    ]);
+    return buildParkingPeakHours(counts, window);
   }
 
   private terminalScope(query: ParkingOverviewScopeDTO): {

@@ -6,10 +6,12 @@ import { RequirePermission } from '../../core/auth/require-permission.decorator'
 import { toAuditActor } from '../members/member-records';
 import { FilterParkingOverviewSessionsDTO } from './dto/filter-parking-overview-sessions.dto';
 import { FilterParkingOverviewShiftsDTO } from './dto/filter-parking-overview-shifts.dto';
+import { FilterParkingPeakHoursDTO } from './dto/filter-parking-peak-hours.dto';
 import { FilterParkingRevenueTrendsDTO } from './dto/filter-parking-revenue-trends.dto';
 import { ParkingOverviewScopeDTO } from './dto/parking-overview-scope.dto';
 import { VerifyParkingShiftDTO } from './dto/verify-parking-shift.dto';
 import { VoidParkingSessionDTO } from './dto/void-parking-session.dto';
+import { ParkingPeakHours } from './parking-peak-hours.util';
 import { ParkingRevenueTrends } from './parking-revenue-trends.util';
 import {
   ParkingOverviewSessionResponse,
@@ -32,6 +34,13 @@ export class ParkingOverviewController {
   @RequirePermission('parking:view')
   async getRevenueTrends(@Query() query: FilterParkingRevenueTrendsDTO): Promise<ParkingRevenueTrends> {
     return this.overview.getRevenueTrends(query);
+  }
+
+  /** Busiest arrival and exit hours, over the same window revenue trends gives this query. */
+  @Get('peak-hours')
+  @RequirePermission('parking:view')
+  async getPeakHours(@Query() query: FilterParkingPeakHoursDTO): Promise<ParkingPeakHours> {
+    return this.overview.getPeakHours(query);
   }
 
   @Get('sessions')

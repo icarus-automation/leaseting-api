@@ -291,6 +291,9 @@ model ParkingSession {
   @@index([organizationId])
   @@index([terminalId, status])
   @@index([organizationId, status, plateNumber])
+  // Date-range reads on the Parking overview: peak hours by entry and exit, revenue trends by exit.
+  @@index([organizationId, entryAt])
+  @@index([organizationId, exitAt])
   @@index([entryShiftId])
   @@index([exitShiftId])
   @@index([vehicleTypeId])

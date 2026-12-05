@@ -17,7 +17,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
-import { PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
+import { PaymentDestinationChoice, PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
 import { inferPassPaymentMethod } from '../payment-destinations/payment-method.rules';
 import { ChangeParkingPassPlateDTO } from './dto/change-parking-pass-plate.dto';
 import { EndParkingPassDTO } from './dto/end-parking-pass.dto';
@@ -57,6 +57,12 @@ export interface PassActor {
   email: string;
   audience: Audience;
   permissions: readonly Permission[];
+}
+
+/** A property in the sell dialog's picker. */
+export interface SellPropertyResponse {
+  id: string;
+  name: string;
 }
 
 export interface ParkingPassPriceResponse {
@@ -240,6 +246,24 @@ export class ParkingPassesService {
     private readonly destinations: PaymentDestinationsService,
     private readonly audit: AuditEventsService,
   ) {}
+
+  /**
+   * The properties a pass can be sold at, within the caller's property limits.
+   * Only what the sell dialog shows, so `parking_passes:sell` alone can load it.
+   */
+  async getSellProperties(): Promise<SellPropertyResponse[]> {
+    const scope = await this.propertyScope.resolve();
+    return this.tenantPrisma.client.property.findMany({
+      where: scope.propertyWhere({ isArchived: false }),
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true },
+    });
+  }
+
+  /** The enabled destinations an online pass payment can name, with masked account numbers. */
+  async getSellDestinations(): Promise<PaymentDestinationChoice[]> {
+    return this.destinations.getDestinationChoices();
+  }
 
   async getParkingPassPrices(propertyId: string): Promise<ParkingPassPricesResponse> {
     await this.requireProperty(propertyId);

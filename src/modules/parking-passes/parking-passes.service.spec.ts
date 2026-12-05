@@ -14,7 +14,7 @@ import { AuditEventsService } from '../audit-events/audit-events.service';
 import { destinationResponse, paymentDestinationsServiceFor } from '../payment-destinations/payment-destinations.fixture';
 import { PAYMENT_METHOD_ERRORS } from '../payment-destinations/payment-method.rules';
 import { CheckParkingPassCardDTO, LinkParkingPassCardDTO } from './dto/parking-pass-card.dto';
-import { ParkingPassPaymentsController, ParkingPassesController } from './parking-passes.controller';
+import { ParkingPassPaymentsController, ParkingPassPricesController, ParkingPassesController } from './parking-passes.controller';
 import { ParkingPassesService, PassActor } from './parking-passes.service';
 
 const db = {
@@ -38,7 +38,7 @@ const db = {
   parkingPassPayment: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
   parkingPassRefund: { create: jest.fn() },
   parkingShift: { findFirst: jest.fn() },
-  property: { findFirst: jest.fn() },
+  property: { findFirst: jest.fn(), findMany: jest.fn() },
   vehicleType: { findMany: jest.fn(), findFirst: jest.fn() },
   lease: { findFirst: jest.fn() },
   unitOwnership: { findFirst: jest.fn() },
@@ -68,6 +68,15 @@ const member: PassActor = {
   email: 'member@example.com',
   audience: 'staff',
   permissions: ['parking:view'],
+};
+
+/** A custom role that sells passes and holds nothing else: no parking:view, properties:view, or payments:view. */
+const seller: PassActor = {
+  id: 'user-4',
+  name: 'Counter Seller',
+  email: 'seller@example.com',
+  audience: 'staff',
+  permissions: ['parking_passes:sell'],
 };
 
 const attendant: PassActor = {
@@ -628,6 +637,50 @@ describe('ParkingPassesService', () => {
         service.sellParkingPass(member, { propertyId, vehicleTypeId: carId, plate: 'XYZ-1', holderName: 'Bea' }, today),
       ).rejects.toBeInstanceOf(ForbiddenException);
     });
+
+    it('sells with parking_passes:sell alone, online to a destination the property offers', async () => {
+      db.parkingPass.create.mockResolvedValue(passRow());
+
+      await service.sellParkingPass(
+        seller,
+        { propertyId, vehicleTypeId: carId, plate: 'SEL-1', holderName: 'Cora', method: PaymentMethod.ONLINE, destinationId: 'dest-1' },
+        today,
+      );
+
+      expect(asRecord(callArg(db.parkingPass.create, 0))).toMatchObject({
+        data: { payments: { create: { method: PaymentMethod.ONLINE, destinationId: 'dest-1', takenById: seller.id } } },
+      });
+    });
+  });
+
+  describe('sell lookups', () => {
+    it('lists the active properties a pass can be sold at, as id and name only', async () => {
+      db.property.findMany.mockResolvedValue([{ id: propertyId, name: 'Brickstone' }]);
+
+      await expect(service.getSellProperties()).resolves.toEqual([{ id: propertyId, name: 'Brickstone' }]);
+      expect(db.property.findMany).toHaveBeenCalledWith({
+        where: { isArchived: false },
+        orderBy: { name: 'asc' },
+        select: { id: true, name: true },
+      });
+    });
+
+    it('keeps a seller with property limits to their own properties', async () => {
+      const limited = new ParkingPassesService(
+        {} as PrismaService,
+        { client: db, organizationId: 'org-1' } as unknown as TenantPrismaService,
+        propertyScopeServiceFor(limitedTo(propertyId)),
+        paymentDestinationsServiceFor(effectiveDestinations),
+        audit as unknown as AuditEventsService,
+      );
+      db.property.findMany.mockResolvedValue([]);
+
+      await limited.getSellProperties();
+
+      expect(db.property.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: limitedTo(propertyId).propertyWhere({ isArchived: false }) }),
+      );
+    });
   });
 
   describe('admin changes', () => {
@@ -731,6 +784,27 @@ describe('parking pass routes', () => {
     }
     expect(audiences('PUT /parking-passes/:id/card')).toEqual(['parking']);
     expect(audiences('DELETE /parking-passes/:id/card')).toBeUndefined();
+  });
+
+  it('opens the sell lookups and pass prices to parking_passes:sell', () => {
+    const routes = collectRoutes([ParkingPassesController, ParkingPassPricesController]);
+    const access = (key: string) => {
+      const route = routes.find((item) => item.key === key);
+      if (!route) throw new Error(key);
+      return readRouteAccess(reflector, route.handler, route.controller);
+    };
+    const sell = { kind: 'permission', permissions: ['parking_passes:sell'] };
+
+    expect(access('GET /parking-passes/sell-properties')).toEqual(sell);
+    expect(access('GET /parking-passes/sell-destinations')).toEqual(sell);
+    expect(access('GET /properties/:propertyId/parking-pass-prices')).toEqual({
+      kind: 'permission',
+      permissions: ['parking:view', 'parking_passes:sell'],
+    });
+    expect(access('PUT /properties/:propertyId/parking-pass-prices')).toEqual({
+      kind: 'permission',
+      permissions: ['parking_rates:manage'],
+    });
   });
 
   it('keeps auto-renew and billing by hand on the administer permission', () => {
