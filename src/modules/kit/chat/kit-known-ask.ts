@@ -1,4 +1,6 @@
 import type { ChatMessage } from '../../../core/ai/ai.types';
+import { greetingName } from '../../../common/utils/greeting-name.util';
+import { ATTENTION_DATASET_ID, MORE_KIND, attentionDataset } from '../data/attention.dataset';
 import type { DataPlan } from '../data/data-plan';
 import { formatValue } from '../data/dataset-format.util';
 import type { DatasetResult, DatasetRow } from '../data/dataset.types';
@@ -21,7 +23,8 @@ export type KnownDataIntent =
   | { kind: 'resident_account'; search: string }
   | { kind: 'expiring_leases'; withinDays: number }
   | { kind: 'vacant_units' }
-  | { kind: 'parking_income'; period: ParkingPeriod };
+  | { kind: 'parking_income'; period: ParkingPeriod }
+  | { kind: 'attention' };
 
 export interface KnownDataAsk {
   intent: KnownDataIntent;
@@ -49,6 +52,17 @@ const DOCUMENT_REQUEST =
 const WRITING_REQUEST =
   /\b(?:draft|write|compose|rewrite|re-?word|rephrase|paraphrase|polish|proofread|translate|template|letter|message|reminder|notice|e-?mail|sms|text|memo|announcement|reply|polite(?:ly)?|friendly|firm(?:ly)?|gentle|gently|isulat|sulatan|paalala|mensahe)\b/i;
 
+/**
+ * "What's urgent today?", "what needs my attention", "ano ang dapat kong asikasuhin": today's
+ * priorities, answered from the same attention query as the Dashboard's morning brief.
+ */
+const ATTENTION_QUESTION =
+  /\b(?:urgent|urgently|priorit(?:y|ies|ise|ize)|needs?\s+(?:my\s+|your\s+|our\s+)?attention|attention\s+today|look\s+out\s+for|watch\s+out\s+for|worry\s+about|on\s+my\s+plate|morning\s+brief|today['’]?s\s+brief|what\s+should\s+(?:i|we)\s+(?:look\s+at|focus\s+on|check|handle|do)\s+(?:first|today)|asikasuhin|dapat\s+kong\s+(?:tingnan|unahin|asikasuhin)|kailangan\s+kong\s+(?:tingnan|unahin|asikasuhin))\b/i;
+
+/** Asking how to reach support: Kit may then point to Icarus.Automation. */
+const SUPPORT_QUESTION =
+  /\b(?:support|customer\s+service|help\s*desk|contact\s+(?:you|someone|icarus|the\s+team)|talk\s+to\s+(?:a\s+)?(?:person|human|someone)|report\s+(?:a\s+)?(?:bug|problem|issue)|icarus)\b/i;
+
 /** "Parking income today", "magkano ang kinita ng parking": the money the gate and the passes took. */
 const PARKING_MONEY =
   /\b(?:income|revenue|collect(?:ed|ions?)?|earn(?:ed|ings?)?|made|sales?|kita|kinita|benta|nakolekta)\b/i;
@@ -66,6 +80,11 @@ const OTHER_PERIOD = new RegExp(
 
 export function replyLanguage(content: string): ReplyLanguage {
   return TAGALOG_WORDS.test(content) ? 'taglish' : 'english';
+}
+
+/** True when the user asks how to reach support, the one case Kit names Icarus.Automation unprompted by failures. */
+export function asksForSupport(content: string): boolean {
+  return SUPPORT_QUESTION.test(content);
 }
 
 /** Replies that need no lookup. `[1]` cites Kit's maker's website, the first fixed source, which is also where support is. */
@@ -116,6 +135,8 @@ export function renderKnownDataReply(
       return vacantUnitsReply(result, language);
     case 'parking_income':
       return parkingIncomeReply(result, intent.period, language);
+    case 'attention':
+      return attentionReply(result, language);
   }
 }
 
@@ -128,6 +149,7 @@ export function knownReplyRows(intent: KnownDataIntent, result: DatasetResult): 
     case 'due_bills':
     case 'outstanding_balance':
     case 'parking_income':
+    case 'attention':
       return result.rows;
     case 'resident_account': {
       const payments = result.rows.filter(isPaymentRow).slice(0, INLINE_RECORD_LIMIT);
@@ -146,10 +168,37 @@ export function offTopicReply(language: ReplyLanguage): string {
     : "That isn't part of the property work I cover, but I'm happy to help with Leaseting. I can look into tenants, units, leases, bills and reports, or help draft a property notice or message.";
 }
 
-export function unavailableReply(language: ReplyLanguage): string {
+/** A failed lookup: how many this conversation has had, this one included, and what failed. */
+export interface LookupFailure {
+  failures: number;
+  /** The dataset's title, when one was being read. */
+  dataset?: string;
+}
+
+/** Failures before Kit stops suggesting a retry and points to support instead. */
+export const SUPPORT_AFTER_FAILURES = 2;
+
+function failedRecords(dataset: string | undefined, language: ReplyLanguage): string {
+  if (!dataset) return language === 'taglish' ? 'ang records mo' : 'your records';
+  if (dataset === attentionDataset.title) return language === 'taglish' ? 'ang listahan ngayon' : "today's list";
+  return language === 'taglish' ? `ang ${dataset.toLowerCase()}` : `your ${dataset.toLowerCase()}`;
+}
+
+/**
+ * What Kit says when a lookup fails: that it failed, in plain words, and one
+ * next step. The first failure asks for a retry. After that, the next step is
+ * Icarus.Automation support, cited as [1]: the turn lists its website first.
+ */
+export function unavailableReply(language: ReplyLanguage, failure: LookupFailure = { failures: 1 }): string {
+  const records = failedRecords(failure.dataset, language);
+  if (failure.failures >= SUPPORT_AFTER_FAILURES) {
+    return language === 'taglish'
+      ? `Hindi ko pa rin ma-load ${records}, kaya hindi ako manghuhula ng pangalan o amount. Kung tuloy-tuloy ito, matutulungan ka ng Icarus.Automation support.[1]`
+      : `I still can't load ${records}, so I won't guess at names or amounts. If this keeps happening, Icarus.Automation support can sort it out.[1]`;
+  }
   return language === 'taglish'
-    ? 'Hindi ko ma-load ang live records mo ngayon, kaya hindi ako manghuhula ng pangalan o amount. Pwede mong subukan ulit, o tingnan muna ang Bills, Tenants, Leases o Properties screen.'
-    : "I couldn't load your live records just now, so I won't guess a name or amount. You can try again, or check the Bills, Tenants, Leases or Properties screen while I reconnect.";
+    ? `Hindi ko ma-load ${records} ngayon, kaya hindi ako manghuhula ng pangalan o amount. Subukan mo ulit sa loob ng isang minuto.`
+    : `I couldn't load ${records} just now, so I won't guess at names or amounts. Try asking again in a minute.`;
 }
 
 export function noMatchReply(search: string, language: ReplyLanguage): string {
@@ -183,9 +232,10 @@ export function ambiguousReply(
       ].join('\n\n');
 }
 
+/** "Hey, Ace." for Ace Gabriel; a role account such as Leaseting Admin keeps its whole name. */
 export function openingGreeting(name: string): string {
-  const firstName = name.trim().split(/\s+/)[0];
-  return firstName ? `Hey, ${firstName}.\n\n` : 'Hey there.\n\n';
+  const greeted = greetingName(name);
+  return greeted ? `Hey, ${greeted}.\n\n` : 'Hey there.\n\n';
 }
 
 function detectKnownDataAsk(content: string): KnownDataAsk | null {
@@ -280,6 +330,14 @@ function detectKnownDataAsk(content: string): KnownDataAsk | null {
         dataset: 'leases',
         params: { status: 'active', withinDays },
       },
+    };
+  }
+
+  if (ATTENTION_QUESTION.test(normalized)) {
+    return {
+      language,
+      intent: { kind: 'attention' },
+      plan: { topic: 'in_scope', shape: null, dataset: ATTENTION_DATASET_ID, params: {} },
     };
   }
 
@@ -550,6 +608,49 @@ function residentAccountReply(
     );
   }
   return [intro, label, ...lines].join('\n');
+}
+
+/**
+ * Today's attention list, item for item as the morning brief lists it, one
+ * numbered list per property. A property with nothing listed says it is clear.
+ */
+function attentionReply(result: DatasetResult, language: ReplyLanguage): string {
+  const properties = new Map<string, DatasetRow[]>();
+  for (const row of result.rows) {
+    const name = textValue(row, 'propertyName');
+    properties.set(name, [...(properties.get(name) ?? []), row]);
+  }
+  // A clear property's row has no item; an overflow row counts what is not listed.
+  const isListed = (row: DatasetRow) => Boolean(row.item) && row.kind !== MORE_KIND;
+  if (!result.rows.some(isListed)) {
+    return language === 'taglish'
+      ? 'Walang kailangang asikasuhin ngayon sa mga property mo.'
+      : 'Nothing needs your attention today across your properties.';
+  }
+
+  const intro =
+    language === 'taglish'
+      ? 'Ito ang kailangang asikasuhin ngayon, kapareho ng morning brief sa Dashboard:'
+      : "Here's what needs attention today, the same list as the morning brief on the Dashboard:";
+  const sections = [...properties].map(([propertyName, rows]) => {
+    const items = rows.filter(isListed);
+    if (items.length === 0) {
+      return `**${propertyName}**\n${language === 'taglish' ? 'Walang kailangang asikasuhin ngayon.' : 'Nothing needs attention today.'}`;
+    }
+    const lines = items.map((row, index) => `${index + 1}. **${textValue(row, 'item')}:** ${textValue(row, 'why')}`);
+    const more = rows.filter((row) => row.kind === MORE_KIND).map((row) => textValue(row, 'item'));
+    const tail = more.length > 0 ? [`${language === 'taglish' ? 'Dagdag pa' : 'Plus'} ${more.join(', ')}.`] : [];
+    return [`**${propertyName}**`, ...lines, ...tail].join('\n');
+  });
+  // The chat read stops at its row limit; say so rather than pass a cut list off as the whole brief.
+  const cut = result.truncated
+    ? [
+        language === 'taglish'
+          ? 'May iba pa: buksan ang morning brief sa Dashboard para sa buong listahan.'
+          : 'There is more: open the morning brief on the Dashboard for the full list.',
+      ]
+    : [];
+  return [intro, ...sections, ...cut].join('\n\n');
 }
 
 function expiringLeasesReply(

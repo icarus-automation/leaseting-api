@@ -25,6 +25,7 @@ model User {
   invitations                  Invitation[]
   dismissedKitEvents           KitEvent[]
   kitConversations             KitConversation[]
+  morningBriefReads            MorningBriefRead[]
   residentAccount              ResidentAccount?
   recordedPayments             Payment[]                 @relation("PaymentRecordedBy")
   voidedPayments               Payment[]                 @relation("PaymentVoidedBy")

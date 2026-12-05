@@ -1,0 +1,74 @@
+// Kit's morning brief: one per property per day, shared by everyone who may
+// see it. The items and counts come from a deterministic attention query
+// (src/modules/morning-briefs/attention); Kit only words the headline and the
+// line under each item.
+
+// Who wrote the wording. TEMPLATE is the fallback when the model call fails or
+// its text states something the attention query did not return.
+enum MorningBriefWriter {
+  KIT
+  TEMPLATE
+}
+
+// One row per organization once someone saves the settings. No row means the
+// defaults below, so every organization starts with the brief on at 06:00.
+model MorningBriefSettings {
+  enabled  Boolean @default(true)
+  // Local time of day, "HH:mm" on a 24-hour clock, in `timeZone`.
+  sendTime String  @default("06:00") @map("send_time")
+  // An IANA time zone, such as Asia/Manila.
+  timeZone String  @default("Asia/Manila") @map("time_zone")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @id @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("morning_brief_settings")
+}
+
+model MorningBrief {
+  id          String             @id @default(uuid())
+  // The organization's local date the brief is for.
+  briefDate   DateTime           @map("brief_date") @db.Date
+  headline    String
+  // { counts, items, overflow, resolved } as MorningBriefContent describes it.
+  content     Json
+  // Hash of the facts the brief states. The live query hashing differently
+  // means something on the brief changed, and the brief is written again.
+  fingerprint String
+  writer      MorningBriefWriter
+  generatedAt DateTime           @map("generated_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  propertyId     String       @map("property_id")
+  property       Property     @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  reads MorningBriefRead[]
+
+  @@unique([propertyId, briefDate])
+  @@index([organizationId, briefDate])
+  @@map("morning_briefs")
+}
+
+// When a user opened a brief in full. The Dashboard card stays compact for
+// them afterwards; tomorrow's brief is a new row, so it shows as new again.
+model MorningBriefRead {
+  readAt DateTime @default(now()) @map("read_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  briefId        String       @map("brief_id")
+  brief          MorningBrief @relation(fields: [briefId], references: [id], onDelete: Cascade)
+  userId         String       @map("user_id")
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([briefId, userId])
+  @@index([userId])
+  @@map("morning_brief_reads")
+}

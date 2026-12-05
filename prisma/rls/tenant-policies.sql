@@ -738,3 +738,35 @@ DROP TRIGGER IF EXISTS "deposit_transactions_no_truncate" ON "deposit_transactio
 CREATE TRIGGER "deposit_transactions_no_truncate"
   BEFORE TRUNCATE ON "deposit_transactions"
   FOR EACH STATEMENT EXECUTE FUNCTION "deposit_transactions_reject_change"();
+
+-- Morning briefs (src/modules/morning-briefs).
+
+ALTER TABLE "morning_brief_settings" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "morning_brief_settings" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "morning_brief_settings";
+CREATE POLICY "tenant_isolation" ON "morning_brief_settings"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+-- A time of day on a 24-hour clock, such as 06:00.
+ALTER TABLE "morning_brief_settings" DROP CONSTRAINT IF EXISTS "morning_brief_settings_send_time_is_hh_mm";
+ALTER TABLE "morning_brief_settings" ADD CONSTRAINT "morning_brief_settings_send_time_is_hh_mm" CHECK (
+  "send_time" ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+);
+
+ALTER TABLE "morning_briefs" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "morning_briefs" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "morning_briefs";
+CREATE POLICY "tenant_isolation" ON "morning_briefs"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+ALTER TABLE "morning_brief_reads" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "morning_brief_reads" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "morning_brief_reads";
+CREATE POLICY "tenant_isolation" ON "morning_brief_reads"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));

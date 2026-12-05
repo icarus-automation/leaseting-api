@@ -31,7 +31,7 @@ const runInTenantTransactionMock = jest.mocked(runInTenantTransaction);
 
 const NOW = new Date('2026-09-19T08:00:00.000Z');
 const EXPIRES_AT = new Date('2026-09-19T09:00:00.000Z');
-const AUTHOR = { id: 'user-1', name: 'Pat Manager' };
+const AUTHOR = { id: 'user-1', name: 'Pat Reyes' };
 
 const EXPORT_PLAN: DataPlan = {
   topic: 'in_scope',
@@ -90,7 +90,7 @@ function build() {
     organizationId: 'organization-1',
     client: {
       kitConversation: {
-        findFirst: jest.fn().mockResolvedValue({ messages: [] }),
+        findFirst: jest.fn().mockResolvedValue({ messages: [], _count: { messages: 0 } }),
         deleteMany: jest.fn(),
       },
       kitMessage: {
@@ -171,6 +171,7 @@ describe('KitChatService document routing', () => {
     const { service, data, documents, tenantPrisma } = build();
     const draft = 'Dear tenants, please prepare for a water interruption.';
     tenantPrisma.client.kitConversation.findFirst.mockResolvedValue({
+      _count: { messages: 0 },
       messages: [{ role: KitChatRole.ASSISTANT, content: draft }],
     });
     data.plan.mockResolvedValue({ ok: true, plan: { topic: 'in_scope', shape: null } });
@@ -621,6 +622,7 @@ describe('KitChatService tenant mentions', () => {
   it('reads earlier mentions as names for the model, and hands their ids on to settle a tie', async () => {
     const { service, data, tenantPrisma } = build();
     tenantPrisma.client.kitConversation.findFirst.mockResolvedValue({
+      _count: { messages: 0 },
       messages: [
         { role: KitChatRole.ASSISTANT, content: 'Here is the notice.' },
         {
@@ -713,7 +715,9 @@ describe('KitChatService app help', () => {
     expect(system).toContain('[1] Bill utilities from meter readings › Bill a whole property this month');
     expect(system).toContain('choose **Utility run**');
     expect(system).toContain('[2] Bill utilities from meter readings › How meter readings carry over');
-    expect(system).toContain('[3] Icarus.Automation › Website');
+    // Nothing failed and no one asked for support, so the support website is not on offer.
+    expect(system).toContain('[3] Residence Care › Download');
+    expect(system).not.toContain('Icarus.Automation › Website');
 
     const saved = savedMessages.find((message) => message.role === KitChatRole.ASSISTANT) as
       | { content: string; sources: unknown }
@@ -842,6 +846,7 @@ describe('KitChatService app help', () => {
   it('gives the model earlier replies without their citation numbers', async () => {
     const { service, ai, data, docs, tenantPrisma } = build();
     tenantPrisma.client.kitConversation.findFirst.mockResolvedValue({
+      _count: { messages: 0 },
       messages: [
         { role: KitChatRole.ASSISTANT, content: 'Choose Utility run.[1]' },
         { role: KitChatRole.USER, content: 'How do I bill utilities this month?' },
@@ -872,13 +877,13 @@ describe('KitChatService app page links', () => {
     const { service, ai, data, docs, savedMessages } = build();
     data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
     docs.sectionsFor.mockResolvedValue([]);
-    // [1] the website, [2] Residence Care, [3] Dashboard, [4] Properties, [5] Settings.
-    ai.text.mockResolvedValue('Go to Properties and click New property.[4]');
+    // [1] Residence Care, [2] Dashboard, [3] Properties, [4] Settings. No support website: nothing failed.
+    ai.text.mockResolvedValue('Go to Properties and click New property.[3]');
 
     await service.startConversation(PROPERTY_MANAGER, { content: 'How do I add a property?' });
 
     const system = systemOf(ai.text);
-    expect(system).toContain('[4] App page › Properties: cite it when you tell the user to open Properties.');
+    expect(system).toContain('[3] App page › Properties: cite it when you tell the user to open Properties.');
     expect(system).toContain('The New property button adds a property');
     expect(system).not.toContain('App page › Bills');
     expect(system).not.toContain('App page › Audit log');
@@ -1054,24 +1059,42 @@ describe('KitChatService drafts and honest gaps', () => {
     await service.startConversation(AUTHOR, { content: 'Where is the polite reminder?' });
 
     expect(data.read).not.toHaveBeenCalled();
-    expect(systemOf(ai.text)).toContain('Kit could not work out which records this message needs just now');
+    const system = systemOf(ai.text);
+    expect(system).toContain('The records lookup did not respond for this message');
+    expect(system).toContain('Say nothing about why.');
     expect(assistantText(savedMessages)).toContain(DRAFT);
     expect(assistantText(savedMessages)).not.toContain(LOAD_FAILURE);
+    // The router failing is a failed lookup: it counts toward offering support.
+    expect(savedMessages.find((message) => message.role === KitChatRole.ASSISTANT)).toMatchObject({ lookupFailed: true });
   });
 
-  it('says what Kit cannot see when the records are not ones it reads', async () => {
+  it('says what Kit cannot see when the records are not ones it reads, without calling it a failure', async () => {
     const { service, ai, data, savedMessages } = build();
-    data.plan.mockResolvedValue({ ok: true, plan: { ...NO_DATASET, dataset: 'work_orders' } });
-    data.read.mockResolvedValue({ kind: 'unsupported', dataset: 'work_orders', shape: null });
-    ai.text.mockResolvedValue("I can't see work orders from chat. Open Work Orders to check them.");
+    data.plan.mockResolvedValue({ ok: true, plan: NO_DATASET });
+    data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
+    ai.text.mockResolvedValue("I can't see the full work order list here. Open Work Orders to check them.");
 
     await service.startConversation(AUTHOR, { content: 'Which work orders are still open?' });
 
     const system = systemOf(ai.text);
-    expect(system).toContain('"work_orders" records, which Kit cannot read from chat');
+    expect(system).toContain('No records were read for this message, and nothing failed.');
+    expect(system).toContain("Never say a lookup failed or that records couldn't be loaded: none was tried.");
     expect(system).toContain('parking totals');
-    expect(system).toContain('work orders (Work Orders)');
+    expect(system).toContain('the full list of work orders (Work Orders; overdue and reopened ones are in Needs Attention Today)');
+    expect(system).not.toContain('Icarus.Automation › Website');
     expect(assistantText(savedMessages)).not.toContain(LOAD_FAILURE);
+    expect(savedMessages.find((message) => message.role === KitChatRole.ASSISTANT)).toMatchObject({ lookupFailed: false });
+  });
+
+  it('treats a dataset Kit has no handler for as a failed lookup, said plainly', async () => {
+    const { service, ai, data, savedMessages } = build();
+    data.plan.mockResolvedValue({ ok: true, plan: NO_DATASET });
+    data.read.mockResolvedValue({ kind: 'unsupported', dataset: 'work_orders', shape: null });
+
+    await service.startConversation(AUTHOR, { content: 'Which work orders are still open?' });
+
+    expect(ai.text).not.toHaveBeenCalled();
+    expect(assistantText(savedMessages)).toBe(`Hey, Pat.\n\n${LOAD_FAILURE}`);
   });
 
   it('gives the load-failure line only when a query actually errored', async () => {
@@ -1083,5 +1106,121 @@ describe('KitChatService drafts and honest gaps', () => {
 
     expect(ai.text).not.toHaveBeenCalled();
     expect(assistantText(savedMessages)).toContain(LOAD_FAILURE);
+  });
+});
+
+describe('KitChatService urgent questions and failed lookups', () => {
+  const ADMIN = { ...AUTHOR, permissions: ['kit:use', 'morning_brief:view', 'bills:view'] as Permission[] };
+  const SCREENSHOT_QUESTION = 'what are the urgent care that I need to look out for today?';
+  const ATTENTION_RESULT = {
+    dataset: { ...fixtureResult([]).dataset, id: 'attention', title: 'Needs Attention Today' },
+    rows: [
+      {
+        propertyName: 'Brickstone Residences',
+        kind: 'Overdue bill',
+        item: 'Rent · Unit 4B · Maria Santos',
+        why: '₱18,000 is 12 days past due.',
+      },
+    ],
+    truncated: false,
+    applied: ['needs attention today'],
+  };
+  // [1] is the Dashboard: the reply sends the user there, so it links it.
+  const ATTENTION_REPLY = [
+    "Hey, Pat.\n\nHere's what needs attention today, the same list as the morning brief on the Dashboard:[1]",
+    '**Brickstone Residences**\n1. **Rent · Unit 4B · Maria Santos:** ₱18,000 is 12 days past due.',
+  ].join('\n\n');
+  const DASHBOARD_SOURCE = { kind: 'app', title: 'Dashboard', section: null, route: '/dashboard' };
+
+  interface SavedReply {
+    role: KitChatRole;
+    content: string;
+    sources?: unknown;
+    lookupFailed?: boolean;
+  }
+
+  function savedReply(built: ReturnType<typeof build>): SavedReply | undefined {
+    const created = (built.tx.kitMessage.create.mock.calls as unknown as [{ data: SavedReply }][])
+      .map(([call]) => call.data)
+      .filter((row) => row.role === KitChatRole.ASSISTANT);
+    const saved: SavedReply[] = [...built.savedMessages.filter((row) => row.role === KitChatRole.ASSISTANT), ...created];
+    return saved.at(-1);
+  }
+
+  it('answers the bug-report question from the attention list, greeting the user by name', async () => {
+    const built = build();
+    built.data.read.mockResolvedValue({ kind: 'records', result: ATTENTION_RESULT, residents: [] });
+
+    await built.service.startConversation(ADMIN, { content: SCREENSHOT_QUESTION });
+
+    const [read] = built.data.read.mock.calls.at(-1) as [{ plan: DataPlan }];
+    expect(read.plan).toMatchObject({ dataset: 'attention' });
+    expect(built.data.plan).not.toHaveBeenCalled();
+    expect(built.ai.text).not.toHaveBeenCalled();
+    expect(savedReply(built)).toMatchObject({ content: ATTENTION_REPLY, sources: [DASHBOARD_SOURCE], lookupFailed: false });
+  });
+
+  it('gives the same list when the router picks the attention dataset', async () => {
+    const built = build();
+    built.data.plan.mockResolvedValue({ ok: true, plan: { topic: 'in_scope', shape: null, dataset: 'attention', params: {} } });
+    built.data.read.mockResolvedValue({ kind: 'records', result: ATTENTION_RESULT, residents: [] });
+
+    await built.service.startConversation(ADMIN, { content: 'Anything that cannot wait till tomorrow?' });
+
+    expect(built.ai.text).not.toHaveBeenCalled();
+    expect(savedReply(built)?.content).toBe(ATTENTION_REPLY);
+  });
+
+  it('tells a user without View morning brief why, instead of the parking line', async () => {
+    const built = build();
+    built.data.read.mockResolvedValue({ kind: 'forbidden', dataset: 'attention' });
+
+    await built.service.startConversation(AUTHOR, { content: SCREENSHOT_QUESTION });
+
+    expect(savedReply(built)?.content).toBe(
+      "Hey, Pat.\n\nYou don't have access to the morning brief, so I can't list what needs attention today. An admin can add View morning brief to your role.",
+    );
+  });
+
+  it('says a first failure plainly, with a retry and no support link', async () => {
+    const built = build();
+    built.data.read.mockResolvedValue({ kind: 'unavailable', reason: 'timeout', dataset: 'Needs Attention Today' });
+
+    await built.service.startConversation(ADMIN, { content: SCREENSHOT_QUESTION });
+
+    expect(savedReply(built)).toMatchObject({
+      content:
+        "Hey, Pat.\n\nI couldn't load today's list just now, so I won't guess at names or amounts. Try asking again in a minute.",
+      sources: [],
+      lookupFailed: true,
+    });
+  });
+
+  it('points to Icarus.Automation support once lookups have failed twice in the conversation', async () => {
+    const built = build();
+    built.tenantPrisma.client.kitConversation.findFirst.mockResolvedValue({
+      _count: { messages: 1 },
+      messages: [{ role: KitChatRole.USER, content: SCREENSHOT_QUESTION }],
+    });
+    built.data.read.mockResolvedValue({ kind: 'unavailable', reason: 'timeout', dataset: 'Needs Attention Today' });
+
+    await built.service.sendMessage('conversation-1', ADMIN, { content: SCREENSHOT_QUESTION });
+
+    const saved = savedReply(built);
+    expect(saved?.content).toBe(
+      "I still can't load today's list, so I won't guess at names or amounts. If this keeps happening, Icarus.Automation support can sort it out.[1]",
+    );
+    expect(saved?.sources).toEqual([expect.objectContaining({ url: 'https://icarusautomation.tech' })]);
+    expect(saved?.lookupFailed).toBe(true);
+  });
+
+  it('offers the support website when the user asks for support, without a failure', async () => {
+    const built = build();
+    built.data.plan.mockResolvedValue({ ok: true, plan: { topic: 'in_scope', shape: null, dataset: null, params: null } });
+    built.data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
+
+    await built.service.startConversation(ADMIN, { content: 'How do I contact support?' });
+
+    expect(systemOf(built.ai.text)).toContain('Icarus.Automation › Website');
   });
 });

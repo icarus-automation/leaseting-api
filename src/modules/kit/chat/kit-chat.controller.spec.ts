@@ -44,7 +44,7 @@ function mockResponse() {
   return { response, chunks };
 }
 
-const SESSION = { user: { id: 'user-1', name: 'Pat Manager' } };
+const SESSION = { user: { id: 'user-1', name: 'Pat Reyes' } };
 const REQUEST = { on: jest.fn() };
 const ACCESS = { resolve: () => Promise.resolve({ permissions: ['kit:use', 'properties:view'] }) };
 
@@ -109,7 +109,7 @@ describe('KitChatController streaming transport', () => {
     expect(response.writableEnded).toBe(true);
     expect(kitChat.startConversationStream).toHaveBeenCalledWith(
       // The asker's permissions travel with them: they decide which app pages Kit may link.
-      { id: 'user-1', name: 'Pat Manager', permissions: ['kit:use', 'properties:view'] },
+      { id: 'user-1', name: 'Pat Reyes', permissions: ['kit:use', 'properties:view'] },
       { content: 'How do I record a partial payment?' },
       expect.any(Function),
       expect.any(AbortSignal),

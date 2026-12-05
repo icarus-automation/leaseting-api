@@ -2,12 +2,13 @@ import { z } from 'zod';
 
 import type { KitResident } from '../residents/resident-lookup';
 import { residentLines } from '../residents/resident-label.util';
-import { catalogPrompt } from './dataset-catalog';
+import { DATASET_IDS, catalogPrompt, datasetRef } from './dataset-catalog';
 
 export const dataPlanSchema = z.object({
   topic: z.enum(['in_scope', 'app_help', 'off_topic']).catch('in_scope'),
   shape: z.enum(['list', 'letter']).nullish().catch(null),
-  dataset: z.string().nullish().catch(null),
+  // Only ids the catalog has: the router cannot pick a dataset with no handler.
+  dataset: z.enum(DATASET_IDS).nullish().catch(null),
   params: z.record(z.string(), z.unknown()).nullish().catch(null),
 });
 
@@ -141,14 +142,20 @@ export function planPrompt(today: string): string {
     'Available data:',
     catalogPrompt(),
     '',
+    `"What is urgent", "what needs my attention today", "what should I look out for" and other`,
+    `questions about today's priorities are ${datasetRef('attention')}, never null: it is the same list as`,
+    "the Dashboard's morning brief. A follow-up like \"do that\" or \"try again\" after such a question is too.",
+    `A question about one kind of record ("which work orders are still open", "who owes rent") is not`,
+    `${datasetRef('attention')}: use that record's own dataset, or null when Kit has none for it.`,
+    '',
     'Choose a dataset whenever the answer depends on a real record — including a notice,',
     'letter, statement or receipt addressed to a named tenant, unit or property.',
     '',
     'That last part matters most. "A notice for Maria Santos" needs Maria Santos\'s balance,',
     'unit and due date. Routing it to null produces a document with blanks where the figures',
     'belong, which is worse than no document at all. Put her name in `search` and pick the',
-    'dataset holding what the document has to state — unpaid_bills for anything about money',
-    'owed, tenants for contact and lease details.',
+    `dataset holding what the document has to state — ${datasetRef('unpaid_bills')} for anything about money`,
+    `owed, ${datasetRef('residents')} for contact and lease details.`,
     '',
     'Choose null only when no record could inform the answer: how the app works, general',
     'advice and definitions, hypotheticals, and a blank form the user explicitly asked to be',
@@ -158,7 +165,7 @@ export function planPrompt(today: string): string {
     'Parking money is never in payments, which holds tenant bill payments only. Gate fees,',
     'stays, monthly pass payments and attendant shifts are the parking_ datasets. "Parking',
     'income", "parking revenue", "how much did parking collect" and "how many cars are',
-    'parked" are parking_summary. Set period to today, yesterday, this_week or this_month,',
+    `parked" are ${datasetRef('parking_summary')}. Set period to today, yesterday, this_week or this_month,`,
     'or to custom with from and to for any other days. "As of today" means today.',
     '',
     'Rules for params:',
@@ -171,11 +178,11 @@ export function planPrompt(today: string): string {
     '- Dates are yyyy-mm-dd.',
     '- The user asking for archived, former, past, terminated or expired records is a filter,',
     '  not a different dataset — set scope or status accordingly.',
-    '- "Unpaid", "behind", "in arrears" and "who owes" narrow a list. On unpaid_bills that is',
-    '  already every row; on tenants you must set hasBalance: true, or the file comes back a',
+    `- "Unpaid", "behind", "in arrears" and "who owes" narrow a list. On ${datasetRef('unpaid_bills')} that is`,
+    `  already every row; on ${datasetRef('residents')} you must set hasBalance: true, or the file comes back a`,
     '  directory of everyone under a title promising arrears.',
     '- "Late", "overdue" and "past due" are stricter than "unpaid": rent is raised before it',
-    '  falls due, so unpaid_bills carries bills that are not late yet. Set overdueOnly: true',
+    `  falls due, so ${datasetRef('unpaid_bills')} carries bills that are not late yet. Set overdueOnly: true`,
     '  whenever the request is about lateness rather than about balances.',
   ].join('\n');
 }
@@ -191,7 +198,8 @@ export function pickedResidentsPrompt(residents: readonly KitResident[]): string
     residentLines(residents),
     '',
     'The app narrows the records to them itself. Leave `search` out. When the answer needs',
-    'records, choose a dataset that can be narrowed to tenants: resident_account, unpaid_bills,',
-    'payments, leases or residents.',
+    'records, choose a dataset that can be narrowed to tenants: ' +
+      `${datasetRef('resident_account')}, ${datasetRef('unpaid_bills')}, ${datasetRef('payments')}, ` +
+      `${datasetRef('leases')} or ${datasetRef('residents')}.`,
   ].join('\n');
 }

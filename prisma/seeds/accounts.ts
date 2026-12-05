@@ -1,5 +1,7 @@
+import { hashPassword } from 'better-auth/crypto';
+
 import { PARKING_ATTENDANT_ROLE } from '../../src/core/auth/organization-roles';
-import { createCredentialUser } from '../../src/core/auth/provisioning';
+import { CREDENTIAL_PROVIDER_ID, createCredentialUser } from '../../src/core/auth/provisioning';
 import { prisma } from '../../src/core/database/prisma.client';
 import { ensureDefaultChargeItems } from '../../src/modules/charge-items/charge-item.defaults';
 import { ensurePrivacyNotice } from '../../src/modules/privacy/privacy-notice.starter';
@@ -23,6 +25,13 @@ const SUPER_ADMIN_PASSWORD = process.env.SEED_PASSWORD || 'admin123';
 const OWNER_PASSWORD = process.env.SEED_PASSWORD || 'admin123';
 
 const PARKING_ATTENDANT_PASSWORD = process.env.SEED_PARKING_PASSWORD || 'parking123';
+
+const BRICKSTONE_SUPERVISOR = {
+  name: 'Parking Supervisor',
+  email: 'parkingsupervisor@leaseting.com',
+  password: 'parkingsupervisor123',
+};
+const LEGACY_BRICKSTONE_STAFF_EMAIL = 'paolo.cruz@leaseting.com';
 
 async function seedSuperAdmin(): Promise<void> {
   const email = SUPER_ADMIN_EMAIL.trim().toLowerCase();
@@ -101,20 +110,39 @@ async function seedParkingAttendant(
 }
 
 export async function seedBrickstoneStaff(organizationId: string, propertyId: string): Promise<void> {
-  const email = 'paolo.cruz@leaseting.com';
-  if (await prisma.user.findUnique({ where: { email }, select: { id: true } })) return;
+  const { email, name, password } = BRICKSTONE_SUPERVISOR;
 
-  await prisma.$transaction(async (tx) => {
-    const user = await createCredentialUser(tx, {
-      name: 'Paolo Cruz',
-      email,
-      password: process.env.SEED_PASSWORD || 'staff123',
+  const outcome = await prisma.$transaction(async (tx) => {
+    const [existing, conflictingUser] = await tx.user.findMany({
+      where: { email: { in: [LEGACY_BRICKSTONE_STAFF_EMAIL, email] } },
+      select: {
+        id: true,
+        email: true,
+        members: { where: { organizationId }, select: { id: true } },
+      },
     });
+    if (conflictingUser) throw new Error('Both Brickstone staff emails are already in use.');
+
+    if (existing) {
+      if (!existing.members.length) throw new Error(`${existing.email} is not a member of the seed organization.`);
+      if (existing.email === email) return;
+
+      await tx.user.update({ where: { id: existing.id, email: existing.email }, data: { name, email } });
+      const { count } = await tx.account.updateMany({
+        where: { userId: existing.id, providerId: CREDENTIAL_PROVIDER_ID },
+        data: { password: await hashPassword(password) },
+      });
+      if (count !== 1) throw new Error(`Expected one credential account for ${existing.email}, found ${count}.`);
+      return 'updated';
+    }
+
+    const user = await createCredentialUser(tx, BRICKSTONE_SUPERVISOR);
     await tx.member.create({
       data: { organizationId, userId: user.id, role: 'member', propertyIds: [propertyId] },
     });
+    return 'created';
   });
-  console.log(`Brickstone-only staff login: ${email}`);
+  if (outcome) console.log(`Brickstone-only staff login ${outcome}: ${email}`);
 }
 
 /** `privacyNoticeSince` dates the starter notice when it is first published. */

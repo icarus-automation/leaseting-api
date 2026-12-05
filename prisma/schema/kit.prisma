@@ -94,6 +94,10 @@ model KitMessage {
   // from the model's text. Older rows read as [].
   entities Json @default("[]")
 
+  // True on a reply that told the user a lookup failed. Kit counts these in a
+  // conversation before it points the user at support.
+  lookupFailed Boolean @default(false) @map("lookup_failed")
+
   createdAt DateTime @default(now()) @map("created_at")
 
   organizationId String          @map("organization_id")

@@ -49,6 +49,9 @@ model Organization {
   kitMessages                 KitMessage[]
   kitDocuments                KitDocument[]
   kitAiCalls                  KitAiCall[]
+  morningBriefSettings        MorningBriefSettings?
+  morningBriefs               MorningBrief[]
+  morningBriefReads           MorningBriefRead[]
   residentAccounts            ResidentAccount[]
   paymentDestinations         PaymentDestination[]
   paymentSubmissions          PaymentSubmission[]

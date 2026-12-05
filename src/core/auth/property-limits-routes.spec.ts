@@ -183,6 +183,10 @@ const SCOPABLE_ROUTES: Record<string, Handling> = {
   'POST /kit/grid-query': 'filtered',
   'POST /kit/sweep': 'every-property',
   'GET /kit/usage': 'not-bound',
+  // Morning briefs: one per property, so each caller sees only their properties' briefs.
+  'GET /morning-briefs': 'filtered',
+  'POST /morning-briefs/refresh': 'checked',
+  'POST /morning-briefs/:id/read': 'checked',
 };
 
 /** Property-bound routes behind organization-wide codes, or behind the parking terminal audience. */

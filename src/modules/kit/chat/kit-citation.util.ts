@@ -71,14 +71,25 @@ const SOURCE_LIST =
 const LABEL_LINE_LEAD = /^\s*(?:[-*•]\s+|\d{1,2}[.)]\s+|\[\^?\d{1,2}\]:?\s*)?(?:\*\*)?/;
 const LABEL_SEPARATOR = /\s*[›>»|/]\s*/g;
 
+export interface CitableOptions {
+  /**
+   * Whether Kit may point to Icarus.Automation support this turn: when asked
+   * who made Kit or how to reach support, or after repeated failed lookups.
+   * Otherwise its website is not offered, so no reply ends on a support chip.
+   */
+  support: boolean;
+}
+
 /**
- * The sources of one turn, numbered from 1: the guide sections, the fixed
- * website and Residence Care download page, then the app pages the asker may
- * open. Canned replies cite the website as [1], so it comes before the rest.
+ * The sources of one turn, numbered from 1: the guide sections, the Icarus
+ * website when support is on offer, the Residence Care download page, then
+ * the app pages the asker may open. Canned replies that point to support cite
+ * the website as [1], so it comes before the rest.
  */
 export function citableSources(
   guide: readonly DocsSection[] = [],
   pages: readonly KitAppPage[] = [],
+  options: CitableOptions = { support: true },
 ): CitableSource[] {
   return [
     ...guide.map(
@@ -87,7 +98,7 @@ export function citableSources(
         text: section.text,
       }),
     ),
-    ICARUS_WEBSITE,
+    ...(options.support ? [ICARUS_WEBSITE] : []),
     RESIDENCE_CARE_APP,
     ...pages.map(
       (page): CitableSource => ({

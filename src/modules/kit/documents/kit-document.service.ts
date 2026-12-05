@@ -16,7 +16,7 @@ import type { PropertyScope } from '../../../core/auth/property-scope';
 import { PrismaService } from '../../../core/database/prisma.service';
 import { runInTenantTransaction, withTenantContext } from '../../../core/database/tenant-context';
 import type { DataPlan, DocumentShape } from '../data/data-plan';
-import { KitDataService, PARKING_ACCESS_DENIED } from '../data/kit-data.service';
+import { KitDataService, accessDeniedReply } from '../data/kit-data.service';
 import { XLSX_ROW_LIMIT } from '../data/row-limits.const';
 import type { DatasetResult } from '../data/dataset.types';
 import { toFileStem } from './document-command.util';
@@ -243,7 +243,7 @@ export class KitDocumentService {
     });
 
     if (outcome.kind === 'off_topic') throw new BadRequestException(OFF_TOPIC_DOCUMENT);
-    if (outcome.kind === 'forbidden') throw new ForbiddenException(PARKING_ACCESS_DENIED);
+    if (outcome.kind === 'forbidden') throw new ForbiddenException(accessDeniedReply(outcome.dataset));
     // A file cannot be planned without the router, so it fails the way a failed read does.
     if (outcome.kind === 'unavailable' || outcome.kind === 'unplanned') {
       throw new ServiceUnavailableException(RECORDS_UNAVAILABLE);

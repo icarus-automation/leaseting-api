@@ -268,7 +268,7 @@ describe('AuditEventsService', () => {
 
       await service.getAuditEvents({ page: 1, limit: 20, area: 'settings', q: 'hourly rates' });
 
-      const [batch] = client.$transaction.mock.calls[0] as [unknown[]];
+      const [batch] = client.$transaction.mock.calls[0];
       expect(batch).toHaveLength(3);
       expect(client.$executeRaw.mock.calls[0]).toEqual([
         expect.arrayContaining([expect.stringContaining("set_config('app.current_org_id'")]),
@@ -278,11 +278,12 @@ describe('AuditEventsService', () => {
         ['org-1', '%hourly%'],
         ['org-1', '%rate%'],
       ]);
+      const rateActions: unknown = expect.arrayContaining([AuditAction.RATE_PLAN_EDITED]);
       expect(client.auditEvent.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: {
             organizationId: 'org-1',
-            action: { in: expect.arrayContaining([AuditAction.RATE_PLAN_EDITED]) },
+            action: { in: rateActions },
             AND: [{ AND: [auditTermWhere('hourly', ['event-9', 'event-4']), auditTermWhere('rates', [])] }],
           },
         }),
@@ -294,9 +295,9 @@ describe('AuditEventsService', () => {
       await service.getAuditEvents({ page: 1, limit: 10, actor: 'maria santos' });
 
       expect(client.$transaction).not.toHaveBeenCalled();
-      expect(client.auditEvent.findMany).toHaveBeenLastCalledWith(
-        expect.objectContaining({ where: expect.not.objectContaining({ id: expect.anything() }) }),
-      );
+      const anyId: unknown = expect.anything();
+      const withoutIdFilter: unknown = expect.not.objectContaining({ id: anyId });
+      expect(client.auditEvent.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: withoutIdFilter }));
     });
 
     it('finds whoever made the change by name or email', async () => {

@@ -44,6 +44,7 @@ const OWNER_AND_ADMIN_ONLY: Permission[] = [
   'roles:manage',
   'audit_log:view',
   'residents:view_documents',
+  'morning_brief:view',
 ];
 
 describe('permission catalog', () => {
@@ -86,6 +87,24 @@ describe('permission catalog', () => {
     expect(permissionsOf('member')).not.toContain('audit_log:view');
     expect(permissionsOf('auditor', new Map([['auditor', customRoleOf('{"audit_log":["view"]}')]]))).toEqual([
       'audit_log:view',
+    ]);
+  });
+
+  it('gives the morning brief its own code: owners and admins hold it, members and custom roles only when granted', () => {
+    expect(PERMISSION_METADATA['morning_brief:view']).toMatchObject({
+      group: 'insights',
+      label: 'View morning brief',
+      scopable: true,
+      grantable: true,
+    });
+    expect(permissionsOf('owner')).toContain('morning_brief:view');
+    expect(permissionsOf('admin')).toContain('morning_brief:view');
+    expect(permissionsOf('member')).not.toContain('morning_brief:view');
+    expect(permissionsOf('ops', new Map([['ops', customRoleOf('{"kit":["use"]}')]]))).not.toContain(
+      'morning_brief:view',
+    );
+    expect(permissionsOf('ops', new Map([['ops', customRoleOf('{"morning_brief":["view"]}')]]))).toEqual([
+      'morning_brief:view',
     ]);
   });
 

@@ -53,6 +53,10 @@ const schema = z.object({
   KIT_MODEL_FLAVOR: z.string().min(1).default('deepseek:deepseek-chat'),
   KIT_MODEL_FILTER: z.string().min(1).default('deepseek:deepseek-chat'),
 
+  // Fault injection for the Kit eval only: Kit dataset ids, comma separated, whose
+  // reads fail on purpose so the fallback wording can be checked. Refused in production.
+  KIT_FAIL_DATASETS: z.string().optional(),
+
   // Without RESEND_API_KEY, emails are logged instead of sent (local dev).
   RESEND_API_KEY: optionalSecret,
   EMAIL_FROM: optionalSecret,
@@ -81,7 +85,11 @@ const schema = z.object({
       message: 'STAFF_APP_URL must be the staff web app URL in production, e.g. "https://app.leaseting.com"',
       path: ['STAFF_APP_URL'],
     },
-  );
+  )
+  .refine((config) => config.NODE_ENV !== 'production' || !config.KIT_FAIL_DATASETS?.trim(), {
+    message: 'KIT_FAIL_DATASETS breaks Kit on purpose for evals and must not be set in production',
+    path: ['KIT_FAIL_DATASETS'],
+  });
 
 const parsed = schema.safeParse(process.env);
 if (!parsed.success) {

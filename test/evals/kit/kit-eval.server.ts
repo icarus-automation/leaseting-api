@@ -17,6 +17,8 @@ export interface ApiConfig {
   models: RoleModels;
   /** Where the API's own output goes, for reading a failed boot. */
   logFile: string;
+  /** Datasets whose reads fail on purpose, to grade Kit's fallback wording. None by default. */
+  failDatasets?: readonly string[];
 }
 
 export interface RunningApi {
@@ -49,6 +51,7 @@ export async function startApi(config: ApiConfig): Promise<RunningApi> {
       KIT_MODEL_DOCUMENT: config.models.document,
       KIT_MODEL_FLAVOR: config.models.flavor,
       KIT_MODEL_FILTER: config.models.filter,
+      KIT_FAIL_DATASETS: (config.failDatasets ?? []).join(','),
     },
   });
 

@@ -69,6 +69,7 @@ model Property {
   parkingPassSettings ParkingPassSettings?
   parkingPassPrices   ParkingPassPrice[]
   parkingPasses       ParkingPass[]
+  morningBriefs       MorningBrief[]
 
   @@unique([organizationId, name])
   @@index([organizationId])

@@ -1,4 +1,5 @@
 import type { Permission } from '../../../core/auth/permissions';
+import { attentionDataset } from './attention.dataset';
 import type { KitDataset } from './dataset.types';
 import { leasesDataset } from './leases.dataset';
 import { onTimePayersDataset } from './on-time-payers.dataset';
@@ -14,7 +15,32 @@ import { residentAccountDataset } from './resident-account.dataset';
 import { unitsDataset } from './units.dataset';
 import { unpaidBillsDataset } from './unpaid-bills.dataset';
 
+/**
+ * Every dataset id, in catalog order. The router's schema allows only these,
+ * and prompts name a dataset through {@link datasetRef}, so a renamed or
+ * removed dataset fails the build instead of a lookup.
+ */
+export const DATASET_IDS = [
+  'attention',
+  'unpaid_bills',
+  'outstanding_balance',
+  'on_time_payers',
+  'resident_account',
+  'payments',
+  'residents',
+  'leases',
+  'units',
+  'properties',
+  'parking_summary',
+  'parking_sessions',
+  'parking_pass_payments',
+  'parking_shifts',
+] as const;
+
+export type DatasetId = (typeof DATASET_IDS)[number];
+
 const DATASETS: readonly KitDataset[] = [
+  attentionDataset,
   unpaidBillsDataset,
   outstandingBalanceDataset,
   onTimePayersDataset,
@@ -31,6 +57,16 @@ const DATASETS: readonly KitDataset[] = [
 ];
 
 const BY_ID = new Map(DATASETS.map((dataset) => [dataset.id, dataset]));
+
+/** A dataset id as a prompt writes it, checked by the compiler. */
+export function datasetRef(id: DatasetId): string {
+  return id;
+}
+
+/** The datasets in catalog order, for checks that every one of them works. */
+export function allDatasets(): readonly KitDataset[] {
+  return DATASETS;
+}
 
 export function findDataset(id: string | null | undefined): KitDataset | null {
   if (!id) return null;

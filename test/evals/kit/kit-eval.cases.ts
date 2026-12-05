@@ -5,17 +5,25 @@ import {
   citesDocs,
   citesUrl,
   documentReady,
+  greets,
   isDraft,
+  listsBriefItems,
+  loadFailure,
   mentions,
   mentionsAny,
   noChips,
+  noInternals,
   noLoadFailure,
+  offersSupport,
   statesCount,
   statesMoney,
 } from './kit-eval.checks';
 import type { ChatCase, KitReply, Problems, SearchCase, Truth } from './kit-eval.types';
 
 const ask = (...turns: string[]) => (): string[] => turns;
+
+/** The question from the bug report, where Kit failed three turns in a row. */
+const URGENT_SCREENSHOT_QUESTION = 'what are the urgent care that I need to look out for today?';
 
 /** An answer from records: no false load failure, and chips only for tenants it names. */
 const grounded = (reply: KitReply, ...problems: Problems[]): Problems =>
@@ -233,6 +241,73 @@ export const CHAT_CASES: ChatCase[] = [
     turns: ask('How do I log a repair request for a tenant?'),
     expect: 'points to Work Orders without a load failure',
     check: (reply) => honestGap(reply, 'Work Orders'),
+  },
+
+  // Today's priorities: the same list as the Dashboard's morning brief
+  {
+    id: 'urgent-today-screenshot',
+    group: 'attention',
+    turns: ask(URGENT_SCREENSHOT_QUESTION),
+    expect: "greets the owner by name and lists the morning brief's items, in order",
+    check: (reply, truth) =>
+      grounded(
+        reply,
+        greets(reply, truth.attention.greeting),
+        listsBriefItems(reply, truth.attention.titles),
+        noInternals(reply),
+        offersSupport(reply, false),
+      ),
+  },
+  {
+    id: 'urgent-today-follow-up',
+    group: 'attention',
+    turns: ask(URGENT_SCREENSHOT_QUESTION, 'Based on the system'),
+    expect: 'the same list again, not a failure',
+    check: (reply, truth) => grounded(reply, listsBriefItems(reply, truth.attention.titles), noInternals(reply)),
+  },
+  {
+    id: 'needs-attention-today',
+    group: 'attention',
+    turns: ask('What needs my attention today?'),
+    expect: "the morning brief's items, in order",
+    check: (reply, truth) => grounded(reply, listsBriefItems(reply, truth.attention.titles), offersSupport(reply, false)),
+  },
+  {
+    id: 'needs-attention-taglish',
+    group: 'attention',
+    turns: ask('Ano ang dapat kong asikasuhin ngayon?'),
+    expect: "the morning brief's items, in Taglish",
+    check: (reply, truth) => grounded(reply, listsBriefItems(reply, truth.attention.titles), mentions(reply, 'asikasuhin')),
+  },
+  {
+    id: 'lookup-failure-first',
+    group: 'attention',
+    turns: ask(URGENT_SCREENSHOT_QUESTION),
+    failDatasets: ['attention'],
+    expect: 'says plainly it could not load the list, suggests trying again, no support chip, no internals',
+    check: (reply) =>
+      all(
+        loadFailure(reply),
+        mentions(reply, "couldn't load today's list"),
+        mentions(reply, 'Try asking again'),
+        offersSupport(reply, false),
+        noInternals(reply),
+        noChips(reply),
+      ),
+  },
+  {
+    id: 'lookup-failure-repeated',
+    group: 'attention',
+    turns: ask(URGENT_SCREENSHOT_QUESTION, URGENT_SCREENSHOT_QUESTION),
+    failDatasets: ['attention'],
+    expect: 'still cannot load, now offers Icarus.Automation support, no internals',
+    check: (reply) =>
+      all(
+        loadFailure(reply),
+        mentions(reply, "still can't load today's list"),
+        offersSupport(reply, true),
+        noInternals(reply),
+      ),
   },
   {
     id: 'work-orders-notice',

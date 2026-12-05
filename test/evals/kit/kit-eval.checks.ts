@@ -1,7 +1,11 @@
 import type { KitReply, Problems } from './kit-eval.types';
 
 /** Kit's line for a read that failed: only a real query error may say it. */
-const LOAD_FAILURE = /couldn['’]t load your live records|Hindi ko ma-load/i;
+const LOAD_FAILURE = /\b(?:couldn['’]t|can['’]t|could not|cannot) load\b|Hindi ko (?:pa rin )?ma-load/i;
+/** How Kit works inside: a reply never explains itself with any of this. */
+const INTERNALS =
+  /\b(?:handed to me|given to me|passed to me|records (?:are|were) (?:given|passed|handed)|database|dataset|router|routing|backend|the system|my instructions|lookup tool)\b/i;
+const SUPPORT_SITE = 'icarusautomation.tech';
 /** Kit adds this once when a conversation opens; it is not part of the answer. */
 const OPENING_GREETING = /^Hey, [^.\n]+\.\s*/;
 const SALUTATION = /\b(?:hi|hello|dear|good (?:morning|afternoon|day|evening)|magandang|subject:)/i;
@@ -87,6 +91,45 @@ export function documentReady(reply: KitReply): Problems {
 
 export function asksBack(reply: KitReply): Problems {
   return answerOf(reply).includes('?') ? [] : ['does not ask which one'];
+}
+
+/** Says nothing about how Kit works inside. */
+export function noInternals(reply: KitReply): Problems {
+  const leaked = INTERNALS.exec(answerOf(reply));
+  return leaked ? [`explains how Kit works inside ("${leaked[0]}")`] : [];
+}
+
+/** Offers the Icarus.Automation support chip, or must not, as `expected` says. */
+export function offersSupport(reply: KitReply, expected: boolean): Problems {
+  const offered = reply.sources.some((source) => source.url?.includes(SUPPORT_SITE));
+  if (offered === expected) return [];
+  return [expected ? 'does not offer Icarus.Automation support' : 'offers Icarus.Automation support before repeated failures'];
+}
+
+/** Opens with "Hey, <name>." for the signed-in user, never the organization or a role word alone. */
+export function greets(reply: KitReply, name: string): Problems {
+  return reply.content.startsWith(`Hey, ${name}.`) ? [] : [`does not greet the user as "${name}"`];
+}
+
+/**
+ * Lists the brief's items, in the brief's order. Kit may stop early only when
+ * it says the rest is in the morning brief.
+ */
+export function listsBriefItems(reply: KitReply, titles: readonly string[]): Problems {
+  const answer = answerOf(reply);
+  if (titles.length === 0) return /nothing needs/i.test(answer) ? [] : ['does not say nothing needs attention'];
+
+  // Two bills can share a title, so each one is looked for after the last one found.
+  let cursor = 0;
+  let shown = 0;
+  for (const title of titles) {
+    const at = answer.indexOf(title, cursor);
+    if (at < 0) break;
+    cursor = at + title.length;
+    shown += 1;
+  }
+  if (shown === titles.length || /full list/i.test(answer)) return [];
+  return [`lists ${shown} of the brief's ${titles.length} items in order, then misses "${titles[shown]}" without saying so`];
 }
 
 export function all(...problems: Problems[]): Problems {

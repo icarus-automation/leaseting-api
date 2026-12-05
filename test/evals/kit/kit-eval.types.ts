@@ -9,6 +9,7 @@ export type ChatGroup =
   | 'tenants'
   | 'leases'
   | 'work_orders'
+  | 'attention'
   | 'help'
   | 'drafting'
   | 'documents';
@@ -50,6 +51,13 @@ export interface Truth {
   expiringLeases30: { total: number; tenants: string[] };
   /** The stay the fixture switched to a dearer plan at Vehicle Out. */
   override: { plate: string };
+  /** Today's morning briefs, written fresh before the cases run. */
+  attention: {
+    /** Every listed item's title, property by property, in brief order. */
+    titles: string[];
+    /** How Kit should greet the signed-in owner: "Hey, <this>." */
+    greeting: string;
+  };
 }
 
 /** A problem with a reply; none means the case passed. */
@@ -63,6 +71,11 @@ export interface ChatCase {
   /** What a good answer does, for the report. */
   expect: string;
   check: (reply: KitReply, truth: Truth) => Problems;
+  /**
+   * Datasets whose reads fail on purpose (KIT_FAIL_DATASETS) for this case,
+   * to grade the fallback wording. These cases run on an API booted apart.
+   */
+  failDatasets?: readonly string[];
 }
 
 export interface SearchCase {

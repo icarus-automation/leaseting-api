@@ -1,5 +1,9 @@
+import { greetingName } from '../../../src/common/utils/greeting-name.util';
 import { EvalClient, type Page } from './kit-eval.http';
 import type { Truth } from './kit-eval.types';
+
+/** A refresh asks the model for the brief's wording, so it gets longer than a plain read. */
+const BRIEF_TIMEOUT_MS = 60_000;
 
 /** The seeded logins (prisma/seeds/accounts.ts), overridable for another seeded database. */
 export const OWNER = {
@@ -38,12 +42,13 @@ interface Summary {
  */
 export async function readTruth(owner: EvalClient): Promise<Truth> {
   const override = await ensurePlanSwitch(owner);
-  const [summary, debtors, overdue, active, expiring] = await Promise.all([
+  const [summary, debtors, overdue, active, expiring, attention] = await Promise.all([
     owner.get<Summary>('/parking-overview/summary'),
     allPages<ResidentRow>(owner, '/residents', { hasBalance: true }),
     allPages<ResidentRow>(owner, '/residents', { hasBalance: true, overdueOnly: true }),
     owner.get<Page<ResidentRow>>('/residents', { scope: 'active', limit: 1 }),
     allPages<LeaseRow>(owner, '/leases', { active: true, expiringInDays: 30 }),
+    readAttention(owner),
   ]);
 
   return {
@@ -55,6 +60,44 @@ export async function readTruth(owner: EvalClient): Promise<Truth> {
     overdueTenants: overdue.map(fullName),
     expiringLeases30: { total: expiring.length, tenants: expiring.map((lease) => fullName(lease.resident)) },
     override,
+    attention,
+  };
+}
+
+interface PropertyRow {
+  id: string;
+  name: string;
+}
+
+interface Brief {
+  propertyName: string;
+  items: { title: string }[];
+}
+
+interface Session {
+  user: { name: string };
+}
+
+/**
+ * Today's morning brief for every property, refreshed through the API so it
+ * exists at any hour, and the name Kit should greet the owner by.
+ */
+async function readAttention(owner: EvalClient): Promise<Truth['attention']> {
+  const [properties, session] = await Promise.all([
+    allPages<PropertyRow>(owner, '/properties', { scope: 'active' }),
+    owner.get<Session>('/auth/get-session'),
+  ]);
+  const briefs: Brief[] = [];
+  for (const property of properties) {
+    briefs.push(await owner.post<Brief>('/morning-briefs/refresh', { propertyId: property.id }, BRIEF_TIMEOUT_MS));
+  }
+  const greeting = greetingName(session.user.name);
+  if (!greeting) throw new Error(`The owner's name "${session.user.name}" gives no greeting name.`);
+  return {
+    titles: briefs
+      .sort((a, b) => a.propertyName.localeCompare(b.propertyName))
+      .flatMap((brief) => brief.items.map((item) => item.title)),
+    greeting,
   };
 }
 

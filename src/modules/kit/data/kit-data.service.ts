@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 
 import { AiService } from '../../../core/ai/ai.service';
+import { env } from '../../../core/config/env.config';
 import { ChatMessage } from '../../../core/ai/ai.types';
 import type { Permission } from '../../../core/auth/permissions';
 import type { PropertyScope } from '../../../core/auth/property-scope';
@@ -20,6 +21,23 @@ const PLAN_TIMEOUT_MS = 30_000;
 const RESIDENT_PARAMS = ['search', 'residentId', 'residentIds'] as const;
 
 export const PARKING_ACCESS_DENIED = "You don't have access to parking data.";
+
+export const MORNING_BRIEF_ACCESS_DENIED =
+  "You don't have access to the morning brief, so I can't list what needs attention today. " +
+  'An admin can add View morning brief to your role.';
+
+/** What Kit says when the asker may not read `dataset`: every guarded dataset but one is parking. */
+export function accessDeniedReply(dataset: string | null | undefined): string {
+  return dataset === 'attention' ? MORNING_BRIEF_ACCESS_DENIED : PARKING_ACCESS_DENIED;
+}
+
+/** Datasets the eval breaks on purpose (KIT_FAIL_DATASETS), never set in production. */
+const FAILING_DATASETS = new Set(
+  (env.KIT_FAIL_DATASETS ?? '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean),
+);
 
 export interface PlanRequest {
   organizationId: string;
@@ -56,8 +74,10 @@ export type ResidentTarget =
   | { kind: 'unavailable'; reason: string };
 
 /**
- * What a read came to. `unavailable` is only a query that errored: the router
- * failing is `unplanned`, and a dataset Kit does not have is `unsupported`.
+ * What a read came to. `unavailable` is a query that errored, with the
+ * dataset's title when one was being read: the router failing is `unplanned`,
+ * and a dataset Kit does not have is `unsupported`. `forbidden` names the
+ * dataset the asker may not read.
  */
 export type KitReadOutcome =
   | { kind: 'records'; result: DatasetResult; shape: DocumentShape | null; residents: KitResident[] }
@@ -67,8 +87,8 @@ export type KitReadOutcome =
   | { kind: 'unsupported'; dataset: string; shape: DocumentShape | null }
   | { kind: 'unplanned'; reason: string }
   | { kind: 'off_topic' }
-  | { kind: 'forbidden' }
-  | { kind: 'unavailable'; reason: string };
+  | { kind: 'forbidden'; dataset: string | null }
+  | { kind: 'unavailable'; reason: string; dataset?: string };
 
 export type KitPlanOutcome =
   | { ok: true; plan: DataPlan }
@@ -91,15 +111,16 @@ export class KitDataService {
 
     const plan = routed.plan;
     if (plan.topic === 'off_topic') return { kind: 'off_topic' };
-    if (!canReadDataset(plan.dataset, request.permissions)) return { kind: 'forbidden' };
+    if (!canReadDataset(plan.dataset, request.permissions)) return { kind: 'forbidden', dataset: plan.dataset ?? null };
 
     const shape = plan.shape ?? null;
 
     const dataset = findDataset(plan.dataset);
     if (!dataset) {
-      return plan.dataset?.trim()
-        ? { kind: 'unsupported', dataset: plan.dataset.trim(), shape }
-        : { kind: 'no_records_needed', shape };
+      const named = plan.dataset?.trim();
+      if (!named) return { kind: 'no_records_needed', shape };
+      this.logger.error(`Kit dataset "${named}" failed: no handler in the dataset catalog`);
+      return { kind: 'unsupported', dataset: named, shape };
     }
 
     const target = await this.targetResidents(plan, request);
@@ -107,6 +128,7 @@ export class KitDataService {
     const residents = dataset.byResident ? target.residents : [];
 
     try {
+      if (FAILING_DATASETS.has(dataset.id)) throw new Error('failed on purpose (KIT_FAIL_DATASETS)');
       const { rows, applied } = await dataset.run(
         this.datasetContext(request),
         datasetParams(plan.params, residents),
@@ -127,7 +149,7 @@ export class KitDataService {
         residents,
       };
     } catch (error) {
-      return this.unavailable(`Kit dataset "${dataset.id}"`, error);
+      return { ...this.unavailable(`Kit dataset "${dataset.id}" (${dataset.title})`, error), dataset: dataset.title };
     }
   }
 
@@ -193,9 +215,10 @@ export class KitDataService {
     };
   }
 
+  /** Every failed read is logged with what failed and why. */
   private unavailable(what: string, error: unknown): { kind: 'unavailable'; reason: string } {
     const reason = error instanceof Error ? error.message : String(error);
-    this.logger.warn(`${what} failed: ${reason}`);
+    this.logger.error(`${what} failed: ${reason}`, error instanceof Error ? error.stack : undefined);
     return { kind: 'unavailable', reason };
   }
 }

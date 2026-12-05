@@ -135,6 +135,13 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'POST /privacy-notice/versions': ['owner', 'admin'],
   // Public: the notice's stable link must open without signing in.
   'GET /public/privacy-notices/:slug': EVERY_SIGNED_IN_ROLE,
+  // Kit's morning brief: View morning brief, which only owner and admin hold by default.
+  'GET /morning-briefs': ['owner', 'admin'],
+  'POST /morning-briefs/refresh': ['owner', 'admin'],
+  'POST /morning-briefs/:id/read': ['owner', 'admin'],
+  // Its settings follow the organization profile: members view it, admins change it.
+  'GET /morning-briefs/settings': ['owner', 'admin', 'member'],
+  'PATCH /morning-briefs/settings': ['owner', 'admin'],
 };
 
 const reflector = new Reflector();

@@ -102,7 +102,7 @@ function build(options: {
 afterEach(() => jest.clearAllMocks());
 
 describe('KitDataService.read', () => {
-  it.each(['parking_summary', 'parking_sessions', 'parking_pass_payments', 'parking_shifts'])(
+  it.each(['parking_summary', 'parking_sessions', 'parking_pass_payments', 'parking_shifts'] as const)(
     'denies the %s dataset before querying without parking view',
     async (dataset) => {
       const { service, run } = build({});
@@ -110,7 +110,7 @@ describe('KitDataService.read', () => {
 
       const outcome = await service.read({ ...request, plan, permissions: ['kit:use'] });
 
-      expect(outcome).toEqual({ kind: 'forbidden' });
+      expect(outcome).toEqual({ kind: 'forbidden', dataset });
       expect(withTenantContextMock).not.toHaveBeenCalled();
       expect(run).not.toHaveBeenCalled();
     },
@@ -244,8 +244,10 @@ describe('KitDataService.read', () => {
     expect((await service.read(request)).kind).toBe('no_records_needed');
   });
 
-  it('reports unsupported, not a load failure, when the router names a dataset Kit does not have', async () => {
-    const { service } = build({ plan: { topic: 'in_scope', dataset: 'work_orders', params: null } });
+  it('reports unsupported, not a load failure, when a plan names a dataset Kit does not have', async () => {
+    // The router's schema refuses such an id; a stored or hand-built plan can still carry one.
+    const plan = { topic: 'in_scope', dataset: 'work_orders', params: null } as unknown as DataPlan;
+    const { service } = build({ plan });
     expect(await service.read(request)).toEqual({ kind: 'unsupported', dataset: 'work_orders', shape: null });
   });
 

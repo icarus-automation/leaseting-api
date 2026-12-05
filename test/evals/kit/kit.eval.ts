@@ -15,7 +15,8 @@
  *
  * Options: --baseline <spec|role=spec> (default: the API's built-in defaults),
  * --database-url (default KIT_EVAL_DATABASE_URL, else DATABASE_URL), --docs-url
- * (default KIT_EVAL_DOCS_URL, else DOCS_BASE_URL), --port (8123),
+ * (default KIT_EVAL_DOCS_URL, else DOCS_BASE_URL), --port (8123; cases that
+ * break a dataset on purpose boot a second API on the next port),
  * --suites chat,documents,search,flavor, --only <case ids>, --out <file.json>.
  * --baseline-results <file.json> reuses a baseline from the same build and fixtures.
  * Needs `nest build` first, and DEEPSEEK_API_KEY / OPENROUTER_API_KEY for the
@@ -32,7 +33,7 @@ import { EvalClient } from './kit-eval.http';
 import { inBatches, runChatCase, runSearchCase } from './kit-eval.run';
 import { type RunningApi, startApi } from './kit-eval.server';
 import { OWNER, readTruth } from './kit-eval.truth';
-import { type CaseResult, KIT_ROLES, type KitRole, type RoleModels } from './kit-eval.types';
+import { type CaseResult, type ChatCase, KIT_ROLES, type KitRole, type RoleModels, type Truth } from './kit-eval.types';
 
 (globalThis as { AI_SDK_LOG_WARNINGS?: unknown }).AI_SDK_LOG_WARNINGS = false;
 
@@ -161,7 +162,11 @@ async function execute(plan: RunPlan, options: Options): Promise<RunResult> {
 
     const chatCases = picked(CHAT_CASES);
     if (plan.suites.includes('chat')) {
-      results.chat = await inBatches(chatCases.filter((c) => c.group !== 'documents'), CHAT_CONCURRENCY, (c) => runChatCase(owner, c, truth));
+      results.chat = await inBatches(
+        chatCases.filter((c) => c.group !== 'documents' && !c.failDatasets),
+        CHAT_CONCURRENCY,
+        (c) => runChatCase(owner, c, truth),
+      );
     }
     if (plan.suites.includes('documents')) {
       results.documents = await inBatches(chatCases.filter((c) => c.group === 'documents'), CHAT_CONCURRENCY, (c) => runChatCase(owner, c, truth));
@@ -169,10 +174,39 @@ async function execute(plan: RunPlan, options: Options): Promise<RunResult> {
     if (plan.suites.includes('search')) {
       results.search = await inBatches(picked(SEARCH_CASES), SEARCH_CONCURRENCY, (c) => runSearchCase(owner, c));
     }
+    api.stop();
+    api = null;
+
+    const failing = plan.suites.includes('chat') ? chatCases.filter((c) => c.failDatasets) : [];
+    if (failing.length > 0) results.chat.push(...(await runFailingCases(failing, plan, options, truth)));
   } finally {
     api?.stop();
   }
   return { ...plan, results };
+}
+
+/**
+ * Cases that break datasets on purpose run on their own API, on the next port,
+ * so no other case ever sees a failure it did not ask for.
+ */
+async function runFailingCases(cases: ChatCase[], plan: RunPlan, options: Options, truth: Truth): Promise<CaseResult[]> {
+  const failDatasets = [...new Set(cases.flatMap((c) => c.failDatasets ?? []))];
+  const port = options.port + 1;
+  console.log(`  failing on purpose: ${failDatasets.join(', ')} (port ${port})`);
+  const api = await startApi({
+    port,
+    databaseUrl: options.databaseUrl,
+    docsBaseUrl: options.docsUrl,
+    models: plan.models,
+    logFile: join(tmpdir(), `kit-eval-api-${port}.log`),
+    failDatasets,
+  });
+  try {
+    const owner = await EvalClient.signIn(api.baseUrl, OWNER.email, OWNER.password);
+    return await inBatches(cases, CHAT_CONCURRENCY, (c) => runChatCase(owner, c, truth));
+  } finally {
+    api.stop();
+  }
 }
 
 function rate(results: readonly CaseResult[]): string {
@@ -240,7 +274,11 @@ function loadBaseline(file: string, plan: RunPlan, only: Set<string> | null): Ru
     throw new Error('The saved baseline does not match the requested baseline models.');
   }
   const expectedIds: Partial<Record<Suite, string[]>> = {
-    chat: CHAT_CASES.filter((testCase) => testCase.group !== 'documents').map((testCase) => testCase.id),
+    // Cases that break a dataset on purpose run last, on their own API.
+    chat: [
+      ...CHAT_CASES.filter((testCase) => testCase.group !== 'documents' && !testCase.failDatasets),
+      ...CHAT_CASES.filter((testCase) => testCase.failDatasets),
+    ].map((testCase) => testCase.id),
     documents: CHAT_CASES.filter((testCase) => testCase.group === 'documents').map((testCase) => testCase.id),
     search: SEARCH_CASES.map((testCase) => testCase.id),
   };

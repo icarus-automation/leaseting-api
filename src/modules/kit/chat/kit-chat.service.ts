@@ -13,7 +13,8 @@ import { canReadDataset, datasetTitles } from '../data/dataset-catalog';
 import { buildDigest } from '../data/dataset-digest.util';
 import type { DataPlan } from '../data/data-plan';
 import type { KitEntity } from '../data/kit-entity';
-import { KitDataService, PARKING_ACCESS_DENIED, type KitReadOutcome, type ResidentTarget } from '../data/kit-data.service';
+import { ATTENTION_DATASET_ID } from '../data/attention.dataset';
+import { KitDataService, accessDeniedReply, type KitReadOutcome, type ResidentTarget } from '../data/kit-data.service';
 import { CHAT_ROW_LIMIT } from '../data/row-limits.const';
 import {
   type DocumentCommand,
@@ -55,7 +56,9 @@ import {
 import {
   type KnownDataIntent,
   type ReplyLanguage,
+  SUPPORT_AFTER_FAILURES,
   ambiguousReply,
+  asksForSupport,
   knownDataAsk,
   knownReplyRows,
   knownStaticReply,
@@ -95,7 +98,15 @@ type DocumentAskPlan = {
   perResident: boolean;
 };
 
-type ReplyAskPlan = { mode: 'reply'; reply: string };
+/** How a turn stands on failed lookups and support. */
+interface TurnSupport {
+  /** True when this turn's lookup failed. Saved on the reply, so later turns can count it. */
+  lookupFailed: boolean;
+  /** Whether the Icarus.Automation website is among this turn's sources. */
+  support: boolean;
+}
+
+type ReplyAskPlan = { mode: 'reply'; reply: string } & TurnSupport;
 
 type ChatAskPlan = {
   mode: 'chat';
@@ -104,7 +115,17 @@ type ChatAskPlan = {
   language: ReplyLanguage;
   /** A question about using Leaseting: the guide sections picked for it, empty when none covers it. */
   guide?: DocsSection[];
-};
+  /** Failed lookups in this conversation, this turn's included. */
+  failures: number;
+} & TurnSupport;
+
+/** Outcomes where a lookup was tried and did not come back. */
+const FAILED_LOOKUPS: ReadonlySet<KitReadOutcome['kind']> = new Set(['unavailable', 'unsupported', 'unplanned']);
+
+/** A reply that needs no lookup and offers no support link. */
+function plainReply(reply: string): ReplyAskPlan {
+  return { mode: 'reply', reply, lookupFailed: false, support: false };
+}
 
 type KitAskPlan = ChatAskPlan | ReplyAskPlan | DocumentAskPlan;
 
@@ -120,9 +141,11 @@ interface KitHistory {
   messages: ChatMessage[];
   /** Tenants mentioned in earlier user messages. */
   residentIds: string[];
+  /** Replies in this conversation that told the user a lookup failed. */
+  lookupFailures: number;
 }
 
-interface ChatTurn {
+interface ChatTurn extends TurnSupport {
   organizationId: string;
   ask: KitAsk;
   history: ChatMessage[];
@@ -132,9 +155,10 @@ interface ChatTurn {
   guide?: DocsSection[];
   /** The app pages the asker may open, which Kit may link to. */
   pages: readonly KitAppPage[];
+  failures: number;
 }
 
-const NO_HISTORY: KitHistory = { messages: [], residentIds: [] };
+const NO_HISTORY: KitHistory = { messages: [], residentIds: [], lookupFailures: 0 };
 
 export interface KitConversationSummary {
   id: string;
@@ -181,7 +205,7 @@ type StoredMessage = Omit<KitChatMessageResponse, 'sources' | 'entities'> & {
 };
 
 /** A reply ready to save: its settled text and sources, and the records its reads returned. */
-type SettledReply = KitReply & { entities: KitEntity[] };
+type SettledReply = KitReply & { entities: KitEntity[]; lookupFailed: boolean };
 
 @Injectable()
 export class KitChatService {
@@ -379,8 +403,9 @@ export class KitChatService {
     const command = parseDocumentCommand(ask.content);
     if (command) return this.planDocument(organizationId, ask, history, command, permissions);
 
+    // Who made Kit, or which model it runs on: the answer cites Icarus.Automation as [1].
     const staticReply = knownStaticReply(ask.text);
-    if (staticReply) return { mode: 'reply', reply: staticReply };
+    if (staticReply) return { mode: 'reply', reply: staticReply, lookupFailed: false, support: true };
 
     const propertyScope = await this.propertyScope.resolve();
     const readRequest = {
@@ -400,7 +425,7 @@ export class KitChatService {
       // The canned account reply speaks for one tenant; two picked tenants go to the model.
       const intent =
         known.intent.kind === 'resident_account' && ask.residents.length > 1 ? undefined : known.intent;
-      return { mode: 'chat', outcome, intent, language: known.language };
+      return chatPlan(outcome, known.language, ask, history, { intent });
     }
 
     const routed = await this.data.plan({
@@ -410,13 +435,9 @@ export class KitChatService {
       residents: ask.residents,
     });
     if (!routed.ok) {
-      // No query ran, so this is not a load failure: the model still drafts, advises,
-      // and says plainly that it could not look anything up.
-      return {
-        mode: 'chat',
-        outcome: { kind: 'unplanned', reason: routed.reason },
-        language: replyLanguage(ask.text),
-      };
+      // No query ran: the model still drafts and advises, and says in one sentence
+      // that it could not look anything up. It still counts as a failed lookup.
+      return chatPlan({ kind: 'unplanned', reason: routed.reason }, replyLanguage(ask.text), ask, history);
     }
 
     if (routed.plan.topic === 'app_help') {
@@ -425,12 +446,7 @@ export class KitChatService {
         question: ask.text,
         history: history.messages,
       });
-      return {
-        mode: 'chat',
-        outcome: { kind: 'no_records_needed', shape: null },
-        language: replyLanguage(ask.text),
-        guide,
-      };
+      return chatPlan({ kind: 'no_records_needed', shape: null }, replyLanguage(ask.text), ask, history, { guide });
     }
 
     if (routed.plan.topic === 'in_scope' && requestsFile(ask.text)) {
@@ -439,7 +455,10 @@ export class KitChatService {
     }
 
     const outcome = await this.data.read({ ...readRequest, plan: routed.plan });
-    return { mode: 'chat', outcome, language: replyLanguage(ask.text) };
+    // Today's priorities read the same way however they were asked: the brief's list, as written.
+    const intent: KnownDataIntent | undefined =
+      outcome.kind === 'records' && outcome.result.dataset.id === ATTENTION_DATASET_ID ? { kind: 'attention' } : undefined;
+    return chatPlan(outcome, replyLanguage(ask.text), ask, history, { intent });
   }
 
   /**
@@ -456,7 +475,7 @@ export class KitChatService {
   ): Promise<ReplyAskPlan | DocumentAskPlan> {
     const dataPlan = routedPlan ?? (await this.routeDocument(organizationId, ask, history, command));
     if (!canReadDataset(dataPlan?.dataset, permissions)) {
-      return { mode: 'reply', reply: PARKING_ACCESS_DENIED };
+      return plainReply(accessDeniedReply(dataPlan?.dataset));
     }
     const target: ResidentTarget = dataPlan
       ? await this.data.targetResidents(dataPlan, {
@@ -470,11 +489,18 @@ export class KitChatService {
     const language = replyLanguage(ask.text);
     switch (target.kind) {
       case 'no_match':
-        return { mode: 'reply', reply: noMatchReply(target.search, language) };
+        return plainReply(noMatchReply(target.search, language));
       case 'ambiguous':
-        return { mode: 'reply', reply: ambiguousReply(target.search, target.candidates, language) };
-      case 'unavailable':
-        return { mode: 'reply', reply: unavailableReply(language) };
+        return plainReply(ambiguousReply(target.search, target.candidates, language));
+      case 'unavailable': {
+        const failures = history.lookupFailures + 1;
+        return {
+          mode: 'reply',
+          reply: unavailableReply(language, { failures }),
+          lookupFailed: true,
+          support: failures >= SUPPORT_AFTER_FAILURES,
+        };
+      }
       case 'residents': {
         const isList = dataPlan?.shape === 'list' || command.explicitFormat === KitDocumentFormat.XLSX;
         return {
@@ -506,12 +532,13 @@ export class KitChatService {
 
   /** The fixed replies, when the read already says everything there is to say. */
   private cannedReply(turn: ChatTurn): string | null {
-    const { outcome, language, intent } = turn;
+    const { outcome, language, intent, failures } = turn;
     if (outcome.kind === 'off_topic') return offTopicReply(language);
-    if (outcome.kind === 'forbidden') return PARKING_ACCESS_DENIED;
+    if (outcome.kind === 'forbidden') return accessDeniedReply(outcome.dataset);
     if (outcome.kind === 'no_match') return noMatchReply(outcome.search, language);
     if (outcome.kind === 'ambiguous') return ambiguousReply(outcome.search, outcome.candidates, language);
-    if (outcome.kind === 'unavailable') return unavailableReply(language);
+    if (outcome.kind === 'unavailable') return unavailableReply(language, { failures, dataset: outcome.dataset });
+    if (outcome.kind === 'unsupported') return unavailableReply(language, { failures });
     if (outcome.kind === 'records' && intent) return renderKnownDataReply(intent, outcome.result, language);
     return null;
   }
@@ -525,7 +552,7 @@ export class KitChatService {
       gap && !turn.guide ? noRecordsContext(gap, readableDatasets()) : null,
       named.length > 0 ? residentsContext(named) : null,
       turn.guide ? guideContext(turn.guide) : null,
-      sourcesContext(citableSources(turn.guide, turn.pages)),
+      sourcesContext(citableSources(turn.guide, turn.pages, { support: turn.support })),
     ].filter((part) => part !== null);
 
     return {
@@ -588,6 +615,7 @@ export class KitChatService {
             content: reply.content,
             sources: toSourcesJson(reply.sources),
             entities: toEntitiesJson(reply.entities),
+            lookupFailed: reply.lookupFailed,
             createdAt: answeredAt,
           },
         ],
@@ -616,6 +644,7 @@ export class KitChatService {
           content: reply.content,
           sources: toSourcesJson(reply.sources),
           entities: toEntitiesJson(reply.entities),
+          lookupFailed: reply.lookupFailed,
           createdAt: answeredAt,
         },
         select: MESSAGE_SELECT,
@@ -788,6 +817,7 @@ export class KitChatService {
           take: HISTORY_LIMIT,
           select: { role: true, content: true },
         },
+        _count: { select: { messages: { where: { lookupFailed: true } } } },
       },
     });
     if (!conversation) throw new NotFoundException('Conversation not found');
@@ -805,6 +835,7 @@ export class KitChatService {
             : mentionsAsText(message.content),
       })),
       residentIds: [...new Set(mentioned)],
+      lookupFailures: conversation._count.messages,
     };
   }
 
@@ -847,13 +878,42 @@ function turnTimes(replies: number): Date[] {
  */
 function resolveReply(text: string, plan: ChatAskPlan | ReplyAskPlan, author: KitChatAuthor): SettledReply {
   const pages = pagesOf(author);
-  const cited = citeReply(text, citableSources(plan.mode === 'chat' ? plan.guide : undefined, pages));
+  const cited = citeReply(
+    text,
+    citableSources(plan.mode === 'chat' ? plan.guide : undefined, pages, { support: plan.support }),
+  );
   return {
     ...cited,
     entities:
       plan.mode === 'chat'
         ? replyEntities(plan.outcome, author.permissions, replyUse(withoutCitations(cited.content), plan))
         : [],
+    lookupFailed: plan.lookupFailed,
+  };
+}
+
+/**
+ * A chat turn's plan. A failed lookup counts toward the conversation's
+ * failures; Icarus.Automation support is offered when the user asks for it or
+ * once lookups have failed SUPPORT_AFTER_FAILURES times.
+ */
+function chatPlan(
+  outcome: KitReadOutcome,
+  language: ReplyLanguage,
+  ask: KitAsk,
+  history: KitHistory,
+  extra: { intent?: KnownDataIntent; guide?: DocsSection[] } = {},
+): ChatAskPlan {
+  const lookupFailed = FAILED_LOOKUPS.has(outcome.kind);
+  const failures = history.lookupFailures + (lookupFailed ? 1 : 0);
+  return {
+    mode: 'chat',
+    outcome,
+    language,
+    ...extra,
+    failures,
+    lookupFailed,
+    support: asksForSupport(ask.text) || (lookupFailed && failures >= SUPPORT_AFTER_FAILURES),
   };
 }
 
