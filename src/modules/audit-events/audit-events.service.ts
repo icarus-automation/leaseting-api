@@ -89,7 +89,7 @@ export class AuditEventsService {
     viewerScope: PropertyScope = PropertyScope.ALL,
   ): Promise<PaginatedResponse<AuditEventResponse>> {
     if (query.from && query.to && query.from > query.to) {
-      throw new BadRequestException('`from` must be on or before `to`.');
+      throw new BadRequestException('The start date must be on or before the end date.');
     }
     if (query.propertyId) viewerScope.assertIncludes(query.propertyId);
 

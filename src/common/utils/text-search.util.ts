@@ -42,8 +42,8 @@ export function personNameTerm(term: string): Prisma.ResidentWhereInput {
 }
 
 /** 400 when a from/to pair is reversed. Both are yyyy-mm-dd, so string order is date order. */
-export function assertDateOrder(from: string | undefined, to: string | undefined, names: [string, string]): void {
+export function assertDateOrder(from: string | undefined, to: string | undefined, _names: [string, string]): void {
   if (from && to && from > to) {
-    throw new BadRequestException(`\`${names[0]}\` must be on or before \`${names[1]}\`.`);
+    throw new BadRequestException('The start date must be on or before the end date.');
   }
 }

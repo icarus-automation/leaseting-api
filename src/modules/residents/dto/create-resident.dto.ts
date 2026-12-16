@@ -23,7 +23,7 @@ export class CreateResidentDTO {
 
   @IsString()
   @Matches(/^\+?[0-9][0-9 -]{6,19}$/, {
-    message: 'contactNo must be a valid phone number (digits, optional +, spaces or dashes)',
+    message: 'Enter a valid phone number. Digits, an optional +, and spaces or dashes are allowed.',
   })
   contactNo!: string;
 

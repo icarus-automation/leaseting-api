@@ -406,7 +406,7 @@ export class LeasesService {
 
   private validateDateRange(startDate: Date, endDate: Date): void {
     if (endDate <= startDate) {
-      throw new BadRequestException('endDate must be after startDate');
+      throw new BadRequestException('The end date must be after the start date.');
     }
   }
 

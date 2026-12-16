@@ -205,7 +205,7 @@ export class ParkingSessionsService {
         if (!isCollision || attempt === TICKET_CODE_ATTEMPTS) throw error;
       }
     }
-    throw new ConflictException('Could not allocate a stub code');
+    throw new ConflictException('Could not assign a stub code. Try again.');
   }
 
   async getSessions(query: FilterParkingSessionsDTO): Promise<ParkingSessionResponse[]> {

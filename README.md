@@ -58,8 +58,7 @@ curl http://localhost:8000/api/v1/health
 
 Production runs on the VPS from `ghcr.io/icarus-automation/leaseting-api`, built
 by `.github/workflows/build-image.yml` on every push to `main`. Stack and steps:
-`docker-compose.yml` and `docs/deployment.md`, which carries the production
-`.env` template.
+`docker-compose.yml` and `docs/deployment.md`.
 
 ## Default User
 
@@ -117,9 +116,7 @@ Change the seed email/password in `prisma/seeds/index.ts` before using this in a
 | `GET` | `/api/v1/health` | Public | API/database health |
 
 `/api/v1/auth/sign-up/email` is disabled -- accounts are provisioned via seeding,
-the `/internal/organizations` endpoints above, or an accepted invitation. Request
-and response shapes for the team, invitation, role and audit routes:
-`docs/fe-access-api.md`.
+the `/internal/organizations` endpoints above, or an accepted invitation.
 
 Full Better Auth route list (organization plugin, sign-out, etc.) is mounted
 under `/api/v1/auth/*` per `src/core/auth/auth.ts`.

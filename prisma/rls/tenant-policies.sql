@@ -1,4 +1,4 @@
--- Row Level Security for tenant-owned tables (see docs/setup/rls-local-setup.md).
+-- Row Level Security for tenant-owned tables.
 --
 -- Source of truth for RLS. NOT wired into any prisma-generated migration.sql —
 -- Prisma has no @rls concept, so this lives in its own dedicated migration

@@ -437,7 +437,7 @@ export class RatePlansService {
     try {
       assertParkingWindowPair(windowStartMinute, windowEndMinute);
     } catch (error) {
-      throw new BadRequestException(error instanceof Error ? error.message : 'Invalid window');
+      throw new BadRequestException(error instanceof Error ? error.message : 'Enter a valid time window.');
     }
     const hasWindow = windowStartMinute !== null && windowEndMinute !== null;
     if (hasWindow && overtimeCount === 0) {

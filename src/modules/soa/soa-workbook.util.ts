@@ -3,11 +3,11 @@ import { Workbook, Worksheet } from 'exceljs';
 import { COMPANY_ADDRESS, COMPANY_CONTACT } from '../../common/constants/letterhead.const';
 
 const PAYMENT_NOTE =
-  '1. Please make your payment on or before the due date. A late fee may be added on unpaid rent after the grace period.';
+  '1. Pay on or before the due date. A late fee may be added to unpaid rent after the grace period.';
 const PAYMENT_OPTIONS_NOTE =
   '2. For payment options: BANK NAME, Account Name: [Company Name], Account No.: 000-0-00000000-0. ' +
   'For cash payments, pay at the office and request an acknowledgement receipt.';
-const RECEIPT_NOTE = '3. Please send a copy of your payment receipt to our staff or billing email.';
+const RECEIPT_NOTE = '3. Send a copy of your payment receipt to staff or the billing email.';
 
 export interface SoaUtilityLine {
   kind: 'utility';

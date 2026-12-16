@@ -69,29 +69,14 @@ left and right, not cropped. `planX` in `prisma/seeds/support.ts` documents the
 arithmetic. Upload a tighter crop or a different drawing and the outlines land
 in the wrong places; re-map the eight units in the app if so.
 
-## 7. Intentionally reset disposable data
-
-`migrate reset` deletes every database record. Do not use it when data must survive.
-
-Prisma 7 does not run the configured seed automatically after a reset. For a
-disposable production/demo database, reset it and then run the production seed:
-
-```bash
-docker compose exec api bun x prisma migrate reset
-docker compose exec api bun run seed:prod
-```
-
-`seed:prod` includes the base accounts. Use `seed:base` instead when only those
-accounts are required.
-
-`docker compose exec` expects the service name before the command. The service is
-`api`. For a direct Prisma command:
+Production holds live data and is never reset. Migrations are additive and the
+container applies them on boot. To check where it stands:
 
 ```bash
 docker compose exec api bun x prisma migrate status
 ```
 
-## 8. Caddy
+## 7. Caddy
 
 Add to your Caddyfile:
 
@@ -109,10 +94,15 @@ curl -i https://api.leaseting.com/api/v1/health
 
 `{"status":"ok",...}` means done. First request may take a few seconds while
 Caddy fetches the certificate.
-## 9. Email (Resend)
 
-Invitation emails go out through Resend. Without `RESEND_API_KEY` the API logs
-the invite link instead, so this section is only needed for real emails.
+## 8. Email (Resend)
+
+Invites, password resets, payment receipts, rejected proofs and voided payments
+go out through Resend. Each is a template published in the Resend account under
+its alias: `staff-invite`, `tenant-invite`, `password-reset`, `payment-receipt`,
+`payment-proof-rejected`, `payment-voided`. Without `RESEND_API_KEY` the API logs
+each email and its variables instead, so this section is only needed for real
+email.
 
 ### Sending domain
 
@@ -167,4 +157,5 @@ docker compose logs api | grep -i "invalid environment"   # expect nothing
 
 Invite `delivered@resend.dev` (Resend's test inbox), confirm it shows as
 delivered under Resend → **Emails**, then revoke the invitation. The API logs
-`Sent "Join … on Leaseting" through Resend (id …)` for every email it sends.
+`Sent staff-invite to delivered@resend.dev through Resend (id …)`, and the same
+line with the alias and recipient for every email it sends.

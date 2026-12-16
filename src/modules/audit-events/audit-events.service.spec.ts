@@ -126,7 +126,7 @@ describe('AuditEventsService', () => {
 
   it('refuses a date range that ends before it starts', async () => {
     await expect(service.getAuditEvents({ page: 1, limit: 10, from: '2026-10-31', to: '2026-10-01' })).rejects.toThrow(
-      '`from` must be on or before `to`.',
+      'The start date must be on or before the end date.',
     );
   });
 

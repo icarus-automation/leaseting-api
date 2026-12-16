@@ -121,7 +121,7 @@ describe('SoaService.generateSoa', () => {
   it('refuses a reversed statement window', async () => {
     await expect(
       service.getAllSoaStatements({ page: 1, limit: 10, statementFrom: '2026-12-01', statementTo: '2026-11-01' }),
-    ).rejects.toThrow('`statementFrom` must be on or before `statementTo`.');
+    ).rejects.toThrow('The start date must be on or before the end date.');
   });
 
   it('snapshots a multi-line monthly charge on a rent line even when the bill is partially paid', async () => {

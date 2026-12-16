@@ -10,7 +10,7 @@ class IanaTimeZone implements ValidatorConstraintInterface {
   }
 
   defaultMessage(): string {
-    return 'timeZone must be a time zone such as Asia/Manila';
+    return 'Enter a time zone such as Asia/Manila.';
   }
 }
 
@@ -21,7 +21,7 @@ export class UpdateMorningBriefSettingsDTO {
 
   @IsOptional()
   @IsString()
-  @Matches(SEND_TIME_PATTERN, { message: 'sendTime must be a time on a 24-hour clock, such as 06:00' })
+  @Matches(SEND_TIME_PATTERN, { message: 'Enter a time on a 24-hour clock, such as 06:00.' })
   sendTime?: string;
 
   @IsOptional()

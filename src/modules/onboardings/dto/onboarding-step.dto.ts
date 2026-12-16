@@ -143,7 +143,7 @@ export const ONBOARDING_GOVERNMENT_ID_DOCUMENT_LABEL = 'Onboarding · Valid ID';
 
 export class RequirementsStepDTO {
   @IsBoolean()
-  @Equals(true, { message: 'A valid government ID is required to proceed' })
+  @Equals(true, { message: 'A valid government ID is required.' })
   validId!: boolean;
 
   @IsOptional()

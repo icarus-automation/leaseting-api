@@ -14,7 +14,7 @@ jest.mock('better-auth/crypto', () => ({ hashPassword: jest.fn(), verifyPassword
 /**
  * How each property-bound route applies property limits. The services do the
  * work; this list makes a new route with a property-bound permission say
- * which one it does, and keeps docs/fe-access-api.md honest.
+ * which one it does.
  *
  * - `filtered`: lists and totals only cover the caller's properties (and a
  *   `propertyId` filter outside them answers 403).

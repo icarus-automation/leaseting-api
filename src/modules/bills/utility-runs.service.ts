@@ -224,12 +224,12 @@ export class UtilityRunsService {
     const hasDerived = body.totalBillAmount != null && body.totalConsumption != null;
     if (hasDirect === hasDerived) {
       throw new BadRequestException(
-        'Provide either ratePerUnit or totalBillAmount + totalConsumption, not both',
+        'Enter a price per unit, or the provider bill total and the total usage, not both.',
       );
     }
     if (hasDirect) return { perUnit: body.ratePerUnit!, derived: false };
     const rate = new Prisma.Decimal(body.totalBillAmount!).div(body.totalConsumption!).toDecimalPlaces(4);
-    if (rate.lessThanOrEqualTo(0)) throw new BadRequestException('Derived rate must be above zero');
+    if (rate.lessThanOrEqualTo(0)) throw new BadRequestException('The price per unit must be above zero.');
     return { perUnit: rate.toNumber(), derived: true };
   }
 

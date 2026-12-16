@@ -46,9 +46,9 @@ describe('assertDateOrder', () => {
     expect(() => assertDateOrder('2026-11-01', '2026-11-01', ['from', 'to'])).not.toThrow();
   });
 
-  it('refuses a reversed window, naming both parameters', () => {
+  it('refuses a reversed window', () => {
     expect(() => assertDateOrder('2026-11-02', '2026-11-01', ['paidFrom', 'paidTo'])).toThrow(
-      new BadRequestException('`paidFrom` must be on or before `paidTo`.'),
+      new BadRequestException('The start date must be on or before the end date.'),
     );
   });
 });

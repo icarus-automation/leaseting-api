@@ -496,7 +496,7 @@ export class OnboardingsService {
 
       const startDate = new Date(overview.startDate);
       const endDate = new Date(overview.endDate);
-      if (endDate <= startDate) throw new BadRequestException('endDate must be after startDate');
+      if (endDate <= startDate) throw new BadRequestException('The end date must be after the start date.');
       await this.assertNoOverlappingLease(this.tenantPrisma.client, overview.unitId, startDate, endDate);
       return { unit: { connect: { id: overview.unitId } } };
     }
