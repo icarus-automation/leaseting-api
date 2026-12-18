@@ -17,6 +17,7 @@ const KIND_LABEL: Record<AttentionKind, string> = {
   work_order: 'Work order',
   lease_ending: 'Lease ending',
   parking_shift: 'Parking shift',
+  bill_cancelled: 'Bill cancelled',
 };
 
 /** The row an overflow line takes: what is not listed, counted. */
@@ -38,12 +39,12 @@ export const attentionDataset = defineDataset({
   summary:
     "What needs attention today at each property, the same list as the Dashboard's morning brief: " +
     'overdue bills, bills due in the next 3 days, payments waiting for review, urgent or overdue work ' +
-    'orders, leases ending in the next 30 days, and parking shifts with a cash variance or not verified ' +
-    'yet. One row per item, most pressing first. Use for "what is urgent", "what needs my attention", ' +
+    'orders, leases ending in the next 30 days, parking shifts with a cash variance or not verified ' +
+    'yet, and bills cancelled in the last 3 days. One row per item, most pressing first. Use for "what is urgent", "what needs my attention", ' +
     '"what should I look at today", "anything I should worry about", "my priorities today". Not for a ' +
     'list of one kind of record, such as every open work order or every unpaid bill: it holds only the ' +
     'ones that need attention today.',
-  paramsDoc: 'propertyId (optional; leave it out)',
+  paramsDoc: 'property (property name, only when the user names one)',
   params,
   columns: [
     { id: 'propertyName', header: 'Property', kind: 'text' },
@@ -68,7 +69,11 @@ export const attentionDataset = defineDataset({
       select: { id: true, name: true, mode: true },
       orderBy: { name: 'asc' },
     });
-    const reports = await loadAttention(client, properties, { today: localDay(briefDue(settings, now).clock), now });
+    const reports = await loadAttention(client, properties, {
+      today: localDay(briefDue(settings, now).clock),
+      now,
+      timeZone: settings.timeZone,
+    });
 
     const rows = reports.flatMap((report) => {
       if (report.items.length === 0) {
@@ -114,5 +119,13 @@ function itemEntity(item: AttentionItem): KitEntity | null {
       return { type: 'work_order', id: link.id, label: item.title };
     case 'parking_shift':
       return null;
+    case 'bill_cancelled':
+      return {
+        type: 'bill',
+        id: link.id,
+        label: `${facts.billLabel} · due ${formatDate(facts.dueDate)}`,
+        sublabel: formatPeso(Number(facts.amount)),
+        status: 'CANCELLED',
+      };
   }
 }

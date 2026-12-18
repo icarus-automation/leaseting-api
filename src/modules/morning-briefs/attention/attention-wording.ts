@@ -50,7 +50,17 @@ export function templateWhy(facts: AttentionFacts): string {
       return leaseWhy(facts.daysLeft, facts.endDate);
     case 'parking_shift':
       return shiftWhy(facts);
+    case 'bill_cancelled':
+      return cancelledWhy(facts);
   }
+}
+
+/** The longest stretch of a cancellation reason the plain sentence repeats. */
+const REASON_CHARS = 120;
+
+function cancelledWhy(facts: Extract<AttentionFacts, { kind: 'bill_cancelled' }>): string {
+  const reason = facts.reason.length > REASON_CHARS ? `${facts.reason.slice(0, REASON_CHARS - 1).trimEnd()}…` : facts.reason;
+  return `${peso(facts.amount)} due ${shortDate(facts.dueDate)}, cancelled ${daysAgo(facts.daysAgo)} by ${facts.cancelledBy}. Reason: ${reason}`;
 }
 
 function dueWhen(daysUntilDue: number, dueDate: string): string {
@@ -97,6 +107,7 @@ function headlineParts(counts: AttentionCounts): { count: number; text: string }
     { count: counts.parkingShifts, text: `${plural(counts.parkingShifts, 'parking shift')} to check` },
     { count: counts.dueSoonBills, text: `${plural(counts.dueSoonBills, 'bill')} due soon` },
     { count: counts.leasesEnding, text: `${plural(counts.leasesEnding, 'lease')} ending soon` },
+    { count: counts.cancelledBills ?? 0, text: plural(counts.cancelledBills ?? 0, 'recent bill cancellation') },
   ].filter((part) => part.count > 0);
 }
 
@@ -124,6 +135,7 @@ const OVERFLOW_NOUN: Record<AttentionKind, [string, string]> = {
   work_order: ['work order', 'work orders'],
   lease_ending: ['lease ending soon', 'leases ending soon'],
   parking_shift: ['parking shift', 'parking shifts'],
+  bill_cancelled: ['recent bill cancellation', 'recent bill cancellations'],
 };
 
 /** "3 more overdue bills" */

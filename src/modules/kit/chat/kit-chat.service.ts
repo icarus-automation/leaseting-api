@@ -1,21 +1,18 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { KitChatRole, KitDocumentFormat, Prisma } from '@prisma/client';
 
+import { manilaDateOnly } from '../../../common/utils/date.util';
 import { AiService } from '../../../core/ai/ai.service';
 import type { Permission } from '../../../core/auth/permissions';
-import type { AiTextRequest } from '../../../core/ai/ai.service';
 import { ChatMessage } from '../../../core/ai/ai.types';
 import { PropertyScopeService } from '../../../core/auth/property-scope.service';
 import { PrismaService } from '../../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../../core/database/tenant-context';
 import { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
-import { canReadDataset, datasetTitles } from '../data/dataset-catalog';
-import { buildDigest } from '../data/dataset-digest.util';
+import { canReadDataset } from '../data/dataset-catalog';
 import type { DataPlan } from '../data/data-plan';
 import type { KitEntity } from '../data/kit-entity';
-import { ATTENTION_DATASET_ID } from '../data/attention.dataset';
 import { KitDataService, accessDeniedReply, type KitReadOutcome, type ResidentTarget } from '../data/kit-data.service';
-import { CHAT_ROW_LIMIT } from '../data/row-limits.const';
 import {
   type DocumentCommand,
   detectExplicitFormat,
@@ -38,10 +35,9 @@ import { type KitAppPage, appPagesFor } from './kit-app-pages';
 import type { KitMessageDTO } from './kit-chat.dto';
 import {
   CHAT_SYSTEM_PROMPT,
-  type RecordsGap,
   guideContext,
-  noRecordsContext,
-  recordsContext,
+  lookupContext,
+  replyLanguageContext,
   residentsContext,
   sourcesContext,
 } from './kit-chat.prompt';
@@ -54,30 +50,35 @@ import {
   withoutCitations,
 } from './kit-citation.util';
 import {
-  type KnownDataIntent,
   type ReplyLanguage,
   SUPPORT_AFTER_FAILURES,
   ambiguousReply,
   asksForSupport,
-  knownDataAsk,
-  knownReplyRows,
   knownStaticReply,
   noMatchReply,
   offTopicReply,
   openingGreeting,
-  renderKnownDataReply,
   replyLanguage,
   unavailableReply,
 } from './kit-known-ask';
 import type { KitStreamEmit } from './kit-chat-stream';
-import { type ReplyUse, readEntities, replyEntities } from './kit-entities.util';
-import { rowsUsedByReply } from './kit-reply-rows.util';
+import { readEntities, turnEntities } from './kit-entities.util';
+import {
+  KIT_MAX_STEPS,
+  type KitToolLog,
+  describeCalls,
+  kitTools,
+  newToolLog,
+  stopOnFailedRead,
+} from './kit-tools';
 
 const HISTORY_LIMIT = 20;
 
-const CHAT_MAX_TOKENS = 600;
-const CHAT_MAX_TOKENS_WITH_DATA = 1_400;
-const CHAT_TIMEOUT_MS = 60_000;
+/**
+ * The whole chat turn: every lookup step and the reply. Thinking models take
+ * a while per step, so this is generous, but a stuck call still ends.
+ */
+const CHAT_TIMEOUT_MS = 180_000;
 const TITLE_MAX = 60;
 
 /** What the user typed, mentions read as names. Their tokens do not count against it. */
@@ -108,19 +109,8 @@ interface TurnSupport {
 
 type ReplyAskPlan = { mode: 'reply'; reply: string } & TurnSupport;
 
-type ChatAskPlan = {
-  mode: 'chat';
-  outcome: KitReadOutcome;
-  intent?: KnownDataIntent;
-  language: ReplyLanguage;
-  /** A question about using Leaseting: the guide sections picked for it, empty when none covers it. */
-  guide?: DocsSection[];
-  /** Failed lookups in this conversation, this turn's included. */
-  failures: number;
-} & TurnSupport;
-
-/** Outcomes where a lookup was tried and did not come back. */
-const FAILED_LOOKUPS: ReadonlySet<KitReadOutcome['kind']> = new Set(['unavailable', 'unsupported', 'unplanned']);
+/** A turn Kit answers itself, looking up what it needs with its tools. */
+type ChatAskPlan = { mode: 'chat'; language: ReplyLanguage };
 
 /** A reply that needs no lookup and offers no support link. */
 function plainReply(reply: string): ReplyAskPlan {
@@ -128,6 +118,15 @@ function plainReply(reply: string): ReplyAskPlan {
 }
 
 type KitAskPlan = ChatAskPlan | ReplyAskPlan | DocumentAskPlan;
+
+/** A turn's reply before its citations settle, with what it may cite and link. */
+interface TurnReply extends TurnSupport {
+  text: string;
+  /** Guide sections read this turn. Their numbers come first in SOURCES. */
+  guide?: DocsSection[];
+  /** What this turn's reads returned. Chips come only from these. */
+  reads: readonly KitReadOutcome[];
+}
 
 /** One file to build: what to write and the tenants it is about. */
 interface DocumentJob {
@@ -145,17 +144,13 @@ interface KitHistory {
   lookupFailures: number;
 }
 
-interface ChatTurn extends TurnSupport {
+/** One chat turn for Kit to answer with its tools. */
+interface ChatTurn {
   organizationId: string;
   ask: KitAsk;
-  history: ChatMessage[];
-  outcome: KitReadOutcome;
+  history: KitHistory;
+  author: KitChatAuthor;
   language: ReplyLanguage;
-  intent?: KnownDataIntent;
-  guide?: DocsSection[];
-  /** The app pages the asker may open, which Kit may link to. */
-  pages: readonly KitAppPage[];
-  failures: number;
 }
 
 const NO_HISTORY: KitHistory = { messages: [], residentIds: [], lookupFailures: 0 };
@@ -249,11 +244,11 @@ export class KitChatService {
     const greeting = openingGreeting(author.name);
     if (plan.mode === 'document') return this.startWithDocument(author, ask, plan, NO_HISTORY, greeting);
 
-    const answer =
+    const reply =
       plan.mode === 'reply'
-        ? plan.reply
-        : await this.answer({ organizationId, ask, history: [], pages: pagesOf(author), ...plan });
-    return this.saveStartedChat(author, ask, resolveReply(`${greeting}${answer}`, plan, author));
+        ? fixedReply(plan)
+        : await this.answer({ organizationId, ask, history: NO_HISTORY, author, language: plan.language });
+    return this.saveStartedChat(author, ask, settle({ ...reply, text: `${greeting}${reply.text}` }, author));
   }
 
   async startConversationStream(
@@ -275,19 +270,19 @@ export class KitChatService {
 
     emit({ event: 'started', data: { status: 'started', mode: 'chat' } });
     emit({ event: 'delta', data: { text: greeting } });
-    const answer =
+    const reply =
       plan.mode === 'reply'
-        ? this.emitReply(plan.reply, emit)
-        : await this.generateReply(
-            { organizationId, ask, history: [], pages: pagesOf(author), ...plan },
+        ? this.emitReply(plan, emit)
+        : await this.streamReply(
+            { organizationId, ask, history: NO_HISTORY, author, language: plan.language },
             emit,
             abortSignal,
           );
-    if (answer === null || abortSignal?.aborted) return;
+    if (reply === null || abortSignal?.aborted) return;
     const conversation = await this.saveStartedChat(
       author,
       ask,
-      resolveReply(`${greeting}${answer}`, plan, author),
+      settle({ ...reply, text: `${greeting}${reply.text}` }, author),
     );
     emit({ event: 'done', data: { status: 'complete', conversation } });
   }
@@ -308,9 +303,9 @@ export class KitChatService {
 
     const reply =
       plan.mode === 'reply'
-        ? plan.reply
-        : await this.answer({ organizationId, ask, history: history.messages, pages: pagesOf(author), ...plan });
-    return this.saveSentMessage(conversationId, ask, resolveReply(reply, plan, author));
+        ? fixedReply(plan)
+        : await this.answer({ organizationId, ask, history, author, language: plan.language });
+    return this.saveSentMessage(conversationId, ask, settle(reply, author));
   }
 
   async sendMessageStream(
@@ -337,14 +332,14 @@ export class KitChatService {
     emit({ event: 'started', data: { status: 'started', mode: 'chat', conversationId } });
     const reply =
       plan.mode === 'reply'
-        ? this.emitReply(plan.reply, emit)
-        : await this.generateReply(
-            { organizationId, ask, history: history.messages, pages: pagesOf(author), ...plan },
+        ? this.emitReply(plan, emit)
+        : await this.streamReply(
+            { organizationId, ask, history, author, language: plan.language },
             emit,
             abortSignal,
           );
     if (reply === null || abortSignal?.aborted) return;
-    const message = await this.saveSentMessage(conversationId, ask, resolveReply(reply, plan, author));
+    const message = await this.saveSentMessage(conversationId, ask, settle(reply, author));
     emit({ event: 'done', data: { status: 'complete', message, messages: [message] } });
   }
 
@@ -369,7 +364,7 @@ export class KitChatService {
     const history = await this.historyFor(source.conversationId, author.id);
     const plan = await this.planDocument(organizationId, ask, history, command, author.permissions);
     if (plan.mode === 'reply') {
-      return this.saveSentMessage(source.conversationId, ask, resolveReply(plan.reply, plan, author));
+      return this.saveSentMessage(source.conversationId, ask, settle(fixedReply(plan), author));
     }
 
     const [first] = await this.sendWithDocument(source.conversationId, author, ask, plan, history);
@@ -394,6 +389,11 @@ export class KitChatService {
     return ask;
   }
 
+  /**
+   * How a turn is answered. A /document command, or a request for a file
+   * about their records, builds a file. Who made Kit gets its fixed answer.
+   * Everything else is Kit's to answer, looking up what it needs.
+   */
   private async planAsk(
     organizationId: string,
     ask: KitAsk,
@@ -407,58 +407,23 @@ export class KitChatService {
     const staticReply = knownStaticReply(ask.text);
     if (staticReply) return { mode: 'reply', reply: staticReply, lookupFailed: false, support: true };
 
-    const propertyScope = await this.propertyScope.resolve();
-    const readRequest = {
-      organizationId,
-      instruction: ask.text,
-      history: history.messages,
-      limit: CHAT_ROW_LIMIT,
-      propertyScope,
-      permissions,
-      residents: ask.residents,
-      recentResidentIds: history.residentIds,
-    };
-
-    const known = knownDataAsk(ask.text, history.messages);
-    if (known) {
-      const outcome = await this.data.read({ ...readRequest, plan: known.plan });
-      // The canned account reply speaks for one tenant; two picked tenants go to the model.
-      const intent =
-        known.intent.kind === 'resident_account' && ask.residents.length > 1 ? undefined : known.intent;
-      return chatPlan(outcome, known.language, ask, history, { intent });
-    }
-
-    const routed = await this.data.plan({
-      organizationId,
-      instruction: ask.text,
-      history: history.messages,
-      residents: ask.residents,
-    });
-    if (!routed.ok) {
-      // No query ran: the model still drafts and advises, and says in one sentence
-      // that it could not look anything up. It still counts as a failed lookup.
-      return chatPlan({ kind: 'unplanned', reason: routed.reason }, replyLanguage(ask.text), ask, history);
-    }
-
-    if (routed.plan.topic === 'app_help') {
-      const guide = await this.docs.sectionsFor({
+    const language = replyLanguage(ask.text);
+    if (requestsFile(ask.text)) {
+      const routed = await this.data.plan({
         organizationId,
-        question: ask.text,
+        instruction: ask.text,
         history: history.messages,
+        residents: ask.residents,
       });
-      return chatPlan({ kind: 'no_records_needed', shape: null }, replyLanguage(ask.text), ask, history, { guide });
+      if (routed.ok && routed.plan.topic === 'in_scope') {
+        const fileCommand = { instruction: ask.content.trim(), explicitFormat: detectExplicitFormat(ask.text) };
+        return this.planDocument(organizationId, ask, history, fileCommand, permissions, routed.plan);
+      }
+      if (routed.ok && routed.plan.topic === 'off_topic') return plainReply(offTopicReply(language));
+      // A file about how to use the app, or a router that could not tell: Kit answers in chat.
     }
 
-    if (routed.plan.topic === 'in_scope' && requestsFile(ask.text)) {
-      const command = { instruction: ask.content.trim(), explicitFormat: detectExplicitFormat(ask.text) };
-      return this.planDocument(organizationId, ask, history, command, permissions, routed.plan);
-    }
-
-    const outcome = await this.data.read({ ...readRequest, plan: routed.plan });
-    // Today's priorities read the same way however they were asked: the brief's list, as written.
-    const intent: KnownDataIntent | undefined =
-      outcome.kind === 'records' && outcome.result.dataset.id === ATTENTION_DATASET_ID ? { kind: 'attention' } : undefined;
-    return chatPlan(outcome, replyLanguage(ask.text), ask, history, { intent });
+    return { mode: 'chat', language };
   }
 
   /**
@@ -530,58 +495,17 @@ export class KitChatService {
     return routed.ok ? routed.plan : undefined;
   }
 
-  /** The fixed replies, when the read already says everything there is to say. */
-  private cannedReply(turn: ChatTurn): string | null {
-    const { outcome, language, intent, failures } = turn;
-    if (outcome.kind === 'off_topic') return offTopicReply(language);
-    if (outcome.kind === 'forbidden') return accessDeniedReply(outcome.dataset);
-    if (outcome.kind === 'no_match') return noMatchReply(outcome.search, language);
-    if (outcome.kind === 'ambiguous') return ambiguousReply(outcome.search, outcome.candidates, language);
-    if (outcome.kind === 'unavailable') return unavailableReply(language, { failures, dataset: outcome.dataset });
-    if (outcome.kind === 'unsupported') return unavailableReply(language, { failures });
-    if (outcome.kind === 'records' && intent) return renderKnownDataReply(intent, outcome.result, language);
-    return null;
+  private answer(turn: ChatTurn): Promise<TurnReply> {
+    return this.answerWithTools(turn, () => undefined);
   }
 
-  private chatRequest(turn: ChatTurn): AiTextRequest {
-    const { outcome, ask } = turn;
-    const named = outcome.kind === 'records' && outcome.residents.length > 0 ? outcome.residents : ask.residents;
-    const gap = recordsGap(outcome);
-    const context = [
-      outcome.kind === 'records' ? recordsContext(buildDigest(outcome.result)) : null,
-      gap && !turn.guide ? noRecordsContext(gap, readableDatasets()) : null,
-      named.length > 0 ? residentsContext(named) : null,
-      turn.guide ? guideContext(turn.guide) : null,
-      sourcesContext(citableSources(turn.guide, turn.pages, { support: turn.support })),
-    ].filter((part) => part !== null);
-
-    return {
-      role: 'chat',
-      organizationId: turn.organizationId,
-      system: [CHAT_SYSTEM_PROMPT, ...context].join('\n\n'),
-      messages: [...turn.history, { role: 'user', content: ask.text }],
-      maxOutputTokens: outcome.kind === 'records' ? CHAT_MAX_TOKENS_WITH_DATA : CHAT_MAX_TOKENS,
-      timeoutMs: CHAT_TIMEOUT_MS,
-    };
-  }
-
-  private async answer(turn: ChatTurn): Promise<string> {
-    return this.cannedReply(turn) ?? this.ai.text(this.chatRequest(turn));
-  }
-
-  private async generateReply(
+  private async streamReply(
     turn: ChatTurn,
     emit: KitStreamEmit,
     abortSignal?: AbortSignal,
-  ): Promise<string | null> {
+  ): Promise<TurnReply | null> {
     try {
-      const canned = this.cannedReply(turn);
-      const reply =
-        canned !== null
-          ? this.emitReply(canned, emit)
-          : await this.ai.streamText({ ...this.chatRequest(turn), abortSignal }, (text) =>
-              emit({ event: 'delta', data: { text } }),
-            );
+      const reply = await this.answerWithTools(turn, (text) => emit({ event: 'delta', data: { text } }), abortSignal);
       return abortSignal?.aborted ? null : reply;
     } catch (error) {
       if (abortSignal?.aborted) return null;
@@ -589,9 +513,64 @@ export class KitChatService {
     }
   }
 
-  private emitReply(reply: string, emit: KitStreamEmit): string {
-    emit({ event: 'delta', data: { text: reply } });
-    return reply;
+  /**
+   * Kit answers with its read-only tools: it looks up what the turn needs,
+   * step by step, then writes from what came back. Every read goes through
+   * KitDataService within the asker's permissions and property limits. A read
+   * that fails ends the turn on the plain failure line, never on a guess.
+   */
+  private async answerWithTools(
+    turn: ChatTurn,
+    onDelta: (text: string) => void,
+    abortSignal?: AbortSignal,
+  ): Promise<TurnReply> {
+    const { organizationId, ask, history, author, language } = turn;
+    const log = newToolLog();
+    const support = asksForSupport(ask.text);
+    const tools = kitTools(
+      { data: this.data, docs: this.docs },
+      {
+        organizationId,
+        history: history.messages,
+        propertyScope: await this.propertyScope.resolve(),
+        permissions: author.permissions,
+        residents: ask.residents,
+        recentResidentIds: history.residentIds,
+        language,
+      },
+      log,
+    );
+    const instructions = (): string => chatInstructions(ask, language, log, pagesOf(author), support);
+
+    const { text } = await this.ai.streamToolLoop(
+      {
+        role: 'chat',
+        organizationId,
+        system: instructions(),
+        instructions,
+        messages: [...history.messages, { role: 'user', content: ask.text }],
+        tools,
+        maxSteps: KIT_MAX_STEPS,
+        stopWhen: stopOnFailedRead(log),
+        describe: () => describeCalls(log),
+        timeoutMs: CHAT_TIMEOUT_MS,
+        abortSignal,
+      },
+      onDelta,
+    );
+
+    if (log.failure) {
+      const failures = history.lookupFailures + 1;
+      const reply = unavailableReply(language, { failures, dataset: log.failure.dataset });
+      onDelta(reply);
+      return { text: reply, reads: [], lookupFailed: true, support: failures >= SUPPORT_AFTER_FAILURES };
+    }
+    return { text, guide: log.guide, reads: log.reads, lookupFailed: false, support };
+  }
+
+  private emitReply(plan: ReplyAskPlan, emit: KitStreamEmit): TurnReply {
+    emit({ event: 'delta', data: { text: plan.reply } });
+    return fixedReply(plan);
   }
 
   private saveStartedChat(author: KitChatAuthor, ask: KitAsk, reply: SettledReply): Promise<KitConversationDetail> {
@@ -872,81 +851,45 @@ function turnTimes(replies: number): Date[] {
 }
 
 /**
- * A reply as saved: its markers settled against the sources this turn could
- * cite (a canned reply only the fixed sources, a chat reply its guide too), and
- * the records this turn's read returned that the asker can open.
+ * The system prompt for each step of a chat turn. Guide sections and SOURCES
+ * grow as the tools read them, so it is rebuilt from the log every step.
  */
-function resolveReply(text: string, plan: ChatAskPlan | ReplyAskPlan, author: KitChatAuthor): SettledReply {
-  const pages = pagesOf(author);
-  const cited = citeReply(
-    text,
-    citableSources(plan.mode === 'chat' ? plan.guide : undefined, pages, { support: plan.support }),
-  );
+function chatInstructions(
+  ask: KitAsk,
+  language: ReplyLanguage,
+  log: KitToolLog,
+  pages: readonly KitAppPage[],
+  support: boolean,
+): string {
+  return [
+    CHAT_SYSTEM_PROMPT,
+    lookupContext(manilaDateOnly(new Date())),
+    replyLanguageContext(language),
+    ask.residents.length > 0 ? residentsContext(ask.residents) : null,
+    log.guide ? guideContext(log.guide) : null,
+    sourcesContext(citableSources(log.guide, pages, { support })),
+  ]
+    .filter((part) => part !== null)
+    .join('\n\n');
+}
+
+/** A fixed reply: it reads nothing and cites only the fixed sources. */
+function fixedReply(plan: ReplyAskPlan): TurnReply {
+  return { text: plan.reply, reads: [], lookupFailed: plan.lookupFailed, support: plan.support };
+}
+
+/**
+ * A reply as saved: its markers settled against the sources this turn could
+ * cite, and the records its reads returned that the reply used and the asker
+ * can open.
+ */
+function settle(reply: TurnReply, author: KitChatAuthor): SettledReply {
+  const cited = citeReply(reply.text, citableSources(reply.guide, pagesOf(author), { support: reply.support }));
   return {
     ...cited,
-    entities:
-      plan.mode === 'chat'
-        ? replyEntities(plan.outcome, author.permissions, replyUse(withoutCitations(cited.content), plan))
-        : [],
-    lookupFailed: plan.lookupFailed,
+    entities: turnEntities(reply.reads, author.permissions, withoutCitations(cited.content)),
+    lookupFailed: reply.lookupFailed,
   };
-}
-
-/**
- * A chat turn's plan. A failed lookup counts toward the conversation's
- * failures; Icarus.Automation support is offered when the user asks for it or
- * once lookups have failed SUPPORT_AFTER_FAILURES times.
- */
-function chatPlan(
-  outcome: KitReadOutcome,
-  language: ReplyLanguage,
-  ask: KitAsk,
-  history: KitHistory,
-  extra: { intent?: KnownDataIntent; guide?: DocsSection[] } = {},
-): ChatAskPlan {
-  const lookupFailed = FAILED_LOOKUPS.has(outcome.kind);
-  const failures = history.lookupFailures + (lookupFailed ? 1 : 0);
-  return {
-    mode: 'chat',
-    outcome,
-    language,
-    ...extra,
-    failures,
-    lookupFailed,
-    support: asksForSupport(ask.text) || (lookupFailed && failures >= SUPPORT_AFTER_FAILURES),
-  };
-}
-
-/**
- * The rows a reply stated: a canned reply's are known, a written one's are
- * found in its text. Chips come only from these.
- */
-function replyUse(text: string, plan: ChatAskPlan): ReplyUse {
-  if (plan.outcome.kind !== 'records') return { text, rows: [] };
-  const { result } = plan.outcome;
-  return {
-    text,
-    rows: plan.intent ? knownReplyRows(plan.intent, result) : rowsUsedByReply(text, result.rows, result.dataset.columns),
-  };
-}
-
-/** Why a chat turn has no records to answer from, or null when it has them or needs none said. */
-function recordsGap(outcome: KitReadOutcome): RecordsGap | null {
-  switch (outcome.kind) {
-    case 'no_records_needed':
-      return { kind: 'not_needed' };
-    case 'unsupported':
-      return { kind: 'unsupported', dataset: outcome.dataset };
-    case 'unplanned':
-      return { kind: 'unplanned' };
-    default:
-      return null;
-  }
-}
-
-/** What Kit can read from chat, by the titles the records carry. */
-function readableDatasets(): string[] {
-  return datasetTitles().map((title) => title.toLowerCase());
 }
 
 /**

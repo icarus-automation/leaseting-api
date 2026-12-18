@@ -18,7 +18,8 @@ const BAND = 100_000;
 /**
  * Most pressing first: cash that did not match, money already late, a fix the
  * tenant says failed, payments waiting on a reviewer, stalled work, money due
- * in the next days, a shift to verify, then leases ending.
+ * in the next days, a shift to verify, leases ending, then bills cancelled
+ * lately, which only need a look.
  */
 function band(facts: AttentionFacts): number {
   switch (facts.kind) {
@@ -34,6 +35,8 @@ function band(facts: AttentionFacts): number {
       return 6;
     case 'lease_ending':
       return 8;
+    case 'bill_cancelled':
+      return 9;
   }
 }
 
@@ -52,6 +55,8 @@ function sortKey(facts: AttentionFacts): number {
       return facts.daysLeft;
     case 'parking_shift':
       return 0;
+    case 'bill_cancelled':
+      return facts.daysAgo;
   }
 }
 
@@ -112,6 +117,7 @@ function countItems(items: AttentionItem[], vacancy: { vacant: number; total: nu
     workOrders: ofKind('work_order'),
     leasesEnding: ofKind('lease_ending'),
     parkingShifts: ofKind('parking_shift'),
+    cancelledBills: ofKind('bill_cancelled'),
     vacantUnits: vacancy.vacant,
     totalUnits: vacancy.total,
   };
@@ -129,6 +135,7 @@ export function attentionTotal(counts: AttentionCounts): number {
     counts.paymentReviews +
     counts.workOrders +
     counts.leasesEnding +
-    counts.parkingShifts
+    counts.parkingShifts +
+    (counts.cancelledBills ?? 0)
   );
 }

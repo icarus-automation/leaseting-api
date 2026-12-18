@@ -36,7 +36,7 @@ describe('DepositsService', () => {
     return {
       $executeRaw: jest.fn().mockResolvedValue(1),
       $queryRaw: jest.fn(() => Promise.resolve([{ id: 'ledger-1', held_balance: heldBalance }])),
-      depositLedger: { update: jest.fn() },
+      depositLedger: { update: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
       depositTransaction: {
         create: jest.fn(({ data }: { data: Record<string, unknown> }) => Promise.resolve({ id: 'txn-1', ...data })),
         findMany: jest.fn().mockResolvedValue([]),
@@ -63,7 +63,7 @@ describe('DepositsService', () => {
   }
 
   const client = {
-    lease: { findFirst: jest.fn() },
+    lease: { findFirst: jest.fn(), findMany: jest.fn() },
     chargeItem: { findFirst: jest.fn() },
   };
   const audit = { record: jest.fn() };
@@ -214,6 +214,34 @@ describe('DepositsService', () => {
       await expect(service().apply('lease-1', { billId: 'rent-1', amount: 100 }, staff)).rejects.toThrow(/awaiting review/);
 
       expect(tx.payment.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getResidentDeposits', () => {
+    it('lists each lease that held a deposit with its dates, settled ones included', async () => {
+      const leaseRow = (id: string, endDate: string, terminatedAt: Date | null) => ({
+        id,
+        startDate: new Date('2025-01-01'),
+        endDate: new Date(endDate),
+        terminatedAt,
+        unit: { unitNo: id, property: { name: 'Brickstone' } },
+      });
+      client.lease.findMany.mockResolvedValue([
+        leaseRow('ended', '2026-01-31', null),
+        leaseRow('settled', '2025-12-31', new Date('2025-12-01')),
+        leaseRow('never-held', '2027-12-31', null),
+      ]);
+      tx.depositLedger.findMany.mockResolvedValue([
+        { leaseId: 'ended', heldBalance: D(5000) },
+        { leaseId: 'settled', heldBalance: D(0) },
+      ]);
+
+      const rows = await service().getResidentDeposits('resident-1');
+
+      expect(rows).toEqual([
+        expect.objectContaining({ leaseId: 'ended', heldBalance: '5000.00', endDate: new Date('2026-01-31') }),
+        expect.objectContaining({ leaseId: 'settled', heldBalance: '0.00', pendingAmount: '0.00', terminatedAt: new Date('2025-12-01') }),
+      ]);
     });
   });
 

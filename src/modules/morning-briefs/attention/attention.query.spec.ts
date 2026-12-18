@@ -282,6 +282,45 @@ describe('loadAttention', () => {
     });
   });
 
+  it('lists bills cancelled in the last three local days, by a person or by parking pass billing', async () => {
+    const cancelled = (id: string, cancelledAt: string, cancelledByName: string | null, reason: string) => ({
+      id,
+      type: BillType.PARKING_PASS,
+      chargeName: 'Parking pass ABC 123',
+      amount: decimal('1500.00'),
+      dueDate: new Date('2026-12-10T00:00:00.000Z'),
+      cancelledAt: new Date(cancelledAt),
+      cancellationReason: reason,
+      cancelledByName,
+      resident,
+      ...leaseUnit('4B'),
+      payments: [{ amount: decimal('1500.00') }],
+    });
+    const { report, calls } = await attentionFor({
+      bills: [
+        cancelled('by-hand', '2026-12-04T00:30:00.000Z', 'Ada Admin', 'Billed the wrong unit'),
+        // 12:30 AM on Dec 2 in Manila, still Dec 1 in UTC.
+        cancelled('by-system', '2026-12-01T16:30:00.000Z', null, 'This month was paid at the counter.'),
+        // 11:30 PM on Dec 1 in Manila.
+        cancelled('too-old', '2026-12-01T15:30:00.000Z', null, 'This month was paid at the counter.'),
+      ],
+    });
+
+    const asked = calls.bill.mock.calls.map(([args]) => JSON.stringify(args.where));
+    expect(asked.some((where) => where.includes(`"status":"${BillStatus.CANCELLED}"`))).toBe(true);
+    const items = report.items.filter((item) => item.kind === 'bill_cancelled');
+    expect(items.map((item) => item.facts)).toEqual([
+      expect.objectContaining({ cancelledBy: 'Ada Admin', reason: 'Billed the wrong unit', daysAgo: 0 }),
+      expect.objectContaining({
+        cancelledBy: 'Parking pass billing',
+        reason: 'This month was paid at the counter.',
+        cancelledOn: '2026-12-02',
+        daysAgo: 2,
+      }),
+    ]);
+    expect(report.counts.cancelledBills).toBe(2);
+  });
+
   it('counts vacant units without listing them', async () => {
     const { report } = await attentionFor({
       units: [

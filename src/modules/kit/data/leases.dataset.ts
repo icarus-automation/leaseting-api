@@ -21,6 +21,8 @@ const params = z.object({
   status: statusSchema,
   withinDays: z.coerce.number().int().min(0).max(3650).optional().catch(undefined),
   propertyId: idSchema,
+  /** Set by Kit for one unit's history, never by the router. */
+  unitId: idSchema,
   residentIds: residentIdsSchema,
 });
 
@@ -33,7 +35,7 @@ export const leasesDataset = defineDataset({
     '"which leases end soon", "who is up for renewal".',
   paramsDoc:
     'status (active | ended | all), withinDays (integer, default 90 for active — omit with ' +
-    'status "all" to get every lease), propertyId, search (tenant name)',
+    'status "all" to get every lease), property (property name), search (tenant name)',
   byResident: true,
   params,
   columns: [
@@ -60,6 +62,7 @@ export const leasesDataset = defineDataset({
       STATUS_PHRASE[filters.status],
       horizon !== null ? `ending within ${horizon} days` : null,
       filters.propertyId ? 'one property' : null,
+      filters.unitId ? 'one unit, newest lease first' : null,
       residentsPhrase(filters.residentIds),
     ].filter((phrase) => phrase !== null);
   },
@@ -79,9 +82,11 @@ export const leasesDataset = defineDataset({
         ...statusWhere(filters.status, today),
         ...(horizon ? { endDate: { gte: today, lte: horizon } } : {}),
         ...(filters.propertyId ? { unit: { propertyId: filters.propertyId } } : {}),
+        ...(filters.unitId ? { unitId: filters.unitId } : {}),
         ...(filters.residentIds ? { residentId: { in: filters.residentIds } } : {}),
       }),
-      orderBy: { endDate: 'asc' },
+      // A unit's history reads newest first, so a cut list keeps the current and latest tenants.
+      orderBy: filters.unitId ? [{ startDate: 'desc' }, { id: 'asc' }] : { endDate: 'asc' },
       take: limit,
       select: {
         id: true,

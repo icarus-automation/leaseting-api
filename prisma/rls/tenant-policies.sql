@@ -93,11 +93,26 @@ ALTER TABLE "bills" ADD CONSTRAINT "bills_one_billing_source" CHECK (
 -- bills for the same ownership, type, and period collide even though lease_id
 -- is null on both. A lease bill and an ownership bill in the same period do not.
 -- Parking pass bills are left out: two passes on one lease each bill their own
--- month, and "bills_parking_pass_id_billing_period_key" keeps one per pass.
+-- month, and "bills_one_per_pass_period" keeps one per pass. A cancelled bill
+-- does not count, so a corrected bill can be raised for its period.
 DROP INDEX IF EXISTS "bills_one_per_source_type_period";
 CREATE UNIQUE INDEX "bills_one_per_source_type_period"
   ON "bills" ("lease_id", "ownership_id", "type", "billing_period") NULLS NOT DISTINCT
-  WHERE "billing_period" IS NOT NULL AND "parking_pass_id" IS NULL;
+  WHERE "billing_period" IS NOT NULL AND "parking_pass_id" IS NULL AND "status" <> 'CANCELLED';
+
+-- One parking pass bill per pass and month, cancelled bills left out.
+DROP INDEX IF EXISTS "bills_parking_pass_id_billing_period_key";
+DROP INDEX IF EXISTS "bills_one_per_pass_period";
+CREATE UNIQUE INDEX "bills_one_per_pass_period"
+  ON "bills" ("parking_pass_id", "billing_period")
+  WHERE "parking_pass_id" IS NOT NULL AND "status" <> 'CANCELLED';
+
+-- A cancelled bill always says when and why, and no other bill carries either.
+ALTER TABLE "bills" DROP CONSTRAINT IF EXISTS "bills_cancellation_details";
+ALTER TABLE "bills" ADD CONSTRAINT "bills_cancellation_details" CHECK (
+  ("status" = 'CANCELLED') = ("cancelled_at" IS NOT NULL AND "cancellation_reason" IS NOT NULL)
+  AND ("status" = 'CANCELLED' OR ("cancelled_by_user_id" IS NULL AND "cancelled_by_name" IS NULL))
+);
 
 ALTER TABLE "soa_statements" DROP CONSTRAINT IF EXISTS "soa_statements_one_billing_source";
 ALTER TABLE "soa_statements" ADD CONSTRAINT "soa_statements_one_billing_source" CHECK (

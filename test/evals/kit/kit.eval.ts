@@ -1,5 +1,5 @@
 /**
- * Kit eval: about 40 common questions to Ask Kit and about 15 Intelligent
+ * Kit eval: about 50 common questions to Ask Kit and about 15 Intelligent
  * Search queries, graded against what the app's own screens report, plus the
  * dashboard flavor line. One command boots the built API on a seeded database
  * with the Kit models under test, runs everything and prints the pass rates.
@@ -159,6 +159,7 @@ async function execute(plan: RunPlan, options: Options): Promise<RunResult> {
     const owner = await EvalClient.signIn(api.baseUrl, OWNER.email, OWNER.password);
     const truth = await readTruth(owner);
     console.log(`  truth: collected today ₱${truth.collectedToday}, ${truth.paidExitsToday} paid exits, ${truth.inParkCount} in the park, debtor ${truth.debtor.name}, switched plate ${truth.override.plate}`);
+    console.log(`  truth: unit ${truth.unitTenant.unitNo} rented by ${truth.unitTenant.tenant}, unit ${truth.pastLease.unitNo} once rented by ${truth.pastLease.tenants.join(' / ')}${truth.pastLease.terminated ? ' (terminated)' : ''}, ${truth.propertyDebtors.tenants.length} owe at ${truth.propertyDebtors.propertyName}`);
 
     const chatCases = picked(CHAT_CASES);
     if (plan.suites.includes('chat')) {

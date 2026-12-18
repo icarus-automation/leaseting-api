@@ -211,14 +211,30 @@ describe('tenant RLS policies', () => {
     });
 
     it('leaves parking pass bills to the one-per-pass-and-period unique', () => {
-      expect(sourceGuard()).toContain('WHERE "billing_period" IS NOT NULL AND "parking_pass_id" IS NULL;');
-      expect(
-        migrationsSql().some((migration) =>
-          migration.includes(
-            'CREATE UNIQUE INDEX "bills_parking_pass_id_billing_period_key" ON "bills"("parking_pass_id", "billing_period");',
-          ),
-        ),
-      ).toBe(true);
+      expect(sourceGuard()).toContain('WHERE "billing_period" IS NOT NULL AND "parking_pass_id" IS NULL');
+      const passGuard = block(sql, 'CREATE UNIQUE INDEX "bills_one_per_pass_period"', '  WHERE');
+      expect(passGuard).toContain('ON "bills" ("parking_pass_id", "billing_period")');
+      expect(sql).toContain('DROP INDEX IF EXISTS "bills_parking_pass_id_billing_period_key";');
+    });
+
+    it('counts only bills that are not cancelled, so a cancelled bill frees its period', () => {
+      expect(sourceGuard()).toContain('AND "status" <> \'CANCELLED\';');
+      expect(block(sql, 'CREATE UNIQUE INDEX "bills_one_per_pass_period"', '  WHERE')).toContain(
+        'WHERE "parking_pass_id" IS NOT NULL AND "status" <> \'CANCELLED\';',
+      );
+      const guards = migrationsSql().filter((migration) => migration.includes('CREATE UNIQUE INDEX "bills_one_per_pass_period"'));
+      expect(guards.length).toBeGreaterThan(0);
+      expect(block(guards[guards.length - 1], 'CREATE UNIQUE INDEX "bills_one_per_pass_period"', '  WHERE')).toBe(
+        block(sql, 'CREATE UNIQUE INDEX "bills_one_per_pass_period"', '  WHERE'),
+      );
+    });
+
+    it('requires a reason and a time on a cancelled bill, and on no other', () => {
+      const check = block(sql, 'ALTER TABLE "bills" ADD CONSTRAINT "bills_cancellation_details"', ');');
+      expect(check).toContain('("status" = \'CANCELLED\') = ("cancelled_at" IS NOT NULL AND "cancellation_reason" IS NOT NULL)');
+      const applying = migrationsSql().filter((migration) => migration.includes('"bills_cancellation_details" CHECK'));
+      expect(applying).toHaveLength(1);
+      expect(block(applying[0], 'ALTER TABLE "bills" ADD CONSTRAINT "bills_cancellation_details"', ');')).toBe(check);
     });
 
     it('is applied by a migration exactly as written here', () => {

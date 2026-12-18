@@ -1,6 +1,7 @@
 import { BillStatus, MaintenanceRequestStatus, ParkingShiftStatus, PaymentSubmissionStatus, Prisma, PropertyMode } from '@prisma/client';
 
 import type { TenantClient } from '../../../core/database/tenant-context';
+import { SYSTEM_CANCELLER } from '../../bills/bill-cancellation';
 import { billLabel } from '../../bills/bill-type-labels.const';
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../../bills/bill-source';
 import { addDaysUtc, diffDaysUtc } from '../../bills/billing-period.util';
@@ -8,6 +9,7 @@ import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../bills/confirmed-payment.c
 import { activeLeaseFilter } from '../../leases/lease-filters.util';
 import { resolveUnitDisplay } from '../../properties/unit-status.util';
 import { fullName } from '../../reports/report-format.util';
+import { DEFAULT_BRIEF_SETTINGS, localClock, localDay } from '../schedule/brief-schedule';
 import { buildPropertyAttention } from './attention-items';
 import type { AttentionItem, PropertyAttention } from './attention.types';
 
@@ -19,6 +21,8 @@ export const LEASE_ENDING_DAYS = 30;
 export const OPEN_UNSTARTED_DAYS = 3;
 /** A work order in progress this many days is overdue. */
 export const IN_PROGRESS_DAYS = 7;
+/** Bills cancelled within this many days, today included, are listed, so a weekend's show on Monday. */
+export const RECENT_CANCELLATION_DAYS = 3;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ZERO = new Prisma.Decimal(0);
@@ -33,6 +37,8 @@ export interface AttentionProperty {
 export interface AttentionClock {
   today: Date;
   now: Date;
+  /** The organization's IANA time zone, for the day a timestamp falls on. Asia/Manila when left out. */
+  timeZone?: string;
 }
 
 export interface VacancyCount {
@@ -53,15 +59,16 @@ export async function loadAttention(
   if (properties.length === 0) return [];
   const propertyIds = properties.map((property) => property.id);
 
-  const [bills, submissions, workOrders, leases, shifts, vacancy] = await Promise.all([
+  const [bills, submissions, workOrders, leases, shifts, cancellations, vacancy] = await Promise.all([
     loadBillItems(client, propertyIds, clock.today),
     loadPaymentReviewItems(client, propertyIds, clock),
     loadWorkOrderItems(client, propertyIds, clock.now),
     loadLeaseItems(client, propertyIds, clock.today),
     loadShiftItems(client, propertyIds),
+    loadCancelledBillItems(client, propertyIds, clock),
     loadVacancy(client, properties, clock.today),
   ]);
-  const items = [...bills, ...submissions, ...workOrders, ...leases, ...shifts];
+  const items = [...bills, ...submissions, ...workOrders, ...leases, ...shifts, ...cancellations];
 
   return properties.map((property) =>
     buildPropertyAttention({
@@ -320,6 +327,72 @@ async function loadShiftItems(client: TenantClient, propertyIds: string[]): Prom
           verified,
           variance: variance?.toFixed(2) ?? null,
           receivedVariance: receivedVariance?.toFixed(2) ?? null,
+        },
+      } satisfies AttentionItem,
+    ];
+  });
+}
+
+/**
+ * Bills cancelled on the last RECENT_CANCELLATION_DAYS local days, by staff with Cancel
+ * bills or by parking pass billing (a month the pass no longer needed): the Bills page's
+ * Cancelled view.
+ */
+async function loadCancelledBillItems(
+  client: TenantClient,
+  propertyIds: string[],
+  clock: AttentionClock,
+): Promise<AttentionItem[]> {
+  const timeZone = clock.timeZone ?? DEFAULT_BRIEF_SETTINGS.timeZone;
+  const firstDay = addDaysUtc(clock.today, -(RECENT_CANCELLATION_DAYS - 1));
+  const bills = await client.bill.findMany({
+    where: {
+      AND: [
+        // A day of slack either side of the local window; the exact local day is checked below.
+        { status: BillStatus.CANCELLED, cancelledAt: { gte: addDaysUtc(firstDay, -1), lte: clock.now } },
+        billSourceUnitWhere({ propertyId: { in: propertyIds } }),
+      ],
+    },
+    select: {
+      id: true,
+      type: true,
+      chargeName: true,
+      amount: true,
+      dueDate: true,
+      cancelledAt: true,
+      cancellationReason: true,
+      cancelledByName: true,
+      resident: { select: { firstName: true, lastName: true } },
+      ...billSourceUnitSelect({ unitNo: true, propertyId: true }),
+    },
+  });
+
+  return bills.flatMap((bill) => {
+    if (!bill.cancelledAt) return [];
+    const cancelledOn = localDay(localClock(bill.cancelledAt, timeZone));
+    if (cancelledOn < firstDay || cancelledOn > clock.today) return [];
+    const unit = billSourceUnit(bill);
+    const label = billLabel(bill);
+    const residentName = fullName(bill.resident);
+    return [
+      {
+        key: `bill_cancelled:${bill.id}`,
+        kind: 'bill_cancelled',
+        propertyId: unit.propertyId,
+        priority: 0,
+        title: `${label} · Unit ${unit.unitNo} · ${residentName}`,
+        link: { type: 'bill', id: bill.id },
+        facts: {
+          kind: 'bill_cancelled',
+          billLabel: label,
+          unitNo: unit.unitNo,
+          residentName,
+          amount: bill.amount.toFixed(2),
+          dueDate: isoDate(bill.dueDate),
+          cancelledOn: isoDate(cancelledOn),
+          daysAgo: diffDaysUtc(cancelledOn, clock.today),
+          reason: bill.cancellationReason ?? '',
+          cancelledBy: bill.cancelledByName ?? SYSTEM_CANCELLER,
         },
       } satisfies AttentionItem,
     ];

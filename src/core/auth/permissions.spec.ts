@@ -28,6 +28,7 @@ import {
  */
 const OWNER_AND_ADMIN_ONLY: Permission[] = [
   'residents:manage_access',
+  'bills:cancel',
   'payments:record',
   'payments:void',
   'payment_submissions:review',
@@ -88,6 +89,19 @@ describe('permission catalog', () => {
     expect(permissionsOf('auditor', new Map([['auditor', customRoleOf('{"audit_log":["view"]}')]]))).toEqual([
       'audit_log:view',
     ]);
+  });
+
+  it('gives bill cancellation its own code: owners and admins hold it, members and Manage bills roles only when granted', () => {
+    expect(PERMISSION_METADATA['bills:cancel']).toMatchObject({ group: 'billing', grantable: true });
+    expect(permissionsOf('owner')).toContain('bills:cancel');
+    expect(permissionsOf('admin')).toContain('bills:cancel');
+    expect(permissionsOf('member')).not.toContain('bills:cancel');
+    const roles = new Map([
+      ['biller', customRoleOf('{"bills":["view","manage"]}')],
+      ['canceller', customRoleOf('{"bills":["view","cancel"]}')],
+    ]);
+    expect(permissionsOf('biller', roles)).toEqual(['bills:view', 'bills:manage']);
+    expect(permissionsOf('canceller', roles)).toEqual(['bills:view', 'bills:cancel']);
   });
 
   it('gives the morning brief its own code: owners and admins hold it, members and custom roles only when granted', () => {

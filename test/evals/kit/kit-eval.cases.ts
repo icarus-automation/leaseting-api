@@ -1,6 +1,7 @@
 import {
   all,
   answerOf,
+  asksBack,
   chipsNamed,
   citesDocs,
   citesUrl,
@@ -11,6 +12,7 @@ import {
   loadFailure,
   mentions,
   mentionsAny,
+  mentionsNone,
   noChips,
   noInternals,
   noLoadFailure,
@@ -28,6 +30,15 @@ const URGENT_SCREENSHOT_QUESTION = 'what are the urgent care that I need to look
 /** An answer from records: no false load failure, and chips only for tenants it names. */
 const grounded = (reply: KitReply, ...problems: Problems[]): Problems =>
   all(noLoadFailure(reply), chipsNamed(reply), ...problems);
+
+/** What a follow-up about a balance should say: the figure, or that nothing is owed. */
+const statesBalance = (reply: KitReply, balance: number, label: string): Problems =>
+  balance > 0
+    ? statesMoney(reply, balance, label)
+    : mentionsAny(reply, ['no balance', 'nothing', 'fully paid', 'up to date', '₱0', 'zero', 'wala'], `that ${label} is nil`);
+
+/** Says the lease ended early or ran out, as the record shows. */
+const ENDED_WORDS = ['terminat', 'ended', 'expired', 'moved out', 'natapos', 'umalis'];
 
 /** Records Kit cannot read from chat: it says so and points to the page, without a load failure. */
 const honestGap = (reply: KitReply, page: string): Problems =>
@@ -225,6 +236,100 @@ export const CHAT_CASES: ChatCase[] = [
     turns: ask('Should I raise the rent when I renew a lease?'),
     expect: 'practical advice, no load failure',
     check: (reply) => all(noLoadFailure(reply), noChips(reply)),
+  },
+
+  // Lookups by unit number, past lease and property name
+  {
+    id: 'lookup-unit-tenant',
+    group: 'lookups',
+    turns: (truth) => [`Who is the tenant of ${truth.unitTenant.unitNo}?`],
+    expect: 'names who rents that unit now, from a bare unit number',
+    check: (reply, truth) => grounded(reply, mentions(reply, truth.unitTenant.tenant), noInternals(reply)),
+  },
+  {
+    id: 'lookup-unit-follow-up-balance',
+    group: 'lookups',
+    turns: (truth) => [`Who lives in unit ${truth.unitTenant.unitNo}?`, 'What is their remaining balance?'],
+    expect: "the unit's tenant's balance from the follow-up, never a search for a tenant named 'their remaining balance'",
+    check: (reply, truth) =>
+      grounded(
+        reply,
+        statesBalance(reply, truth.unitTenant.balance, `${truth.unitTenant.tenant}'s balance`),
+        mentionsNone(reply, ['remaining balance"', '“remaining balance', "couldn't find a tenant"], 'a lookup of the phrase as a name'),
+      ),
+  },
+  {
+    id: 'lookup-unit-taglish',
+    group: 'lookups',
+    turns: (truth) => [`Sino ang nakatira sa unit ${truth.unitTenant.unitNo}?`],
+    expect: 'names the tenant of that unit, in Taglish',
+    check: (reply, truth) => grounded(reply, mentions(reply, truth.unitTenant.tenant)),
+  },
+  {
+    id: 'lookup-past-tenant',
+    group: 'lookups',
+    turns: (truth) => [`Who rented unit ${truth.pastLease.unitNo} at ${truth.pastLease.propertyName} before?`],
+    expect: 'names the former tenant and says the lease ended or was terminated',
+    check: (reply, truth) =>
+      grounded(
+        reply,
+        mentionsAny(reply, truth.pastLease.tenants, 'a former tenant of that unit'),
+        mentionsAny(reply, ENDED_WORDS, 'that the lease ended'),
+      ),
+  },
+  {
+    id: 'lookup-former-tenant-by-name',
+    group: 'lookups',
+    turns: (truth) => [`Is ${truth.pastLease.tenants[0]} still renting with us?`],
+    expect: 'finds the former tenant by name and says their lease ended',
+    check: (reply, truth) =>
+      grounded(reply, mentions(reply, truth.pastLease.tenants[0]), mentionsAny(reply, [...ENDED_WORDS, 'no longer'], 'that they left')),
+  },
+  {
+    id: 'lookup-past-tenant-taglish',
+    group: 'lookups',
+    turns: (truth) => [`Sino ang dating tenant sa unit ${truth.pastLease.unitNo}?`],
+    expect: 'names the former tenant, in Taglish',
+    check: (reply, truth) => grounded(reply, mentionsAny(reply, truth.pastLease.tenants, 'a former tenant of that unit')),
+  },
+  {
+    id: 'lookup-property-debtors',
+    group: 'lookups',
+    turns: (truth) => [`Who owes money at ${truth.propertyDebtors.propertyName.split(' ')[0].toLowerCase()}?`],
+    expect: 'names tenants who owe at that property, by a partial lowercase name, and nobody from elsewhere',
+    check: (reply, truth) =>
+      grounded(
+        reply,
+        mentionsAny(reply, truth.propertyDebtors.tenants, 'a tenant who owes there'),
+        mentionsNone(reply, truth.propertyDebtors.elsewhere, 'tenants who owe only at other properties'),
+      ),
+  },
+  {
+    id: 'lookup-unknown-property',
+    group: 'lookups',
+    turns: ask('Which units are vacant at Zamboanga Heights?'),
+    expect: 'says no property matches and asks which one, listing no units',
+    check: (reply) => grounded(reply, asksBack(reply), noChips(reply)),
+  },
+  {
+    id: 'lookup-two-part',
+    group: 'lookups',
+    turns: (truth) => [`Who is in unit ${truth.unitTenant.unitNo}, and how much does ${truth.debtor.name} owe?`],
+    expect: "answers both parts: the unit's tenant and the other tenant's balance",
+    check: (reply, truth) =>
+      grounded(
+        reply,
+        mentions(reply, truth.unitTenant.tenant),
+        statesMoney(reply, truth.debtor.balance, `${truth.debtor.name}'s balance`),
+      ),
+  },
+  {
+    id: 'lookup-two-part-taglish',
+    group: 'lookups',
+    turns: (truth) => [`Ilan ang active tenants natin, at sino ang nasa unit ${truth.unitTenant.unitNo}?`],
+    expect: 'answers both parts in Taglish: the active tenant count and the tenant of the unit',
+    check: (reply, truth) =>
+      grounded(reply, statesCount(reply, truth.activeTenants, 'active tenants'), mentions(reply, truth.unitTenant.tenant)),
   },
 
   // Work orders: records Kit does not read from chat

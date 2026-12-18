@@ -59,3 +59,8 @@ export function manilaDayRange(fromIso: string, toIso: string): { start: Date; e
 export function manilaDateOnly(at: Date): string {
   return new Date(at.getTime() + MANILA_OFFSET_MS).toISOString().slice(0, 10);
 }
+
+/** The Manila calendar day `at` falls on, as the UTC midnight a @db.Date column reads back. */
+export function manilaDay(at: Date): Date {
+  return new Date(manilaDateOnly(at));
+}

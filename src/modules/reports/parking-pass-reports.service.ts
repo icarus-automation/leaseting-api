@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { BillStatus, BillType, Prisma } from '@prisma/client';
 
-import { dateOnlyToday, manilaDayRange } from '../../common/utils/date.util';
+import { dateOnlyToday, manilaDay, manilaDayRange } from '../../common/utils/date.util';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -203,6 +203,7 @@ export class ParkingPassReportsService {
             paidUntil: true,
             endedAt: true,
             autoRenew: true,
+            payments: { select: { periodStart: true, periodEnd: true, anchorDay: true, billId: true } },
             propertyId: true,
             property: { select: { name: true, parkingPassSettings: { select: { graceDays: true } } } },
             vehicleType: { select: { name: true } },
@@ -237,8 +238,14 @@ export class ParkingPassReportsService {
           passValid:
             pass.endedAt === null && passCovers(pass.paidUntil, pass.property.parkingPassSettings?.graceDays ?? 0, today),
           reviewReason: passBillReviewReason(
-            { billingPeriod: bill.billingPeriod, hasActivity: bill.payments.length > 0 || bill._count.submissions > 0 },
-            pass,
+            {
+              id: bill.id,
+              billingPeriod: bill.billingPeriod ?? bill.dueDate,
+              dueDate: bill.dueDate,
+              hasActivity: bill.payments.length > 0 || bill._count.submissions > 0,
+            },
+            { endDay: pass.endedAt && manilaDay(pass.endedAt), autoRenew: pass.autoRenew, paid: pass.payments },
+            today,
           ),
         },
       ];

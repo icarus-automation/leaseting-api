@@ -1,7 +1,8 @@
 import type { EvalClient, Page } from './kit-eval.http';
 import type { CaseResult, ChatCase, KitReply, SearchCase, Truth } from './kit-eval.types';
 
-const CHAT_TIMEOUT_MS = 120_000;
+/** A turn that looks things up over several thinking steps; the API's own limit is 180s. */
+const CHAT_TIMEOUT_MS = 240_000;
 const DOCUMENT_TIMEOUT_MS = 180_000;
 const DOCUMENT_POLL_MS = 2_000;
 const DETAIL_CHARS = 400;

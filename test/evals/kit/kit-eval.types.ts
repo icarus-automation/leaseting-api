@@ -10,6 +10,7 @@ export type ChatGroup =
   | 'leases'
   | 'work_orders'
   | 'attention'
+  | 'lookups'
   | 'help'
   | 'drafting'
   | 'documents';
@@ -51,6 +52,12 @@ export interface Truth {
   expiringLeases30: { total: number; tenants: string[] };
   /** The stay the fixture switched to a dearer plan at Vehicle Out. */
   override: { plate: string };
+  /** An occupied unit whose number no other unit has, who rents it now, and what they owe. */
+  unitTenant: { unitNo: string; propertyName: string; tenant: string; balance: number };
+  /** A unit with a lease that has ended, terminated when one was, and its former tenants. */
+  pastLease: { unitNo: string; propertyName: string; tenants: string[]; terminated: boolean };
+  /** A property with tenants who owe, those tenants, and tenants who owe only at other properties. */
+  propertyDebtors: { propertyName: string; tenants: string[]; elsewhere: string[] };
   /** Today's morning briefs, written fresh before the cases run. */
   attention: {
     /** Every listed item's title, property by property, in brief order. */

@@ -64,11 +64,10 @@ async function runCase(model: ReturnType<typeof resolveModel>, testCase: Case): 
       schema: dataPlanSchema,
       system: planPrompt(today),
       messages: [{ role: 'user', content: testCase.ask }],
-      maxOutputTokens: 400,
       temperature: 0,
       maxRetries: 2,
       experimental_repairText: ({ text }) => Promise.resolve(unwrapJson(text)),
-      abortSignal: AbortSignal.timeout(30_000),
+      abortSignal: AbortSignal.timeout(90_000),
     });
 
     const dataset = object.dataset ?? null;

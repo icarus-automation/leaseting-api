@@ -13,6 +13,7 @@ import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { ResidentArrears, fetchResidentArrears, residentIdsOwingAtLeast } from '../reports/resident-arrears.query';
+import { NOT_CANCELLED } from '../bills/bill-cancellation';
 import { CreateResidentDTO } from './dto/create-resident.dto';
 import { FilterResidentsDTO, ResidentScope } from './dto/filter-residents.dto';
 import { UpdateResidentDTO } from './dto/update-resident.dto';
@@ -252,6 +253,7 @@ export class ResidentsService {
               },
             },
             bills: {
+              where: NOT_CANCELLED,
               orderBy: { dueDate: 'desc' },
               select: {
                 id: true,
@@ -282,6 +284,7 @@ export class ResidentsService {
               },
             },
             bills: {
+              where: NOT_CANCELLED,
               orderBy: { dueDate: 'desc' },
               select: {
                 id: true,

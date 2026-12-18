@@ -60,6 +60,10 @@ function stableFacts(facts: AttentionFacts): Record<string, unknown> {
       const { daysWaiting: _daysWaiting, ...rest } = facts;
       return rest;
     }
+    case 'bill_cancelled': {
+      const { daysAgo: _daysAgo, ...rest } = facts;
+      return rest;
+    }
     default:
       return facts;
   }
@@ -103,6 +107,8 @@ export function departedItems(
   const departed = new Map<string, Omit<ResolvedItem, 'outcome'>>();
   for (const item of candidates) {
     if (currentKeys.has(item.key) || departed.has(item.key)) continue;
+    // A cancellation is news, not a task: it ages off the list instead of being resolved.
+    if (item.kind === 'bill_cancelled') continue;
     departed.set(item.key, { key: item.key, kind: item.kind, title: item.title, link: item.link });
   }
   return [...departed.values()].slice(0, MAX_RESOLVED);

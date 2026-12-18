@@ -20,6 +20,8 @@ import { leaseExpiringMessage, rentOverdueMessage, unitVacantMessage } from './k
 const LEASE_EXPIRY_STAGES = [15, 30, 60] as const;
 const VACANT_THRESHOLD_DAYS = 30;
 const FLAVOR_BUDGET = 10;
+/** A one-line flavor may still think first: no output cap, and time for it. */
+const FLAVOR_TIMEOUT_MS = 30_000;
 
 const SEVERITY_BAND: Record<KitSeverity, number> = {
   [KitSeverity.INFO]: 100_000,
@@ -314,8 +316,7 @@ export class KitRulesService implements OnApplicationBootstrap {
         system: FLAVOR_PROMPT,
         messages: [{ role: 'user', content: candidate.message }],
         schema: flavorSchema,
-        maxOutputTokens: 120,
-        timeoutMs: 15_000,
+        timeoutMs: FLAVOR_TIMEOUT_MS,
         temperature: 1,
       });
       if (!result) continue;

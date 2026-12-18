@@ -49,9 +49,38 @@ export class APICallError extends Error {
   }
 }
 
+export class NoSuchToolError extends Error {
+  constructor(message = 'No such tool') {
+    super(message);
+    this.name = 'AI_NoSuchToolError';
+  }
+
+  static isInstance(error: unknown): error is NoSuchToolError {
+    return error instanceof NoSuchToolError;
+  }
+}
+
+export class InvalidToolInputError extends Error {
+  constructor(message = 'Invalid tool input') {
+    super(message);
+    this.name = 'AI_InvalidToolInputError';
+  }
+
+  static isInstance(error: unknown): error is InvalidToolInputError {
+    return error instanceof InvalidToolInputError;
+  }
+}
+
 export const generateObject = jest.fn();
 export const generateText = jest.fn();
 export const streamText = jest.fn();
-export const stepCountIs = jest.fn();
+/** A stop condition the tests can read back: the step budget it stands for. */
+export const stepCountIs = jest.fn((stepCount: number) => ({ stepCount }));
+
+/** Tools are plain definitions, so suites can call their `execute` directly. */
+export function tool<T>(definition: T): T {
+  return definition;
+}
 
 export type LanguageModel = unknown;
+export type ToolSet = Record<string, unknown>;

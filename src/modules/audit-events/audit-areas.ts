@@ -66,6 +66,7 @@ export const AUDIT_ACTION_AREA = {
   [AuditAction.BILL_CREATED]: 'bills',
   [AuditAction.BILL_EDITED]: 'bills',
   [AuditAction.BILL_DELETED]: 'bills',
+  [AuditAction.BILL_CANCELLED]: 'bills',
   [AuditAction.PAYMENT_RECORDED]: 'payments',
   [AuditAction.PAYMENT_VOIDED]: 'payments',
   [AuditAction.PAYMENT_SUBMISSION_APPROVED]: 'payments',

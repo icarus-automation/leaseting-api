@@ -13,9 +13,13 @@ enum LateFeeBasis {
   PERCENT
 }
 
+// CANCELLED keeps a bill on record that is no longer owed: staff cancelled it with a
+// reason, or parking pass billing cancelled a month the pass no longer needs. It is never
+// payable, editable, or counted in balances, and it frees its billing period.
 enum BillStatus {
   UNPAID
   PAID
+  CANCELLED
 }
 
 // How staff received a payment. ONLINE names the destination the money went to.
@@ -154,6 +158,13 @@ model Bill {
   sourceRentBillId String?    @unique @map("source_rent_bill_id")
   sourceRentBill   Bill?      @relation("BillLateFee", fields: [sourceRentBillId], references: [id], onDelete: SetNull)
   lateFeeBill      Bill?      @relation("BillLateFee")
+  // Set together with status CANCELLED, and only then (prisma/rls/tenant-policies.sql).
+  // Who cancelled it is a snapshot, as on deposit transactions: no foreign key. Both are
+  // null when parking pass billing cancelled the bill itself.
+  cancelledAt        DateTime? @map("cancelled_at")
+  cancellationReason String?   @map("cancellation_reason")
+  cancelledByUserId  String?   @map("cancelled_by_user_id")
+  cancelledByName    String?   @map("cancelled_by_name")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -172,9 +183,9 @@ model Bill {
   lease          Lease?         @relation(fields: [leaseId, residentId], references: [id, residentId], onDelete: Cascade)
   ownershipId    String?        @map("ownership_id")
   ownership      UnitOwnership? @relation(fields: [ownershipId, residentId], references: [id, residentId], onDelete: Cascade)
-  // Set on PARKING_PASS bills only. Paying the bill extends this pass; the
-  // billing period is the day after the pass's paid-through date, so the
-  // unique pair below keeps one bill per pass and month.
+  // Set on PARKING_PASS bills only. The billing period is the first day of the
+  // month the bill is for; "bills_one_per_pass_period" (prisma/rls/tenant-policies.sql)
+  // keeps one bill that is not cancelled per pass and month.
   parkingPassId  String?        @map("parking_pass_id")
   parkingPass    ParkingPass?   @relation(fields: [parkingPassId], references: [id], onDelete: Restrict)
 
@@ -184,9 +195,10 @@ model Bill {
   passPayment         ParkingPassPayment?
   depositTransactions DepositTransaction[]
 
-  @@unique([parkingPassId, billingPeriod])
+  @@index([parkingPassId])
   @@index([organizationId])
   @@index([organizationId, type, status, dueDate])
+  @@index([organizationId, cancelledAt])
   @@index([leaseId, status])
   @@index([residentId, status])
   @@map("bills")

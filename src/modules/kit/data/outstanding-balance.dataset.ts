@@ -17,7 +17,7 @@ export const outstandingBalanceDataset = defineDataset({
   summary:
     'An exact organization-wide outstanding balance with the number of open bills and affected ' +
     'tenants. Use for "what is our total outstanding balance" and other balance totals.',
-  paramsDoc: 'asOf (yyyy-mm-dd, defaults to today), propertyId',
+  paramsDoc: 'asOf (yyyy-mm-dd, defaults to today), property (property name)',
   params,
   columns: [
     { id: 'asOf', header: 'As Of', kind: 'date' },

@@ -35,7 +35,7 @@ export const residentsDataset = defineDataset({
     'their current outstanding balance. Use for tenant directories, contact sheets, move-out ' +
     'lists, "all my tenants", archived or former tenants.',
   paramsDoc:
-    'scope (active | archived | all), propertyId, search (part of a name), ' +
+    'scope (active | archived | all), property (property name), search (part of a name), ' +
     'hasBalance (true to keep only tenants who currently owe something)',
   byResident: true,
   params,
@@ -50,7 +50,7 @@ export const residentsDataset = defineDataset({
     { id: 'monthlyRent', header: 'Monthly Rent', kind: 'money' },
     { id: 'dueDay', header: 'Due Day', kind: 'number', hint: 'day of month rent falls due' },
     { id: 'balance', header: 'Balance', kind: 'money', hint: 'currently outstanding' },
-    { id: 'status', header: 'Status', kind: 'text', hint: 'Active, Archived, or No lease' },
+    { id: 'status', header: 'Status', kind: 'text', hint: 'Active, Lease ended, Lease terminated, Archived, or No lease' },
   ],
   defaultColumns: ['residentName', 'contactNo', 'unitNo', 'leaseEnd', 'monthlyRent', 'balance'],
 
@@ -123,7 +123,7 @@ export const residentsDataset = defineDataset({
         monthlyRent: toNumber(lease?.monthlyRent),
         dueDay: lease?.dueDay ?? null,
         balance: balances.get(resident.id) ?? 0,
-        status: residentStatus(resident.isArchived, Boolean(lease), lease?.endDate ?? null, today),
+        status: residentStatus(resident.isArchived, lease ?? null, today),
       }, [
         tenantEntity({ id: resident.id, name: residentName, unitNo: lease?.unit.unitNo }),
         lease
@@ -151,13 +151,18 @@ async function balancesByResident(
   return balances;
 }
 
-function residentStatus(
+/**
+ * Where a tenant stands, from the lease shown for them: their current one, or
+ * else their latest. A lease ended early reads as terminated, whatever end
+ * date its contract had, so a tenant who moved out never reads as active.
+ */
+export function residentStatus(
   isArchived: boolean,
-  hasLease: boolean,
-  endDate: Date | null,
+  lease: { endDate: Date; terminatedAt: Date | null } | null,
   today: Date,
 ): string {
   if (isArchived) return 'Archived';
-  if (!hasLease) return 'No lease';
-  return endDate && endDate < today ? 'Lease ended' : 'Active';
+  if (!lease) return 'No lease';
+  if (lease.terminatedAt) return 'Lease terminated';
+  return lease.endDate < today ? 'Lease ended' : 'Active';
 }

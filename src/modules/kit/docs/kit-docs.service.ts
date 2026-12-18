@@ -15,8 +15,8 @@ const FETCH_TIMEOUT_MS = 5_000;
 const FETCH_CONCURRENCY = 4;
 const INDEX_PATH = '/llms.txt';
 
-const PICK_MAX_TOKENS = 300;
-const PICK_TIMEOUT_MS = 20_000;
+/** Picking guide sections may think first: no output cap, and time for it. */
+const PICK_TIMEOUT_MS = 60_000;
 /** Enough of the conversation to read a follow-up like "and for water?". */
 const PICK_HISTORY = 4;
 
@@ -79,7 +79,6 @@ export class KitDocsService implements OnApplicationBootstrap {
       system: docsPickPrompt(articles),
       messages: [...request.history.slice(-PICK_HISTORY), { role: 'user', content: request.question }],
       schema: docsPickSchema,
-      maxOutputTokens: PICK_MAX_TOKENS,
       timeoutMs: PICK_TIMEOUT_MS,
       temperature: 0,
       describe: describePick,

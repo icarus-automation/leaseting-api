@@ -15,7 +15,9 @@ import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { NOT_CANCELLED } from '../bills/bill-cancellation';
 import { addDaysUtc } from '../bills/billing-period.util';
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { CreateLeaseDTO } from './dto/create-lease.dto';
 import { FilterLeasesDTO } from './dto/filter-leases.dto';
 import { UpdateLeaseDTO } from './dto/update-lease.dto';
@@ -51,6 +53,18 @@ export interface LeaseResponse {
 export interface LeaseListItem extends LeaseResponse {
   resident: { id: string; firstName: string; lastName: string };
   unit: { id: string; unitNo: string; property: { id: string; name: string } };
+}
+
+/** A row of the Leases list. */
+export interface LeaseListRow extends LeaseListItem {
+  /** Refundable deposit the lease holds, or null when the viewer may not see payments. */
+  heldDeposit: string | null;
+}
+
+/** What is still open on a lease, for the End lease confirmation. */
+export interface LeaseMoveOutSummary {
+  heldDeposit: string;
+  unpaidBills: { count: number; balance: string };
 }
 
 export interface LeaseBillItem {
@@ -248,7 +262,11 @@ export class LeasesService {
     });
   }
 
-  async getAllLeases(query: FilterLeasesDTO): Promise<PaginatedResponse<LeaseListItem>> {
+  /** `canViewDeposits` is whether the caller may see payments, which covers held deposits. */
+  async getAllLeases(
+    query: FilterLeasesDTO,
+    { canViewDeposits = false }: { canViewDeposits?: boolean } = {},
+  ): Promise<PaginatedResponse<LeaseListRow>> {
     const scope = await this.propertyScope.resolve();
     if (query.propertyId) scope.assertIncludes(query.propertyId);
     const where = scope.leaseWhere(buildLeaseWhere(query, dateOnlyToday()));
@@ -259,12 +277,41 @@ export class LeasesService {
         orderBy: { startDate: 'desc' },
         skip: (query.page - 1) * query.limit,
         take: query.limit,
-        include: leaseRelationsSelect,
+        include: { ...leaseRelationsSelect, depositLedger: { select: { heldBalance: true } } },
       }),
       this.tenantPrisma.client.lease.count({ where }),
     ]);
 
-    return toPaginated(leases.map(withValidatedRentCharges), total, query);
+    const rows = leases.map(({ depositLedger, ...lease }) => ({
+      ...withValidatedRentCharges(lease),
+      heldDeposit: canViewDeposits ? (depositLedger?.heldBalance ?? new Prisma.Decimal(0)).toFixed(2) : null,
+    }));
+    return toPaginated(rows, total, query);
+  }
+
+  /** The held deposit and unpaid bills the End lease confirmation mentions. */
+  async getMoveOutSummary(id: string): Promise<LeaseMoveOutSummary> {
+    const lease = await this.tenantPrisma.client.lease.findFirst({
+      where: { id },
+      select: {
+        unit: { select: { propertyId: true } },
+        depositLedger: { select: { heldBalance: true } },
+        bills: {
+          where: { status: BillStatus.UNPAID },
+          select: { amount: true, payments: CONFIRMED_PAYMENT_AMOUNT_SELECT },
+        },
+      },
+    });
+    if (!lease) throw new NotFoundException('Lease not found');
+    await this.propertyScope.assertProperty(lease.unit.propertyId);
+    const balance = lease.bills.reduce(
+      (total, bill) => bill.payments.reduce((left, payment) => left.minus(payment.amount), total.plus(bill.amount)),
+      new Prisma.Decimal(0),
+    );
+    return {
+      heldDeposit: (lease.depositLedger?.heldBalance ?? new Prisma.Decimal(0)).toFixed(2),
+      unpaidBills: { count: lease.bills.length, balance: balance.toFixed(2) },
+    };
   }
 
   async getLease(id: string): Promise<LeaseDetail> {
@@ -273,6 +320,7 @@ export class LeasesService {
       include: {
         ...leaseRelationsSelect,
         bills: {
+          where: NOT_CANCELLED,
           orderBy: { dueDate: 'desc' },
           select: {
             id: true,

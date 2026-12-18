@@ -36,7 +36,7 @@ export class MorningBriefsService {
 
     const briefs = await this.generator.syncBriefs(
       organizationId,
-      { today: localDay(clock), now },
+      { today: localDay(clock), now, timeZone: settings.timeZone },
       {
         propertyIds: propertyId ? [propertyId] : (scope.propertyIds ?? undefined),
         createMissing: due,
@@ -57,7 +57,7 @@ export class MorningBriefsService {
     const { clock } = briefDue(settings, now);
     const [brief] = await this.generator.syncBriefs(
       organizationId,
-      { today: localDay(clock), now },
+      { today: localDay(clock), now, timeZone: settings.timeZone },
       { propertyIds: [propertyId], createMissing: true, force: true, modelTimeoutMs: INTERACTIVE_MODEL_TIMEOUT_MS },
     );
     if (!brief) throw new NotFoundException('Property not found');

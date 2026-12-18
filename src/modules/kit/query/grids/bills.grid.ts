@@ -31,6 +31,12 @@ const schema = z.object({
 
 type Parsed = z.infer<typeof schema>;
 
+const STATUS_LABELS: Record<BillStatus, string> = {
+  [BillStatus.UNPAID]: 'Unpaid',
+  [BillStatus.PAID]: 'Paid',
+  [BillStatus.CANCELLED]: 'Cancelled',
+};
+
 const DUE_WINDOW_LABELS = {
   fromKey: 'dueFrom',
   toKey: 'dueTo',
@@ -49,7 +55,7 @@ export const billsGrid = defineGrid({
     'property — the property or city the unit is in, as the user said it',
     'charge — a named charge on the bill, as the user said it: "Late fee", "Key Deposit", "Monthly parking".',
     '  A late fee or penalty is a charge, not lateness: "late fees" sets charge, never overdue.',
-    'status — UNPAID | PAID',
+    'status — UNPAID | PAID | CANCELLED. CANCELLED only when the user asks for cancelled bills.',
     `type — ${Object.values(BillType).join(' | ')}`,
     'overdue — true for "late", "overdue", "past due"',
     'dueToday — true only for "due today"',
@@ -105,7 +111,7 @@ function applyStatus(parsed: Parsed, translation: GridTranslation): void {
     return;
   }
   if (parsed.status) {
-    const label = parsed.status === BillStatus.PAID ? 'Paid' : 'Unpaid';
+    const label = STATUS_LABELS[parsed.status];
     applyFilter(translation, 'status', parsed.status, 'Status', label);
   }
 }

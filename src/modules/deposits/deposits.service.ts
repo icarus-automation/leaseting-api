@@ -76,6 +76,16 @@ export interface ResidentDepositSummary {
   pendingAmount: string;
 }
 
+/**
+ * One lease on the tenant profile's Deposits held card. The dates say whether the lease has
+ * ended while still holding money. A lease with nothing held and nothing pending is settled.
+ */
+export interface ResidentLeaseDeposit extends ResidentDepositSummary {
+  startDate: Date;
+  endDate: Date;
+  terminatedAt: Date | null;
+}
+
 const TRANSACTION_SELECT = {
   id: true,
   type: true,
@@ -129,14 +139,28 @@ export class DepositsService {
   }
 
   /** One summary per lease the tenant has held or owes deposits on. */
-  async getResidentDeposits(residentId: string): Promise<ResidentDepositSummary[]> {
+  async getResidentDeposits(residentId: string): Promise<ResidentLeaseDeposit[]> {
     const scope = await this.propertyScope.assertResident(residentId);
     const leases = await this.tenantPrisma.client.lease.findMany({
       where: scope.leaseWhere({ residentId }),
-      select: { id: true, startDate: true, unit: { select: { unitNo: true, property: { select: { name: true } } } } },
+      select: {
+        id: true,
+        startDate: true,
+        endDate: true,
+        terminatedAt: true,
+        unit: { select: { unitNo: true, property: { select: { name: true } } } },
+      },
       orderBy: { startDate: 'desc' },
     });
-    return runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, (tx) => summarizeDeposits(tx, leases));
+    const summaries = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, (tx) =>
+      summarizeDeposits(tx, leases),
+    );
+    const byId = new Map(leases.map((lease) => [lease.id, lease]));
+    return summaries.flatMap((summary) => {
+      const lease = byId.get(summary.leaseId);
+      if (!lease) return [];
+      return [{ ...summary, startDate: lease.startDate, endDate: lease.endDate, terminatedAt: lease.terminatedAt }];
+    });
   }
 
   /** Returns held funds to the tenant. Never more than the lease holds. */
@@ -318,6 +342,7 @@ export class DepositsService {
       throw new BadRequestException('A deposit can only pay a regular bill, not another deposit.');
     }
     if (bill.status === BillStatus.PAID) throw new ConflictException('That bill is already paid.');
+    if (bill.status === BillStatus.CANCELLED) throw new ConflictException('That bill is cancelled.');
     const pendingProof = await tx.paymentSubmission.count({
       where: { billId, status: PaymentSubmissionStatus.PENDING_REVIEW },
     });

@@ -6,6 +6,7 @@ import {
 import { BillStatus, PaymentSubmissionStatus, Prisma } from '@prisma/client';
 import { hashPassword, verifyPassword } from 'better-auth/crypto';
 
+import { NOT_CANCELLED } from '../bills/bill-cancellation';
 import { billSourceUnit, billSourceUnitSelect } from '../bills/bill-source';
 import { billDisplay } from '../bills/bill-type-labels.const';
 import {
@@ -291,9 +292,10 @@ export class PortalService {
   }
 
   async getBills(ctx: PortalAccountContext, query: FilterPortalBillsDTO): Promise<PaginatedResponse<unknown>> {
+    // Cancelled bills are never shown to residents: Residence Care knows only unpaid and paid.
     const where: Prisma.BillWhereInput = {
       residentId: ctx.residentId,
-      ...(query.status && { status: query.status }),
+      ...(query.status ? { status: query.status } : NOT_CANCELLED),
       ...(query.type && { type: query.type }),
     };
 
@@ -345,7 +347,7 @@ export class PortalService {
 
   async getBill(ctx: PortalAccountContext, billId: string) {
     const bill = await this.tenantPrisma.client.bill.findFirst({
-      where: { id: billId, residentId: ctx.residentId },
+      where: { id: billId, residentId: ctx.residentId, ...NOT_CANCELLED },
       include: {
         payments: { orderBy: { paidOn: 'desc' }, include: PAYMENT_DESTINATION_INCLUDE },
         submissions: {
@@ -395,7 +397,7 @@ export class PortalService {
 
   async getDestinationsForBill(ctx: PortalAccountContext, billId: string): Promise<ResidentDestinationResponse[]> {
     const bill = await this.tenantPrisma.client.bill.findFirst({
-      where: { id: billId, residentId: ctx.residentId },
+      where: { id: billId, residentId: ctx.residentId, ...NOT_CANCELLED },
       select: billSourceUnitSelect({ propertyId: true }),
     });
     if (!bill) throw new NotFoundException('Bill not found');
@@ -405,7 +407,7 @@ export class PortalService {
 
   async getSubmissions(ctx: PortalAccountContext): Promise<PaymentSubmissionResponse[]> {
     const rows = await this.tenantPrisma.client.paymentSubmission.findMany({
-      where: { residentId: ctx.residentId },
+      where: { residentId: ctx.residentId, bill: NOT_CANCELLED },
       orderBy: { createdAt: 'desc' },
       include: {
         resident: { select: { id: true, firstName: true, lastName: true } },
@@ -427,7 +429,7 @@ export class PortalService {
 
   async getSubmission(ctx: PortalAccountContext, id: string): Promise<PaymentSubmissionResponse> {
     const row = await this.tenantPrisma.client.paymentSubmission.findFirst({
-      where: { id, residentId: ctx.residentId },
+      where: { id, residentId: ctx.residentId, bill: NOT_CANCELLED },
       include: {
         resident: { select: { id: true, firstName: true, lastName: true } },
         bill: {
@@ -493,7 +495,7 @@ export class PortalService {
 
   async streamSubmissionProof(ctx: PortalAccountContext, id: string): Promise<string> {
     const row = await this.tenantPrisma.client.paymentSubmission.findFirst({
-      where: { id, residentId: ctx.residentId },
+      where: { id, residentId: ctx.residentId, bill: NOT_CANCELLED },
       select: { proofKey: true },
     });
     if (!row) throw new NotFoundException('Proof not found');

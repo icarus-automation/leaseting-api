@@ -1,10 +1,11 @@
 import { z } from 'zod';
 
 import type { Permission } from '../../../core/auth/permissions';
+import { ATTENTION_DATASET_ID } from '../data/attention.dataset';
 import type { DatasetRow } from '../data/dataset.types';
 import { KIT_ENTITY_TYPES, type KitEntity, type KitEntityType, rowEntities, tenantEntity } from '../data/kit-entity';
 import type { KitReadOutcome } from '../data/kit-data.service';
-import { namesPerson } from './kit-reply-rows.util';
+import { namesPerson, rowsUsedByReply } from './kit-reply-rows.util';
 
 /** The most chips one reply carries. */
 export const MAX_REPLY_ENTITIES = 6;
@@ -42,9 +43,36 @@ export function replyEntities(
   permissions: readonly Permission[] | undefined,
   use: ReplyUse,
 ): KitEntity[] {
+  return pickEntities(entityGroups(outcome, use), permissions);
+}
+
+/**
+ * The records a chat turn's reply links to, across every read its tools made,
+ * in call order. Today's priorities are given whole, so all of their rows
+ * count. Any other read counts the rows the reply names.
+ */
+export function turnEntities(
+  reads: readonly KitReadOutcome[],
+  permissions: readonly Permission[] | undefined,
+  text: string,
+): KitEntity[] {
+  return pickEntities(
+    reads.flatMap((outcome) => entityGroups(outcome, { text, rows: rowsStated(outcome, text) })),
+    permissions,
+  );
+}
+
+function rowsStated(outcome: KitReadOutcome, text: string): readonly DatasetRow[] {
+  if (outcome.kind !== 'records') return [];
+  const { result } = outcome;
+  return result.dataset.id === ATTENTION_DATASET_ID
+    ? result.rows
+    : rowsUsedByReply(text, result.rows, result.dataset.columns);
+}
+
+function pickEntities(groups: readonly KitEntity[][], permissions: readonly Permission[] | undefined): KitEntity[] {
   if (!permissions) return [];
   const allowed = new Set(permissions);
-  const groups = entityGroups(outcome, use);
   const depth = Math.max(0, ...groups.map((group) => group.length));
   const picked = new Map<string, KitEntity>();
 

@@ -15,6 +15,8 @@ const OCCUPANCY_PHRASE: Record<'occupied' | 'vacant' | 'all', string> = {
 const params = z.object({
   scope: scopeSchema,
   propertyId: idSchema,
+  /** Set by Kit to the units a search found, never by the router. */
+  unitIds: z.array(z.uuid()).min(1).max(50).optional().catch(undefined),
   occupancy: z.enum(['occupied', 'vacant', 'all']).default('all').catch('all'),
 });
 
@@ -26,7 +28,7 @@ export const unitsDataset = defineDataset({
     'right now, including who is in it. Use for vacancy lists, rent rolls, unit inventories, ' +
     'occupancy reports, "which units are empty".',
   paramsDoc:
-    'scope (active | archived | all), occupancy (occupied | vacant | all), propertyId',
+    'scope (active | archived | all), occupancy (occupied | vacant | all), property (property name)',
   params,
   columns: [
     { id: 'propertyName', header: 'Property', kind: 'text' },
@@ -47,6 +49,7 @@ export const unitsDataset = defineDataset({
       OCCUPANCY_PHRASE[filters.occupancy],
       SCOPE_PHRASE[filters.scope],
       filters.propertyId ? 'one property' : null,
+      filters.unitIds ? `${filters.unitIds.length === 1 ? 'one unit' : `${filters.unitIds.length} units`} found by number` : null,
     ].filter((phrase) => phrase !== null),
 
   async fetch({ client, organizationId, propertyScope }, filters, limit) {
@@ -57,6 +60,7 @@ export const unitsDataset = defineDataset({
         organizationId,
         ...archivedFilter(filters.scope),
         ...(filters.propertyId ? { propertyId: filters.propertyId } : {}),
+        ...(filters.unitIds ? { id: { in: filters.unitIds } } : {}),
         ...(filters.occupancy === 'all' ? {} : { leases: { [occupancyMode(filters.occupancy)]: liveLease(today) } }),
       }),
       orderBy: [{ property: { name: 'asc' } }, { floor: { level: 'asc' } }, { unitNo: 'asc' }],

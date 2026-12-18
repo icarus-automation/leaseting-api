@@ -170,7 +170,6 @@ export class MorningBriefGenerator {
       system: BRIEF_WORDING_PROMPT,
       messages: [{ role: 'user', content: briefFacts(report) }],
       schema: briefWordingSchema,
-      maxOutputTokens: 1_500,
       timeoutMs,
       temperature: 0.3,
       describe: () => `morning brief, ${report.items.length} item(s)`,

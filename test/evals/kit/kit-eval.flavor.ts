@@ -11,8 +11,8 @@ import {
 } from '../../../src/modules/kit/rules/kit-message.util';
 import type { CaseResult } from './kit-eval.types';
 
-const TIMEOUT_MS = 15_000;
-const MAX_OUTPUT_TOKENS = 120;
+/** As the API allows a flavor call: no output cap, since thinking models reason first. */
+const TIMEOUT_MS = 30_000;
 
 /** A model as `provider:modelId`, built the way the API's registry builds it. */
 export function resolveModel(spec: string) {
@@ -74,7 +74,6 @@ export async function runFlavor(spec: string): Promise<CaseResult[]> {
           schema: flavorSchema,
           system: FLAVOR_PROMPT,
           messages: [{ role: 'user', content: testCase.message }],
-          maxOutputTokens: MAX_OUTPUT_TOKENS,
           temperature: 1,
           maxRetries: 1,
           experimental_repairText: ({ text }) => Promise.resolve(unwrapJson(text)),

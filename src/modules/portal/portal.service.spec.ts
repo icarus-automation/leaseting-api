@@ -113,7 +113,7 @@ describe('PortalService', () => {
 
     await expect(service.getSubmission(ctx, 'other-sub')).rejects.toBeInstanceOf(NotFoundException);
     expect(client.paymentSubmission.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'other-sub', residentId: 'resident-1' } }),
+      expect.objectContaining({ where: { id: 'other-sub', residentId: 'resident-1', bill: { status: { not: 'CANCELLED' } } } }),
     );
   });
 
@@ -133,7 +133,7 @@ describe('PortalService', () => {
 
     await expect(service.getBill(ctx, 'other-bill')).rejects.toBeInstanceOf(NotFoundException);
     expect(client.bill.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'other-bill', residentId: 'resident-1' } }),
+      expect.objectContaining({ where: { id: 'other-bill', residentId: 'resident-1', status: { not: 'CANCELLED' } } }),
     );
   });
 
@@ -142,7 +142,7 @@ describe('PortalService', () => {
 
     await expect(service.streamSubmissionProof(ctx, 'other-sub')).rejects.toBeInstanceOf(NotFoundException);
     expect(client.paymentSubmission.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'other-sub', residentId: 'resident-1' } }),
+      expect.objectContaining({ where: { id: 'other-sub', residentId: 'resident-1', bill: { status: { not: 'CANCELLED' } } } }),
     );
   });
 
@@ -231,7 +231,7 @@ describe('PortalService', () => {
 
       expect(client.bill.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { residentId: 'resident-1' },
+          where: { residentId: 'resident-1', status: { not: 'CANCELLED' } },
           include: {
             payments: CONFIRMED_PAYMENT_SETTLEMENT_SELECT,
             submissions: {

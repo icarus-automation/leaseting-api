@@ -232,7 +232,6 @@ async function runCase(model: ReturnType<typeof resolveModel>, testCase: DocCase
       schema: documentSpecSchema,
       system: systemFor(testCase),
       messages: [{ role: 'user', content: testCase.ask }],
-      maxOutputTokens: 8_000,
       maxRetries: 2,
       experimental_repairText: ({ text }) => Promise.resolve(unwrapJson(text)),
       abortSignal: AbortSignal.timeout(120_000),

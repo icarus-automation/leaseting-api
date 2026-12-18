@@ -4,8 +4,16 @@ import type { DatasetColumn, DatasetResult } from './dataset.types';
 const MAX_CELL_CHARS = 44;
 const SEPARATOR = ' | ';
 
-export function buildDigest(result: DatasetResult): string {
-  const columns = pickColumns(result);
+export interface DigestOptions {
+  /**
+   * Every column, not just the dataset's defaults: what a tool hands the model,
+   * so it can answer about status, property or dates without another read.
+   */
+  allColumns?: boolean;
+}
+
+export function buildDigest(result: DatasetResult, options: DigestOptions = {}): string {
+  const columns = options.allColumns ? [...result.dataset.columns] : pickColumns(result);
   const header = `${result.dataset.title}: ${describeCount(result)}`;
 
   if (result.rows.length === 0) {

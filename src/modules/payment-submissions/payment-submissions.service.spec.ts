@@ -13,7 +13,7 @@ describe('PaymentSubmissionsService', () => {
     payment: { create: jest.fn(), aggregate: jest.fn() },
     paymentSubmission: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
     acknowledgementCounter: { upsert: jest.fn().mockResolvedValue({ value: 1 }) },
-    bill: { findFirst: jest.fn(), findFirstOrThrow: jest.fn(), findMany: jest.fn(), update: jest.fn(), count: jest.fn() },
+    bill: { findFirst: jest.fn(), findUnique: jest.fn(), findFirstOrThrow: jest.fn(), findMany: jest.fn(), update: jest.fn(), count: jest.fn() },
     organization: { findUnique: jest.fn() },
     kitEvent: { updateMany: jest.fn() },
   };

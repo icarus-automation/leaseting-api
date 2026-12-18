@@ -13,12 +13,30 @@ import { pickNamedResidents } from '../residents/resident-match.util';
 import { DataPlan, DocumentShape, dataPlanSchema, describePlan, pickedResidentsPrompt, planPrompt } from './data-plan';
 import { canReadDataset, findDataset } from './dataset-catalog';
 import type { DatasetContext, DatasetResult, KitDataset } from './dataset.types';
+import {
+  type FindInput,
+  type FindOutcome,
+  ONE_PROPERTY_PHRASE,
+  type PropertyOption,
+  type UnitHistoryInput,
+  type UnitHistoryOutcome,
+  type UnresolvedProperty,
+  findRecords,
+  matchProperty,
+  unitHistory,
+} from './kit-lookup';
 
-const PLAN_MAX_TOKENS = 400;
-const PLAN_TIMEOUT_MS = 30_000;
+/**
+ * The router may think before it answers, so it has no output cap (a cap cut
+ * its JSON off mid-reasoning) and time to finish.
+ */
+const PLAN_TIMEOUT_MS = 90_000;
 
-/** Params only Kit may set: the router names tenants in `search`, never by id. */
-const RESIDENT_PARAMS = ['search', 'residentId', 'residentIds'] as const;
+/**
+ * Params only Kit may set. The router and the tools name a tenant in `search`
+ * and a property in `property`; ids come from looking those up, never from a model.
+ */
+const KIT_ONLY_PARAMS = ['search', 'residentId', 'residentIds', 'property', 'propertyId', 'unitId', 'unitIds'] as const;
 
 export const PARKING_ACCESS_DENIED = "You don't have access to parking data.";
 
@@ -88,7 +106,11 @@ export type KitReadOutcome =
   | { kind: 'unplanned'; reason: string }
   | { kind: 'off_topic' }
   | { kind: 'forbidden'; dataset: string | null }
+  | { kind: 'property'; match: UnresolvedProperty }
   | { kind: 'unavailable'; reason: string; dataset?: string };
+
+/** A lookup by name, unit or property, and where the asker may look. */
+export type LookupRequest = ResidentTargetRequest;
 
 export type KitPlanOutcome =
   | { ok: true; plan: DataPlan }
@@ -123,6 +145,10 @@ export class KitDataService {
       return { kind: 'unsupported', dataset: named, shape };
     }
 
+    const property = await this.propertyFilter(plan, request);
+    if (property.kind === 'unresolved') return { kind: 'property', match: property.match };
+    if (property.kind === 'unavailable') return { ...property, dataset: dataset.title };
+
     const target = await this.targetResidents(plan, request);
     if (target.kind !== 'residents') return target;
     const residents = dataset.byResident ? target.residents : [];
@@ -131,7 +157,7 @@ export class KitDataService {
       if (FAILING_DATASETS.has(dataset.id)) throw new Error('failed on purpose (KIT_FAIL_DATASETS)');
       const { rows, applied } = await dataset.run(
         this.datasetContext(request),
-        datasetParams(plan.params, residents),
+        datasetParams(plan.params, residents, property.property),
         request.limit + 1,
       );
 
@@ -143,7 +169,7 @@ export class KitDataService {
           dataset,
           rows: truncated ? rows.slice(0, request.limit) : rows,
           truncated,
-          applied,
+          applied: namedProperty(applied, property.property),
         },
         shape,
         residents,
@@ -181,6 +207,32 @@ export class KitDataService {
     }
   }
 
+  /**
+   * Tenants, units and properties matching what the user typed, within the
+   * asker's properties. `unavailable` when the query errored.
+   */
+  async find(request: LookupRequest, input: FindInput): Promise<FindOutcome | { kind: 'unavailable'; reason: string }> {
+    try {
+      return await findRecords(this.datasetContext(request), input);
+    } catch (error) {
+      return this.unavailable('Kit find', error);
+    }
+  }
+
+  /** Every lease one unit has had, newest first. `unavailable` when the query errored. */
+  async unitHistory(
+    request: LookupRequest,
+    input: UnitHistoryInput,
+    limit: number,
+  ): Promise<UnitHistoryOutcome | { kind: 'unavailable'; reason: string }> {
+    try {
+      if (FAILING_DATASETS.has('leases')) throw new Error('failed on purpose (KIT_FAIL_DATASETS)');
+      return await unitHistory(this.datasetContext(request), input, limit);
+    } catch (error) {
+      return this.unavailable('Kit unit history', error);
+    }
+  }
+
   async plan(request: PlanRequest): Promise<KitPlanOutcome> {
     if (!this.ai.isConfigured('router')) {
       return { ok: false, reason: 'router not configured' };
@@ -194,7 +246,6 @@ export class KitDataService {
         system: planPrompt(toDateOnly(new Date())) + (picked.length > 0 ? pickedResidentsPrompt(picked) : ''),
         messages: [...request.history, { role: 'user', content: request.instruction }],
         schema: dataPlanSchema,
-        maxOutputTokens: PLAN_MAX_TOKENS,
         timeoutMs: PLAN_TIMEOUT_MS,
         temperature: 0,
         describe: describePlan,
@@ -204,6 +255,25 @@ export class KitDataService {
       const reason = error instanceof Error ? error.message : String(error);
       this.logger.warn(`Kit routing failed: ${reason}`);
       return { ok: false, reason };
+    }
+  }
+
+  /** The property a plan names in `property`, looked up among the asker's properties. */
+  private async propertyFilter(
+    plan: DataPlan,
+    request: ResidentTargetRequest,
+  ): Promise<
+    | { kind: 'resolved'; property: PropertyOption | null }
+    | { kind: 'unresolved'; match: UnresolvedProperty }
+    | { kind: 'unavailable'; reason: string }
+  > {
+    const name = textParam(plan.params, 'property');
+    if (!name) return { kind: 'resolved', property: null };
+    try {
+      const match = await matchProperty(this.datasetContext(request), name);
+      return match.kind === 'found' ? { kind: 'resolved', property: match.property } : { kind: 'unresolved', match };
+    } catch (error) {
+      return this.unavailable('Kit property lookup', error);
     }
   }
 
@@ -231,14 +301,31 @@ function isAboutOneResident(plan: DataPlan, dataset: KitDataset): boolean {
 function datasetParams(
   params: Record<string, unknown> | null | undefined,
   residents: readonly KitResident[],
+  property: PropertyOption | null,
 ): Record<string, unknown> {
   const kept = Object.fromEntries(
-    Object.entries(params ?? {}).filter(([key]) => !(RESIDENT_PARAMS as readonly string[]).includes(key)),
+    Object.entries(params ?? {}).filter(([key]) => !(KIT_ONLY_PARAMS as readonly string[]).includes(key)),
   );
-  return residents.length > 0 ? { ...kept, residentIds: residents.map((resident) => resident.id) } : kept;
+  return {
+    ...kept,
+    ...(residents.length > 0 ? { residentIds: residents.map((resident) => resident.id) } : {}),
+    ...(property ? { propertyId: property.id } : {}),
+  };
+}
+
+/**
+ * The filters as applied, the property by name. A dataset that cannot narrow
+ * to a property never says it did, so its rows read as every property.
+ */
+function namedProperty(applied: string[], property: PropertyOption | null): string[] {
+  return property ? applied.map((phrase) => (phrase === ONE_PROPERTY_PHRASE ? property.name : phrase)) : applied;
 }
 
 function searchOf(params: Record<string, unknown> | null | undefined): string | null {
-  const value = params?.search;
+  return textParam(params, 'search');
+}
+
+function textParam(params: Record<string, unknown> | null | undefined, key: string): string | null {
+  const value = params?.[key];
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }

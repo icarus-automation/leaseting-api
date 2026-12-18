@@ -15,13 +15,18 @@ import { mentionsAsText, writeMention } from '../residents/resident-mention.util
 import type { ResidentTarget, ResidentTargetRequest } from '../data/kit-data.service';
 import { KitChatService } from './kit-chat.service';
 import { unavailableReply } from './kit-known-ask';
+import { KIT_MAX_STEPS } from './kit-tools';
 import type { KitStreamEvent } from './kit-chat-stream';
 import { propertyScopeServiceFor } from '../../../core/auth/property-scope.fixture';
+import { PropertyScope } from '../../../core/auth/property-scope';
 import { fixtureResult, fixtureRow } from '../data/dataset-fixture';
 import { withEntities } from '../data/kit-entity';
 import type { Permission } from '../../../core/auth/permissions';
 import { DOCS_BASE, UTILITY_BILLS_MD } from '../docs/docs-fixture';
 import { type DocsSection, parseArticle } from '../docs/docs-library.util';
+
+// pdfmake's fonts load as ES modules, which Jest cannot require; no test here renders a PDF.
+jest.mock('../documents/pdf-renderer.util', () => ({ renderPdf: jest.fn() }));
 
 jest.mock('../../../core/database/tenant-context', () => ({
   runInTenantTransaction: jest.fn(),
@@ -39,6 +44,61 @@ const EXPORT_PLAN: DataPlan = {
   dataset: 'unpaid_bills',
   params: {},
 };
+
+interface LoopTool {
+  execute: (input: unknown, options: unknown) => Promise<string>;
+}
+
+/** What the chat service hands the tool loop. */
+interface LoopRequest {
+  role: string;
+  system: string;
+  instructions: () => string;
+  messages: { role: string; content: string }[];
+  tools: Record<string, LoopTool>;
+  maxSteps: number;
+  maxOutputTokens?: number;
+  timeoutMs: number;
+  stopWhen: (state: { steps: unknown[] }) => boolean;
+  describe: () => string;
+  abortSignal?: AbortSignal;
+}
+
+interface ToolCall {
+  tool: string;
+  input: Record<string, unknown>;
+}
+
+/**
+ * Kit's turn as the model would run it: these tool calls, in order, then this
+ * reply streamed in these pieces. A read that fails ends the loop early, as
+ * the real stop condition does. Returns what each tool gave back.
+ */
+function kitAnswers(ai: { streamToolLoop: jest.Mock }, reply: string | string[], calls: ToolCall[] = []): string[] {
+  const results: string[] = [];
+  ai.streamToolLoop.mockImplementation(async (request: LoopRequest, onDelta: (text: string) => void) => {
+    for (const call of calls) {
+      results.push(await request.tools[call.tool].execute(call.input, { toolCallId: call.tool, messages: [] }));
+      if (request.stopWhen({ steps: [] })) return { text: '', stoppedEarly: true };
+    }
+    const pieces = Array.isArray(reply) ? reply : [reply];
+    for (const piece of pieces) onDelta(piece);
+    return { text: pieces.join(''), stoppedEarly: false };
+  });
+  return results;
+}
+
+function loopRequest(ai: { streamToolLoop: jest.Mock }): LoopRequest {
+  const calls = ai.streamToolLoop.mock.calls as [LoopRequest][];
+  const request = calls.at(-1)?.[0];
+  if (!request) throw new Error('the tool loop did not run');
+  return request;
+}
+
+/** The system prompt as the last step saw it, after the tools ran. */
+function systemOf(ai: { streamToolLoop: jest.Mock }): string {
+  return loopRequest(ai).instructions();
+}
 
 function build() {
   const conversation = { id: 'conversation-1', title: 'Ask', updatedAt: NOW };
@@ -101,14 +161,8 @@ function build() {
     },
   };
 
-  const ai = {
-    text: jest.fn().mockResolvedValue('Ordinary answer'),
-    streamText: jest.fn().mockImplementation((_request, onDelta: (text: string) => void) => {
-      onDelta('Ordinary ');
-      onDelta('answer');
-      return Promise.resolve('Ordinary answer');
-    }),
-  };
+  const ai = { streamToolLoop: jest.fn() };
+  kitAnswers(ai, ['Ordinary ', 'answer']);
   const documents = {
     createPendingDocument: jest.fn(() => {
       documentCount += 1;
@@ -120,6 +174,8 @@ function build() {
   const data = {
     plan: jest.fn().mockResolvedValue({ ok: false, reason: 'router not configured' }),
     read: jest.fn(),
+    find: jest.fn(),
+    unitHistory: jest.fn(),
     targetResidents: jest.fn(
       (_plan: DataPlan, request: ResidentTargetRequest): Promise<ResidentTarget> =>
         Promise.resolve({ kind: 'residents', residents: [...(request.residents ?? [])] }),
@@ -156,14 +212,13 @@ function build() {
 beforeEach(() => jest.clearAllMocks());
 
 describe('KitChatService document routing', () => {
-  it('writes a notice in chat even when the router suggests a letter file', async () => {
+  it('writes a notice in chat, without routing it as a file', async () => {
     const { service, data, ai, documents } = build();
-    data.plan.mockResolvedValue({ ok: true, plan: { topic: 'in_scope', shape: 'letter' } });
-    data.read.mockResolvedValue({ kind: 'no_records_needed', shape: 'letter' });
 
     await service.startConversation(AUTHOR, { content: 'Write a notice to tenants about water interruption' });
 
-    expect(ai.text).toHaveBeenCalledTimes(1);
+    expect(data.plan).not.toHaveBeenCalled();
+    expect(ai.streamToolLoop).toHaveBeenCalledTimes(1);
     expect(documents.createPendingDocument).not.toHaveBeenCalled();
   });
 
@@ -200,7 +255,7 @@ describe('KitChatService document routing', () => {
   });
 
   it('starts the document path for a natural Excel export request', async () => {
-    const { service, data, documents, document } = build();
+    const { service, ai, data, documents, document } = build();
     data.plan.mockResolvedValue({ ok: true, plan: EXPORT_PLAN });
 
     const conversation = await service.startConversation(
@@ -217,6 +272,7 @@ describe('KitChatService document routing', () => {
       }),
     );
     expect(data.read).not.toHaveBeenCalled();
+    expect(ai.streamToolLoop).not.toHaveBeenCalled();
   });
 
   it('routes a natural document request inside an existing conversation', async () => {
@@ -256,44 +312,45 @@ describe('KitChatService document routing', () => {
     );
   });
 
-  it('keeps an ordinary question in chat mode', async () => {
-    const { service, tx, ai, data, documents } = build();
-    const chatPlan: DataPlan = {
-      topic: 'in_scope',
-      shape: null,
-      dataset: null,
-      params: null,
-    };
-    data.plan.mockResolvedValue({ ok: true, plan: chatPlan });
-    data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
-    tx.kitMessage.findMany.mockResolvedValue([
-      {
-        id: 'message-user',
-        role: KitChatRole.USER,
-        content: 'How do I record a partial payment?',
-        createdAt: NOW,
-      },
-      {
-        id: 'message-assistant',
-        role: KitChatRole.ASSISTANT,
-        content: 'Hey, Pat.\n\nOrdinary answer',
-        createdAt: NOW,
-      },
-    ]);
+  it('answers an ordinary question with the read-only tools, no output cap and the step limit', async () => {
+    const { service, ai, data, documents } = build();
 
-    const conversation = await service.startConversation(
-      AUTHOR,
-      { content: 'How do I record a partial payment?' },
-    );
+    const conversation = await service.startConversation(AUTHOR, { content: 'How do I record a partial payment?' });
 
-    expect(conversation.messages.at(-1)).toMatchObject({
-      content: 'Hey, Pat.\n\nOrdinary answer',
-    });
     expect(conversation.messages.at(-1)).not.toHaveProperty('document');
-    expect(ai.text).toHaveBeenCalled();
-    expect(data.read).toHaveBeenCalledWith(expect.objectContaining({ plan: chatPlan }));
+    expect(data.plan).not.toHaveBeenCalled();
+    const request = loopRequest(ai);
+    expect(request).toMatchObject({ role: 'chat', maxSteps: KIT_MAX_STEPS, timeoutMs: 180_000 });
+    expect(request).not.toHaveProperty('maxOutputTokens');
+    expect(Object.keys(request.tools).sort()).toEqual(['find', 'help_guides', 'read_records', 'unit_history']);
+    expect(request.messages).toEqual([{ role: 'user', content: 'How do I record a partial payment?' }]);
+    expect(request.instructions()).toContain('LOOKING THINGS UP');
+    expect(request.instructions()).toContain('The latest message is in English. Reply in English');
+    expect(request.describe()).toBe('no tools');
     expect(documents.createPendingDocument).not.toHaveBeenCalled();
     expect(documents.generateDocument).not.toHaveBeenCalled();
+  });
+
+  it('answers in chat when a file request turns out to be about using the app, or the router fails', async () => {
+    const { service, ai, data, documents } = build();
+    data.plan.mockResolvedValueOnce({ ok: true, plan: { topic: 'app_help', shape: null, dataset: null, params: null } });
+
+    await service.startConversation(AUTHOR, { content: 'How do I export bills to Excel?' });
+    await service.startConversation(AUTHOR, { content: 'Export unpaid tenants to Excel' });
+
+    expect(data.plan).toHaveBeenCalledTimes(2);
+    expect(ai.streamToolLoop).toHaveBeenCalledTimes(2);
+    expect(documents.createPendingDocument).not.toHaveBeenCalled();
+  });
+
+  it('gives the off-topic line for a file about something else, without a model call', async () => {
+    const { service, ai, data, savedMessages } = build();
+    data.plan.mockResolvedValue({ ok: true, plan: { topic: 'off_topic', shape: null, dataset: null, params: null } });
+
+    await service.startConversation(AUTHOR, { content: 'Export my Spotify playlist to Excel' });
+
+    expect(ai.streamToolLoop).not.toHaveBeenCalled();
+    expect(savedMessages.at(-1)?.content).toContain("That isn't part of the property work I cover");
   });
 
   it('answers identity questions directly and keeps the opening greeting', async () => {
@@ -302,7 +359,7 @@ describe('KitChatService document routing', () => {
     await service.startConversation(AUTHOR, { content: 'Who created you?' });
 
     expect(data.plan).not.toHaveBeenCalled();
-    expect(ai.text).not.toHaveBeenCalled();
+    expect(ai.streamToolLoop).not.toHaveBeenCalled();
     const savedAssistant = savedMessages.find(
       (message) => message.role === KitChatRole.ASSISTANT,
     );
@@ -312,15 +369,7 @@ describe('KitChatService document routing', () => {
 
 describe('KitChatService reply streaming', () => {
   it('streams incremental assistant text for a new conversation', async () => {
-    const { service, tx, ai, data, documents } = build();
-    const chatPlan: DataPlan = {
-      topic: 'in_scope',
-      shape: null,
-      dataset: null,
-      params: null,
-    };
-    data.plan.mockResolvedValue({ ok: true, plan: chatPlan });
-    data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
+    const { service, tx, ai, documents } = build();
     tx.kitMessage.findMany.mockResolvedValue([
       {
         id: 'message-user',
@@ -357,18 +406,12 @@ describe('KitChatService reply streaming', () => {
         (message) => message.content === 'Hey, Pat.\n\nOrdinary answer',
       ),
     ).toBe(true);
-    expect(ai.streamText).toHaveBeenCalled();
-    expect(ai.text).not.toHaveBeenCalled();
+    expect(ai.streamToolLoop).toHaveBeenCalled();
     expect(documents.generateDocument).not.toHaveBeenCalled();
   });
 
   it('streams incremental assistant text inside an existing conversation', async () => {
-    const { service, ai, data } = build();
-    data.plan.mockResolvedValue({
-      ok: true,
-      plan: { topic: 'in_scope', shape: null, dataset: null, params: null },
-    });
-    data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
+    const { service, ai } = build();
 
     const events: KitStreamEvent[] = [];
     await service.sendMessageStream(
@@ -387,21 +430,17 @@ describe('KitChatService reply streaming', () => {
     const done = events.at(-1);
     if (done?.event !== 'done') throw new Error('expected a done event');
     expect(done.data.message?.role).toBe(KitChatRole.ASSISTANT);
-    expect(ai.streamText).toHaveBeenCalled();
+    expect(ai.streamToolLoop).toHaveBeenCalled();
   });
 
   it('does not persist a chat reply when the client disconnects mid-stream', async () => {
-    const { service, tx, ai, data } = build();
-    data.plan.mockResolvedValue({
-      ok: true,
-      plan: { topic: 'in_scope', shape: null, dataset: null, params: null },
-    });
-    data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
+    const { service, tx, ai } = build();
     const abort = new AbortController();
-    ai.streamText.mockImplementation((_request, onDelta: (text: string) => void) => {
+    ai.streamToolLoop.mockImplementation((request: LoopRequest, onDelta: (text: string) => void) => {
       onDelta('Partial ');
       abort.abort();
-      return Promise.resolve('Partial answer');
+      expect(request.abortSignal?.aborted).toBe(true);
+      return Promise.resolve({ text: 'Partial answer', stoppedEarly: false });
     });
 
     await service.startConversationStream(
@@ -412,6 +451,28 @@ describe('KitChatService reply streaming', () => {
     );
 
     expect(tx.kitMessage.createMany).not.toHaveBeenCalled();
+  });
+
+  it('saves nothing when the loop fails because the client went away', async () => {
+    const { service, tx, ai } = build();
+    const abort = new AbortController();
+    ai.streamToolLoop.mockImplementation(() => {
+      abort.abort();
+      return Promise.reject(new Error('aborted'));
+    });
+
+    await service.sendMessageStream('conversation-1', AUTHOR, { content: 'Who is in 101?' }, () => undefined, abort.signal);
+
+    expect(tx.kitMessage.create).not.toHaveBeenCalled();
+  });
+
+  it('passes a model failure on when the client is still there', async () => {
+    const { service, ai } = build();
+    ai.streamToolLoop.mockRejectedValue(new Error('Kit is unavailable right now.'));
+
+    await expect(
+      service.sendMessageStream('conversation-1', AUTHOR, { content: 'Who is in 101?' }, () => undefined),
+    ).rejects.toThrow('Kit is unavailable right now.');
   });
 
   it('keeps /document on the pending-document path with no text deltas', async () => {
@@ -433,7 +494,7 @@ describe('KitChatService reply streaming', () => {
         (message) => message.document?.id === document.id,
       ),
     ).toBe(true);
-    expect(ai.streamText).not.toHaveBeenCalled();
+    expect(ai.streamToolLoop).not.toHaveBeenCalled();
     expect(documents.generateDocument).toHaveBeenCalled();
   });
 
@@ -453,7 +514,7 @@ describe('KitChatService reply streaming', () => {
       event: 'started',
       data: { status: 'started', mode: 'document', conversationId: 'conversation-1' },
     });
-    expect(ai.streamText).not.toHaveBeenCalled();
+    expect(ai.streamToolLoop).not.toHaveBeenCalled();
     expect(documents.generateDocument).toHaveBeenCalledWith(
       expect.objectContaining({ plan: EXPORT_PLAN }),
     );
@@ -579,7 +640,7 @@ describe('KitChatService tenant mentions', () => {
   });
 
   it('rejects a mention outside the asker’s scope before anything is read or saved', async () => {
-    const { service, tx, data, residents } = build();
+    const { service, tx, ai, data, residents } = build();
     residents.prepareAsk.mockRejectedValueOnce(new ForbiddenException('out of scope'));
 
     await expect(
@@ -592,35 +653,38 @@ describe('KitChatService tenant mentions', () => {
     expect(data.plan).not.toHaveBeenCalled();
     expect(data.read).not.toHaveBeenCalled();
     expect(tx.kitMessage.create).not.toHaveBeenCalled();
+    expect(ai.streamToolLoop).not.toHaveBeenCalled();
   });
 
   it('gives Kit the picked tenant’s id, name and unit, and the message as plain text', async () => {
     const built = build();
     const { service, ai, data } = built;
-    data.plan.mockResolvedValue({
-      ok: true,
-      plan: { topic: 'in_scope', shape: null, dataset: 'unpaid_bills', params: {} },
-    });
     data.read.mockResolvedValue({
       kind: 'records',
       result: fixtureResult([fixtureRow()]),
       shape: null,
       residents: [LAKEVIEW_MARIA],
     });
+    kitAnswers(ai, 'Maria Santos is 42 days late.', [{ tool: 'read_records', input: { dataset: 'unpaid_bills' } }]);
     const body = pickedAsk(built, (maria) => `How late is ${maria} on rent?`, [LAKEVIEW_MARIA]);
 
     await service.sendMessage('conversation-1', AUTHOR, body);
 
-    expect(data.read).toHaveBeenCalledWith(expect.objectContaining({ residents: [LAKEVIEW_MARIA] }));
-    const [[request]] = ai.text.mock.calls as [[{ system: string; messages: { content: string }[] }]];
-    expect(request.system).toContain(
+    expect(data.read).toHaveBeenCalledWith(
+      expect.objectContaining({
+        residents: [LAKEVIEW_MARIA],
+        plan: { topic: 'in_scope', shape: null, dataset: 'unpaid_bills', params: {} },
+      }),
+    );
+    const request = loopRequest(ai);
+    expect(request.instructions()).toContain(
       `- Maria Santos, Unit A1, Lakeview Residences (tenant id ${LAKEVIEW_MARIA.id})`,
     );
     expect(request.messages.at(-1)?.content).toBe('How late is Maria Santos on rent?');
   });
 
   it('reads earlier mentions as names for the model, and hands their ids on to settle a tie', async () => {
-    const { service, data, tenantPrisma } = build();
+    const { service, ai, data, tenantPrisma } = build();
     tenantPrisma.client.kitConversation.findFirst.mockResolvedValue({
       _count: { messages: 0 },
       messages: [
@@ -631,23 +695,25 @@ describe('KitChatService tenant mentions', () => {
         },
       ],
     });
-    data.plan.mockResolvedValue({
-      ok: true,
-      plan: { topic: 'in_scope', shape: null, dataset: null, params: null },
-    });
-    data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
+    data.read.mockResolvedValue({ kind: 'records', result: fixtureResult([]), shape: null, residents: [] });
+    kitAnswers(ai, 'She owes nothing.', [
+      { tool: 'read_records', input: { dataset: 'resident_account', tenant: 'Maria Santos' } },
+    ]);
 
     await service.sendMessage('conversation-1', AUTHOR, { content: 'How much does Maria Santos owe?' });
 
+    const history = [
+      { role: 'user', content: 'Notice for Maria Santos' },
+      { role: 'assistant', content: 'Here is the notice.' },
+    ];
     expect(data.read).toHaveBeenCalledWith(
       expect.objectContaining({
         recentResidentIds: [LAKEVIEW_MARIA.id],
-        history: [
-          { role: 'user', content: 'Notice for Maria Santos' },
-          { role: 'assistant', content: 'Here is the notice.' },
-        ],
+        history,
+        plan: { topic: 'in_scope', shape: null, dataset: 'resident_account', params: { search: 'Maria Santos' } },
       }),
     );
+    expect(loopRequest(ai).messages).toEqual([...history, { role: 'user', content: 'How much does Maria Santos owe?' }]);
   });
 
   it('checks a refined document’s tenants against the scope again, by id', async () => {
@@ -670,8 +736,6 @@ describe('KitChatService tenant mentions', () => {
   });
 });
 
-const APP_HELP_PLAN: DataPlan = { topic: 'app_help', shape: null, dataset: null, params: null };
-
 function guideSections(...anchors: string[]): DocsSection[] {
   const article = parseArticle(
     {
@@ -690,18 +754,14 @@ function guideSections(...anchors: string[]): DocsSection[] {
   });
 }
 
-function systemOf(mock: jest.Mock): string {
-  const calls = mock.mock.calls as [{ system: string }][];
-  return calls.at(-1)?.[0].system ?? '';
-}
-
 describe('KitChatService app help', () => {
   it('answers a how-to question from the guide sections and saves the ones it cites', async () => {
     const { service, ai, data, docs, savedMessages } = build();
-    data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
     docs.sectionsFor.mockResolvedValue(guideSections('monthly-run', 'readings'));
-    ai.text.mockResolvedValue(
+    const toolTexts = kitAnswers(
+      ai,
       'Go to **Bills**, open **Billing tools** and choose **Utility run**.[1] Previous fills itself in [2][1].',
+      [{ tool: 'help_guides', input: { question: 'How do I bill utilities this month?' } }],
     );
 
     await service.startConversation(AUTHOR, { content: 'How do I bill utilities this month?' });
@@ -710,7 +770,9 @@ describe('KitChatService app help', () => {
       expect.objectContaining({ question: 'How do I bill utilities this month?', history: [] }),
     );
     expect(data.read).not.toHaveBeenCalled();
-    const system = systemOf(ai.text);
+    expect(toolTexts[0]).toContain('Found 2 guide section(s)');
+    expect(loopRequest(ai).describe()).toBe('tools: help_guides');
+    const system = systemOf(ai);
     expect(system).toContain('LEASETING GUIDES');
     expect(system).toContain('[1] Bill utilities from meter readings › Bill a whole property this month');
     expect(system).toContain('choose **Utility run**');
@@ -742,14 +804,15 @@ describe('KitChatService app help', () => {
   });
 
   it('falls back when no guide covers the question, and cites nothing it was not given', async () => {
-    const { service, ai, data, docs, savedMessages } = build();
-    data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
+    const { service, ai, docs, savedMessages } = build();
     docs.sectionsFor.mockResolvedValue([]);
-    ai.text.mockResolvedValue("There's no guide for parking passes yet.[3] See https://docs.leaseting.com/parking.");
+    kitAnswers(ai, "There's no guide for parking passes yet.[3] See https://docs.leaseting.com/parking.", [
+      { tool: 'help_guides', input: { question: 'How do I sell a parking pass?' } },
+    ]);
 
     await service.startConversation(AUTHOR, { content: 'How do I sell a parking pass?' });
 
-    const system = systemOf(ai.text);
+    const system = systemOf(ai);
     expect(system).toContain('No Leaseting guide covers this question yet.');
     expect(system).toContain("Say politely\nthat there's no guide for that yet");
     expect(system).not.toContain('Bill utilities');
@@ -760,40 +823,25 @@ describe('KitChatService app help', () => {
     expect(saved?.content).not.toMatch(/https?:|\[\d\]/);
   });
 
-  it('keeps a data question on the data path, without reading the guides', async () => {
-    const { service, data, docs } = build();
-    data.read.mockResolvedValue({ kind: 'unavailable', reason: 'offline' });
+  it('reads no guides unless Kit asks for them, and offers none in the prompt', async () => {
+    const { service, ai, data, docs } = build();
+    data.read.mockResolvedValue({ kind: 'records', result: fixtureResult([]), shape: null, residents: [] });
+    kitAnswers(ai, 'Nobody is overdue.', [{ tool: 'read_records', input: { dataset: 'unpaid_bills', filters: { overdueOnly: true } } }]);
 
     await service.startConversation(AUTHOR, { content: "Who's overdue?" });
 
     const [read] = data.read.mock.calls.at(-1) as [{ plan: DataPlan }];
-    expect(read.plan.dataset).toBe('unpaid_bills');
+    expect(read.plan).toMatchObject({ dataset: 'unpaid_bills', params: { overdueOnly: true } });
     expect(docs.sectionsFor).not.toHaveBeenCalled();
-  });
-
-  it('never reads the guides for a routed records question', async () => {
-    const { service, data, docs } = build();
-    data.plan.mockResolvedValue({
-      ok: true,
-      plan: { topic: 'in_scope', shape: null, dataset: 'payments', params: {} },
-    });
-    data.read.mockResolvedValue({ kind: 'unavailable', reason: 'offline' });
-
-    await service.startConversation(AUTHOR, { content: 'What did I collect last month?' });
-
-    expect(data.read).toHaveBeenCalled();
-    expect(docs.sectionsFor).not.toHaveBeenCalled();
+    expect(systemOf(ai)).not.toContain('LEASETING GUIDES');
   });
 
   it('streams a guide answer and hands back its sources with the saved message', async () => {
-    const { service, tx, ai, data, docs } = build();
-    data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
+    const { service, tx, ai, docs } = build();
     docs.sectionsFor.mockResolvedValue(guideSections('readings'));
-    ai.streamText.mockImplementation((_request, onDelta: (text: string) => void) => {
-      onDelta('Previous fills itself in.');
-      onDelta('[1]');
-      return Promise.resolve('Previous fills itself in.[1]');
-    });
+    kitAnswers(ai, ['Previous fills itself in.', '[1]'], [
+      { tool: 'help_guides', input: { question: 'Do I type the previous reading every month?' } },
+    ]);
     (tx.kitMessage.create as jest.Mock).mockImplementation(
       ({ data: row }: { data: { role: KitChatRole; content: string; sources?: unknown } }) =>
         Promise.resolve({ id: `message-${row.role}`, role: row.role, content: row.content, sources: row.sources, createdAt: NOW }),
@@ -809,6 +857,7 @@ describe('KitChatService app help', () => {
 
     const done = events.at(-1);
     if (done?.event !== 'done') throw new Error('expected a done event');
+    expect(events).toContainEqual({ event: 'delta', data: { text: '[1]' } });
     expect(done.data.message).toMatchObject({
       content: 'Previous fills itself in.[1]',
       sources: [
@@ -844,7 +893,7 @@ describe('KitChatService app help', () => {
   });
 
   it('gives the model earlier replies without their citation numbers', async () => {
-    const { service, ai, data, docs, tenantPrisma } = build();
+    const { service, ai, docs, tenantPrisma } = build();
     tenantPrisma.client.kitConversation.findFirst.mockResolvedValue({
       _count: { messages: 0 },
       messages: [
@@ -852,7 +901,7 @@ describe('KitChatService app help', () => {
         { role: KitChatRole.USER, content: 'How do I bill utilities this month?' },
       ],
     });
-    data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
+    kitAnswers(ai, 'The same, for water.', [{ tool: 'help_guides', input: { question: 'And for water?' } }]);
 
     await service.sendMessage('conversation-1', AUTHOR, { content: 'And for water?' });
 
@@ -865,8 +914,8 @@ describe('KitChatService app help', () => {
         ],
       }),
     );
-    const [request] = ai.text.mock.calls.at(-1) as [{ messages: { content: string }[] }];
-    expect(request.messages.map((message) => message.content)).not.toContain('Choose Utility run.[1]');
+    expect(loopRequest(ai).messages.map((message) => message.content)).toContain('Choose Utility run.');
+    expect(loopRequest(ai).messages.map((message) => message.content)).not.toContain('Choose Utility run.[1]');
   });
 });
 
@@ -874,15 +923,13 @@ describe('KitChatService app page links', () => {
   const PROPERTY_MANAGER = { ...AUTHOR, permissions: ['kit:use', 'properties:view'] as const };
 
   it('offers only the pages the asker may open, and saves a cited one as an app link', async () => {
-    const { service, ai, data, docs, savedMessages } = build();
-    data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
-    docs.sectionsFor.mockResolvedValue([]);
+    const { service, ai, savedMessages } = build();
     // [1] Residence Care, [2] Dashboard, [3] Properties, [4] Settings. No support website: nothing failed.
-    ai.text.mockResolvedValue('Go to Properties and click New property.[3]');
+    kitAnswers(ai, 'Go to Properties and click New property.[3]');
 
     await service.startConversation(PROPERTY_MANAGER, { content: 'How do I add a property?' });
 
-    const system = systemOf(ai.text);
+    const system = systemOf(ai);
     expect(system).toContain('[3] App page › Properties: cite it when you tell the user to open Properties.');
     expect(system).toContain('The New property button adds a property');
     expect(system).not.toContain('App page › Bills');
@@ -895,14 +942,12 @@ describe('KitChatService app page links', () => {
   });
 
   it('links no app page when the asker’s permissions are unknown', async () => {
-    const { service, ai, data, docs, savedMessages } = build();
-    data.plan.mockResolvedValue({ ok: true, plan: APP_HELP_PLAN });
-    docs.sectionsFor.mockResolvedValue([]);
-    ai.text.mockResolvedValue('Go to Properties.[3]');
+    const { service, ai, savedMessages } = build();
+    kitAnswers(ai, 'Go to Properties.[3]');
 
     await service.startConversation(AUTHOR, { content: 'How do I add a property?' });
 
-    expect(systemOf(ai.text)).not.toMatch(/\[\d+\] App page ›/);
+    expect(systemOf(ai)).not.toMatch(/\[\d+\] App page ›/);
     const saved = savedMessages.find((message) => message.role === KitChatRole.ASSISTANT) as
       | { content: string; sources: unknown }
       | undefined;
@@ -929,15 +974,7 @@ describe('KitChatService entities', () => {
   const MARIA_REPLY = 'Maria Santos is 42 days late on her ₱12,500.00 rent.';
 
   function recordsTurn(built: ReturnType<typeof build>, reply = MARIA_REPLY) {
-    built.ai.text.mockResolvedValue(reply);
-    built.ai.streamText.mockImplementation((_request, onDelta: (text: string) => void) => {
-      onDelta(reply);
-      return Promise.resolve(reply);
-    });
-    built.data.plan.mockResolvedValue({
-      ok: true,
-      plan: { topic: 'in_scope', shape: null, dataset: 'unpaid_bills', params: {} },
-    });
+    kitAnswers(built.ai, reply, [{ tool: 'read_records', input: { dataset: 'unpaid_bills', tenant: 'Maria' } }]);
     built.data.read.mockResolvedValue({
       kind: 'records',
       result: fixtureResult([withEntities(fixtureRow(), [BILL, TENANT])]),
@@ -983,12 +1020,40 @@ describe('KitChatService entities', () => {
 
   it('saves none for a reply that read no records', async () => {
     const built = build();
-    built.data.plan.mockResolvedValue({ ok: true, plan: { topic: 'in_scope', shape: null, dataset: null, params: null } });
-    built.data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
+    kitAnswers(built.ai, 'I help with tenants, bills and leases.');
 
     await built.service.sendMessage('conversation-1', STAFF, { content: 'What does Kit do?' });
 
+    expect(built.data.read).not.toHaveBeenCalled();
     expect(savedAssistant(built)?.entities).toEqual([]);
+  });
+
+  it('links what each read of a two-part question returned, when the reply uses it', async () => {
+    const built = build();
+    const UNIT = { type: 'unit' as const, id: 'unit-101', label: 'Unit 101', sublabel: 'Sunrise Residences' };
+    const LEASE = { type: 'lease' as const, id: 'lease-1', label: 'Lease · Unit 101' };
+    built.data.find.mockResolvedValue({
+      kind: 'found',
+      query: '101',
+      results: [fixtureResult([withEntities(fixtureRow({ residentName: 'Ana Cruz' }), [UNIT])])],
+      properties: [],
+      notes: [],
+    });
+    built.data.read.mockResolvedValue({
+      kind: 'records',
+      result: fixtureResult([withEntities(fixtureRow({ residentName: 'Ana Cruz' }), [LEASE])]),
+      shape: null,
+      residents: [],
+    });
+    kitAnswers(built.ai, 'Ana Cruz rents Unit 101, and her lease ends on 5 Jul 2026.', [
+      { tool: 'find', input: { query: '101' } },
+      { tool: 'read_records', input: { dataset: 'leases', tenant: 'Ana Cruz' } },
+    ]);
+
+    await built.service.sendMessage('conversation-1', STAFF, { content: 'Who is in 101 and when does the lease end?' });
+
+    expect(loopRequest(built.ai).describe()).toBe('tools: find, read_records(leases)');
+    expect(savedAssistant(built)?.entities).toEqual([UNIT, LEASE]);
   });
 
   it('streams the saved message with its entities field', async () => {
@@ -1029,83 +1094,82 @@ describe('KitChatService entities', () => {
 describe('KitChatService drafts and honest gaps', () => {
   const LOAD_FAILURE = unavailableReply('english');
   const DRAFT = 'Hi [Tenant name], this is a friendly reminder that your rent of [Amount] is now two weeks overdue.';
-  const NO_DATASET: DataPlan = { topic: 'in_scope', shape: null, dataset: null, params: null };
 
-  function assistantText(saved: unknown[]): string {
-    const message = saved.find((entry) => (entry as { role: KitChatRole }).role === KitChatRole.ASSISTANT);
-    return (message as { content?: string } | undefined)?.content ?? '';
+  function assistantRow(saved: unknown[]): { content?: string; lookupFailed?: boolean } | undefined {
+    return saved.find((entry) => (entry as { role: KitChatRole }).role === KitChatRole.ASSISTANT) as
+      | { content?: string; lookupFailed?: boolean }
+      | undefined;
   }
 
-  it('drafts a reminder for a late tenant instead of listing due bills', async () => {
+  it('drafts a reminder for a late tenant without a lookup', async () => {
     const { service, ai, data, savedMessages } = build();
-    data.plan.mockResolvedValue({ ok: true, plan: NO_DATASET });
-    data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
-    ai.text.mockResolvedValue(DRAFT);
+    kitAnswers(ai, DRAFT);
 
     await service.startConversation(AUTHOR, {
       content: 'Draft a polite reminder for a tenant who is two weeks late on rent.',
     });
 
-    expect(data.plan).toHaveBeenCalled();
-    expect(systemOf(ai.text)).toContain('Never refuse a draft because records are\nmissing');
-    expect(assistantText(savedMessages)).toContain(DRAFT);
-    expect(assistantText(savedMessages)).not.toContain(LOAD_FAILURE);
-  });
-
-  it('still answers through the model, not the load-failure line, when the router fails', async () => {
-    const { service, ai, data, savedMessages } = build();
-    ai.text.mockResolvedValue(DRAFT);
-
-    await service.startConversation(AUTHOR, { content: 'Where is the polite reminder?' });
-
-    expect(data.read).not.toHaveBeenCalled();
-    const system = systemOf(ai.text);
-    expect(system).toContain('The records lookup did not respond for this message');
-    expect(system).toContain('Say nothing about why.');
-    expect(assistantText(savedMessages)).toContain(DRAFT);
-    expect(assistantText(savedMessages)).not.toContain(LOAD_FAILURE);
-    // The router failing is a failed lookup: it counts toward offering support.
-    expect(savedMessages.find((message) => message.role === KitChatRole.ASSISTANT)).toMatchObject({ lookupFailed: true });
+    expect(data.plan).not.toHaveBeenCalled();
+    expect(systemOf(ai)).toContain('Never refuse a draft because records are\nmissing');
+    expect(assistantRow(savedMessages)?.content).toContain(DRAFT);
+    expect(assistantRow(savedMessages)).toMatchObject({ lookupFailed: false });
   });
 
   it('says what Kit cannot see when the records are not ones it reads, without calling it a failure', async () => {
-    const { service, ai, data, savedMessages } = build();
-    data.plan.mockResolvedValue({ ok: true, plan: NO_DATASET });
-    data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
-    ai.text.mockResolvedValue("I can't see the full work order list here. Open Work Orders to check them.");
+    const { service, ai, savedMessages } = build();
+    kitAnswers(ai, "I can't see the full work order list here. Open Work Orders to check them.");
 
     await service.startConversation(AUTHOR, { content: 'Which work orders are still open?' });
 
-    const system = systemOf(ai.text);
-    expect(system).toContain('No records were read for this message, and nothing failed.');
-    expect(system).toContain("Never say a lookup failed or that records couldn't be loaded: none was tried.");
-    expect(system).toContain('parking totals');
-    expect(system).toContain('the full list of work orders (Work Orders; overdue and reopened ones are in Needs Attention Today)');
+    const system = systemOf(ai);
+    expect(system).toContain(
+      'What you cannot read here: the full list of work orders (Work Orders; overdue and reopened ones are in Needs Attention Today)',
+    );
+    expect(system).toContain('never say a lookup failed');
     expect(system).not.toContain('Icarus.Automation › Website');
-    expect(assistantText(savedMessages)).not.toContain(LOAD_FAILURE);
-    expect(savedMessages.find((message) => message.role === KitChatRole.ASSISTANT)).toMatchObject({ lookupFailed: false });
+    expect(assistantRow(savedMessages)?.content).not.toContain(LOAD_FAILURE);
+    expect(assistantRow(savedMessages)).toMatchObject({ lookupFailed: false });
   });
 
-  it('treats a dataset Kit has no handler for as a failed lookup, said plainly', async () => {
+  it('ends on the load-failure line when a query errors, and stops looking further', async () => {
     const { service, ai, data, savedMessages } = build();
-    data.plan.mockResolvedValue({ ok: true, plan: NO_DATASET });
-    data.read.mockResolvedValue({ kind: 'unsupported', dataset: 'work_orders', shape: null });
-
-    await service.startConversation(AUTHOR, { content: 'Which work orders are still open?' });
-
-    expect(ai.text).not.toHaveBeenCalled();
-    expect(assistantText(savedMessages)).toBe(`Hey, Pat.\n\n${LOAD_FAILURE}`);
-  });
-
-  it('gives the load-failure line only when a query actually errored', async () => {
-    const { service, ai, data, savedMessages } = build();
-    data.plan.mockResolvedValue({ ok: true, plan: { ...NO_DATASET, dataset: 'unpaid_bills', params: {} } });
     data.read.mockResolvedValue({ kind: 'unavailable', reason: 'connection terminated' });
+    kitAnswers(ai, 'Should never be written.', [
+      { tool: 'read_records', input: { dataset: 'unpaid_bills', property: 'Lakeview' } },
+      { tool: 'find', input: { query: 'Lakeview' } },
+    ]);
 
     await service.startConversation(AUTHOR, { content: 'Which bills are unpaid at Lakeview?' });
 
-    expect(ai.text).not.toHaveBeenCalled();
-    expect(assistantText(savedMessages)).toContain(LOAD_FAILURE);
+    expect(data.find).not.toHaveBeenCalled();
+    expect(assistantRow(savedMessages)).toMatchObject({ content: `Hey, Pat.\n\n${LOAD_FAILURE}`, lookupFailed: true });
+  });
+
+  it('ends on the failure line when a search or unit history errors', async () => {
+    const built = build();
+    built.data.unitHistory.mockResolvedValue({ kind: 'unavailable', reason: 'timeout' });
+    kitAnswers(built.ai, 'Should never be written.', [{ tool: 'unit_history', input: { unit: '204' } }]);
+
+    await built.service.startConversation(AUTHOR, { content: 'Who lived in 204 before?' });
+
+    expect(assistantRow(built.savedMessages)?.content).toBe(
+      "Hey, Pat.\n\nI couldn't load your leases just now, so I won't guess at names or amounts. Try asking again in a minute.",
+    );
+  });
+
+  it('streams the failure line in place of a reply', async () => {
+    const { service, ai, data } = build();
+    data.find.mockResolvedValue({ kind: 'unavailable', reason: 'timeout' });
+    kitAnswers(ai, 'Should never be written.', [{ tool: 'find', input: { query: 'Juan' } }]);
+    const events: KitStreamEvent[] = [];
+
+    await service.sendMessageStream('conversation-1', AUTHOR, { content: 'Where does Juan live?' }, (event) =>
+      events.push(event),
+    );
+
+    const deltas = events.flatMap((event) => (event.event === 'delta' ? [event.data.text] : []));
+    expect(deltas.join('')).toContain("I couldn't load your tenants just now");
+    expect(deltas.join('')).not.toContain('Should never be written.');
   });
 });
 
@@ -1125,11 +1189,16 @@ describe('KitChatService urgent questions and failed lookups', () => {
     truncated: false,
     applied: ['needs attention today'],
   };
+  const ATTENTION_LIST = [
+    "Here's what needs attention today, the same list as the morning brief on the Dashboard:",
+    '**Brickstone Residences**\n1. **Rent · Unit 4B · Maria Santos:** ₱18,000 is 12 days past due.',
+  ].join('\n\n');
   // [1] is the Dashboard: the reply sends the user there, so it links it.
   const ATTENTION_REPLY = [
     "Hey, Pat.\n\nHere's what needs attention today, the same list as the morning brief on the Dashboard:[1]",
     '**Brickstone Residences**\n1. **Rent · Unit 4B · Maria Santos:** ₱18,000 is 12 days past due.',
   ].join('\n\n');
+  const READ_ATTENTION = [{ tool: 'read_records', input: { dataset: 'attention' } }];
   const DASHBOARD_SOURCE = { kind: 'app', title: 'Dashboard', section: null, route: '/dashboard' };
 
   interface SavedReply {
@@ -1147,44 +1216,38 @@ describe('KitChatService urgent questions and failed lookups', () => {
     return saved.at(-1);
   }
 
-  it('answers the bug-report question from the attention list, greeting the user by name', async () => {
+  it('hands Kit the attention list as written, and links the Dashboard the reply sends them to', async () => {
     const built = build();
-    built.data.read.mockResolvedValue({ kind: 'records', result: ATTENTION_RESULT, residents: [] });
+    built.data.read.mockResolvedValue({ kind: 'records', result: ATTENTION_RESULT, shape: null, residents: [] });
+    const toolTexts = kitAnswers(built.ai, ATTENTION_LIST, READ_ATTENTION);
 
     await built.service.startConversation(ADMIN, { content: SCREENSHOT_QUESTION });
 
     const [read] = built.data.read.mock.calls.at(-1) as [{ plan: DataPlan }];
     expect(read.plan).toMatchObject({ dataset: 'attention' });
     expect(built.data.plan).not.toHaveBeenCalled();
-    expect(built.ai.text).not.toHaveBeenCalled();
+    expect(toolTexts[0]).toContain('Give it to the user as written');
+    expect(toolTexts[0]).toContain(ATTENTION_LIST);
     expect(savedReply(built)).toMatchObject({ content: ATTENTION_REPLY, sources: [DASHBOARD_SOURCE], lookupFailed: false });
   });
 
-  it('gives the same list when the router picks the attention dataset', async () => {
-    const built = build();
-    built.data.plan.mockResolvedValue({ ok: true, plan: { topic: 'in_scope', shape: null, dataset: 'attention', params: {} } });
-    built.data.read.mockResolvedValue({ kind: 'records', result: ATTENTION_RESULT, residents: [] });
-
-    await built.service.startConversation(ADMIN, { content: 'Anything that cannot wait till tomorrow?' });
-
-    expect(built.ai.text).not.toHaveBeenCalled();
-    expect(savedReply(built)?.content).toBe(ATTENTION_REPLY);
-  });
-
-  it('tells a user without View morning brief why, instead of the parking line', async () => {
+  it('tells Kit the exact access line for a user without View morning brief', async () => {
     const built = build();
     built.data.read.mockResolvedValue({ kind: 'forbidden', dataset: 'attention' });
+    const toolTexts = kitAnswers(built.ai, 'irrelevant', READ_ATTENTION);
 
     await built.service.startConversation(AUTHOR, { content: SCREENSHOT_QUESTION });
 
-    expect(savedReply(built)?.content).toBe(
-      "Hey, Pat.\n\nYou don't have access to the morning brief, so I can't list what needs attention today. An admin can add View morning brief to your role.",
+    expect(toolTexts[0]).toContain(
+      "You don't have access to the morning brief, so I can't list what needs attention today. An admin can add View morning brief to your role.",
     );
+    expect(savedReply(built)?.lookupFailed).toBe(false);
   });
 
   it('says a first failure plainly, with a retry and no support link', async () => {
     const built = build();
     built.data.read.mockResolvedValue({ kind: 'unavailable', reason: 'timeout', dataset: 'Needs Attention Today' });
+    kitAnswers(built.ai, 'irrelevant', READ_ATTENTION);
 
     await built.service.startConversation(ADMIN, { content: SCREENSHOT_QUESTION });
 
@@ -1203,6 +1266,7 @@ describe('KitChatService urgent questions and failed lookups', () => {
       messages: [{ role: KitChatRole.USER, content: SCREENSHOT_QUESTION }],
     });
     built.data.read.mockResolvedValue({ kind: 'unavailable', reason: 'timeout', dataset: 'Needs Attention Today' });
+    kitAnswers(built.ai, 'irrelevant', READ_ATTENTION);
 
     await built.service.sendMessage('conversation-1', ADMIN, { content: SCREENSHOT_QUESTION });
 
@@ -1216,11 +1280,105 @@ describe('KitChatService urgent questions and failed lookups', () => {
 
   it('offers the support website when the user asks for support, without a failure', async () => {
     const built = build();
-    built.data.plan.mockResolvedValue({ ok: true, plan: { topic: 'in_scope', shape: null, dataset: null, params: null } });
-    built.data.read.mockResolvedValue({ kind: 'no_records_needed', shape: null });
 
     await built.service.startConversation(ADMIN, { content: 'How do I contact support?' });
 
-    expect(systemOf(built.ai.text)).toContain('Icarus.Automation › Website');
+    expect(systemOf(built.ai)).toContain('Icarus.Automation › Website');
+  });
+});
+
+describe('KitChatService lookups by unit, property and past lease', () => {
+  const MANAGER = { ...AUTHOR, permissions: ['kit:use', 'residents:view', 'leases:view', 'properties:view'] as Permission[] };
+
+  it('reads within the asker’s property limits, with the picked and recent tenants', async () => {
+    const built = build();
+    const limited = PropertyScope.forMember('manager', ['property-1']);
+    const service = new KitChatService(
+      built.tenantPrisma as unknown as TenantPrismaService,
+      {} as PrismaService,
+      built.ai as unknown as AiService,
+      built.documents as unknown as KitDocumentService,
+      built.data as unknown as KitDataService,
+      propertyScopeServiceFor(limited),
+      built.residents as unknown as KitResidentsService,
+      built.docs as unknown as KitDocsService,
+    );
+    built.data.find.mockResolvedValue({ kind: 'found', query: '101', results: [], properties: [], notes: ['Nothing matches "101".'] });
+    const toolTexts = kitAnswers(built.ai, 'No unit 101 in your properties.', [{ tool: 'find', input: { query: '101' } }]);
+
+    await service.sendMessage('conversation-1', MANAGER, { content: 'Who is the tenant of 101?' });
+
+    expect(built.data.find).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: 'organization-1', propertyScope: limited, residents: [], recentResidentIds: [] }),
+      { query: '101' },
+    );
+    expect(toolTexts[0]).toContain('Nothing matches "101".');
+  });
+
+  it('gives Kit a unit’s current and past leases, and links the ones the reply names', async () => {
+    const built = build();
+    const LEASE = { type: 'lease' as const, id: 'lease-old', label: 'Lease · Unit 204' };
+    built.data.unitHistory.mockResolvedValue({
+      kind: 'records',
+      unit: { id: 'unit-204', unitNo: '204', propertyId: 'property-1', propertyName: 'Sunrise Residences', isArchived: false },
+      result: fixtureResult([withEntities(fixtureRow({ residentName: 'Jose Rizal' }), [LEASE])]),
+    });
+    const toolTexts = kitAnswers(built.ai, 'Jose Rizal rented 204 before, until 5 Jul 2026.', [
+      { tool: 'unit_history', input: { unit: '204', property: 'Sunrise' } },
+    ]);
+
+    await built.service.sendMessage('conversation-1', MANAGER, { content: 'Sino ang dating tenant sa 204 sa Sunrise?' });
+
+    expect(built.data.unitHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: 'organization-1' }),
+      { unit: '204', property: 'Sunrise' },
+      expect.any(Number),
+    );
+    expect(toolTexts[0]).toContain('Unit 204 at Sunrise Residences: every lease on record, newest first.');
+    expect(systemOf(built.ai)).toContain('The latest message is in Filipino or Taglish. Reply in natural Taglish');
+    expect(toolTexts[0]).toContain('Jose Rizal');
+    const saved = (built.tx.kitMessage.create.mock.calls as unknown as [{ data: { role: KitChatRole; entities?: unknown } }][])
+      .map(([args]) => args.data)
+      .find((row) => row.role === KitChatRole.ASSISTANT);
+    expect(saved?.entities).toEqual([LEASE]);
+  });
+
+  it('asks which property when a unit number is in several, and links nothing', async () => {
+    const built = build();
+    built.data.unitHistory.mockResolvedValue({
+      kind: 'ambiguous_unit',
+      unitNo: '101',
+      candidates: [
+        { id: 'u1', unitNo: '101', propertyId: 'p1', propertyName: 'Sunrise Residences', isArchived: false },
+        { id: 'u2', unitNo: '101', propertyId: 'p2', propertyName: 'Palm Court', isArchived: false },
+      ],
+    });
+    const toolTexts = kitAnswers(built.ai, 'Unit 101 at Sunrise Residences or at Palm Court?', [
+      { tool: 'unit_history', input: { unit: '101' } },
+    ]);
+
+    await built.service.sendMessage('conversation-1', MANAGER, { content: 'Who lived in 101 before?' });
+
+    expect(toolTexts[0]).toContain('- Unit 101 at Sunrise Residences');
+    expect(toolTexts[0]).toContain('- Unit 101 at Palm Court');
+    expect(toolTexts[0]).toContain('Ask which property they mean');
+  });
+
+  it('narrows a list to the property the user named, and says so when none matches', async () => {
+    const built = build();
+    built.data.read.mockResolvedValueOnce({
+      kind: 'property',
+      match: { kind: 'no_match', search: 'Sunrse', known: ['Sunrise Residences', 'Palm Court'] },
+    });
+    const toolTexts = kitAnswers(built.ai, 'Which property do you mean?', [
+      { tool: 'read_records', input: { dataset: 'unpaid_bills', property: 'Sunrse' } },
+    ]);
+
+    await built.service.sendMessage('conversation-1', MANAGER, { content: 'Who owes at Sunrse?' });
+
+    expect(built.data.read).toHaveBeenCalledWith(
+      expect.objectContaining({ plan: { topic: 'in_scope', shape: null, dataset: 'unpaid_bills', params: { property: 'Sunrse' } } }),
+    );
+    expect(toolTexts[0]).toContain('None of their properties matches "Sunrse". Their properties include: Sunrise Residences; Palm Court.');
   });
 });

@@ -46,11 +46,12 @@ export class MorningBriefScheduler {
 
   private async runOrganization(organizationId: string, now: Date): Promise<boolean> {
     try {
-      const { due, clock } = briefDue(await this.generator.settingsFor(organizationId), now);
+      const settings = await this.generator.settingsFor(organizationId);
+      const { due, clock } = briefDue(settings, now);
       if (!due) return false;
       await this.generator.syncBriefs(
         organizationId,
-        { today: localDay(clock), now },
+        { today: localDay(clock), now, timeZone: settings.timeZone },
         { createMissing: true, modelTimeoutMs: SCHEDULED_MODEL_TIMEOUT_MS },
       );
       return true;

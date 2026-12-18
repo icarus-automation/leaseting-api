@@ -7,11 +7,12 @@ import {
   ParkingPassPricesController,
   ParkingPassesController,
 } from './parking-passes.controller';
+import { ParkingPassBillingRunService } from './parking-pass-billing-run.service';
 import { ParkingPassesService } from './parking-passes.service';
 
 @Module({
   imports: [AuditEventsModule, PaymentDestinationsModule],
   controllers: [ParkingPassesController, ParkingPassPaymentsController, ParkingPassPricesController],
-  providers: [ParkingPassesService],
+  providers: [ParkingPassesService, ParkingPassBillingRunService],
 })
 export class ParkingPassesModule {}

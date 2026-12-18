@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { BillStatus, Prisma } from '@prisma/client';
 
+import { NOT_CANCELLED } from '../bills/bill-cancellation';
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
 import { BILL_TYPE_LABELS } from '../bills/bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
@@ -105,7 +106,7 @@ export class CalendarService {
       }),
       db.bill.findMany({
         where: scope.billWhere({
-          organizationId, dueDate: range,
+          organizationId, dueDate: range, ...NOT_CANCELLED,
           ...(query.propertyId && billSourceUnitWhere({ propertyId: query.propertyId })),
         }),
         select: {

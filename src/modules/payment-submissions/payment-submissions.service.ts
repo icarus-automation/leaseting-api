@@ -25,9 +25,11 @@ import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { allocateAcknowledgementNo } from '../bills/acknowledgement-number';
+import { NOT_CANCELLED } from '../bills/bill-cancellation';
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
 import { emailPaymentProofRejected, emailPaymentReceipt } from '../bills/payment-email';
 import {
+  assertBillNotCancelled,
   lockBill,
   PAYMENT_DESTINATION_INCLUDE,
   recomputeBillSettlement,
@@ -233,8 +235,9 @@ export class PaymentSubmissionsService {
       if (replay) return toSubmissionResponse(replay);
     }
 
+    // A cancelled bill is not the resident's to pay: the portal never shows it.
     const bill = await this.tenantPrisma.client.bill.findFirst({
-      where: { id: body.billId, residentId },
+      where: { id: body.billId, residentId, ...NOT_CANCELLED },
       include: billSourceUnitSelect({ propertyId: true }),
     });
     if (!bill) throw new NotFoundException('Bill not found');
@@ -253,6 +256,7 @@ export class PaymentSubmissionsService {
     try {
       const created = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
         await lockBill(tx, bill.id);
+        await assertBillNotCancelled(tx, bill.id);
         const paid = await sumConfirmedPayments(tx, bill.id);
         const amount = new Prisma.Decimal(body.amount);
         const remaining = bill.amount.minus(paid);

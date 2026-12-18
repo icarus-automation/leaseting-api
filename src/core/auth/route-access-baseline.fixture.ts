@@ -12,7 +12,6 @@ import type { OrganizationMemberRole } from './organization-roles';
  * intended, and say so in the commit.
  */
 export const ROUTE_ACCESS_BASELINE: Readonly<Record<string, readonly OrganizationMemberRole[]>> = {
-  'DELETE /bills/:id': ['owner', 'admin', 'member'],
   'DELETE /charge-items/:id': ['owner', 'admin', 'member'],
   'DELETE /floors/:id': ['owner', 'admin', 'member'],
   'DELETE /kit/conversations/:id': ['owner', 'admin', 'member'],

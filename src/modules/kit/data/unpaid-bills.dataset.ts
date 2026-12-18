@@ -32,7 +32,7 @@ export const unpaidBillsDataset = defineDataset({
     'overdue reports, "who owes us money", "who is late", and for the balance that goes ' +
     'into a demand letter or notice addressed to one named tenant.',
   paramsDoc:
-    'asOf (yyyy-mm-dd, defaults to today), propertyId, ' +
+    'asOf (yyyy-mm-dd, defaults to today), property (property name), ' +
     'search (tenant name, e.g. "Maria Santos"), minDaysOverdue (integer), ' +
     'overdueOnly (true to drop bills not yet due)',
   byResident: true,

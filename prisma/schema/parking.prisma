@@ -355,8 +355,9 @@ model ParkingPass {
   paidUntil     DateTime  @map("paid_until") @db.Date
   endedAt       DateTime? @map("ended_at")
   endReason     String?   @map("end_reason")
-  // A linked pass keeps its next month waiting as a PARKING_PASS bill while
-  // this is on. An unlinked pass never gets a bill, whatever this says.
+  // A linked pass keeps its next month waiting as a PARKING_PASS bill while this is
+  // on, and gets a bill for each later month once due, even with earlier ones unpaid.
+  // An unlinked pass never gets a bill, whatever this says.
   autoRenew     Boolean   @default(true) @map("auto_renew")
   // UID of the linked NFC card, 8 uppercase hex characters. Ending the pass clears it,
   // so a card is on at most one pass in the organization.

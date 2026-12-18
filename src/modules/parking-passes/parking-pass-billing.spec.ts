@@ -65,18 +65,42 @@ describe('parking pass billing', () => {
   const sellLinked = (plate = 'ABC-123', link: { leaseId?: string; ownershipId?: string } = { leaseId: 'lease-1' }) =>
     passes().sellParkingPass(admin, { propertyId: PROPERTY_ID, vehicleTypeId: CAR_ID, plate, ...link }, SOLD_ON);
 
-  const payBill = (billId: string, paidOn: string, amount = 1500) =>
-    payments().recordPayment(
+  /** Noon in Manila on `iso`, for the paths that read today off the clock. */
+  const clockTo = (iso: string) => jest.setSystemTime(new Date(`${iso}T04:00:00.000Z`));
+
+  const payBill = (billId: string, paidOn: string, amount = 1500) => {
+    clockTo(paidOn);
+    return payments().recordPayment(
       billId,
       { amount, paidOn, method: PaymentMethod.ONLINE, destinationId: 'dest-gcash', notes: 'Paid at the office' },
       'user-1',
     );
+  };
+
+  /** The daily run on `iso`: what happens when nobody touches the pass. */
+  const catchUp = (passId: string, iso: string) => syncParkingPassBills(tx(), passId, day(iso));
+
+  const periods = (bills: { billingPeriod: Date | null }[]) =>
+    bills.map((bill) => bill.billingPeriod?.toISOString().slice(0, 10));
+
+  const billsService = () =>
+    new BillsService(
+      tenant(),
+      storage as unknown as R2StorageService,
+      propertyScopeServiceFor(),
+      {} as PrismaService,
+      audit as unknown as AuditEventsService,
+    );
 
   beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    clockTo('2026-02-10');
     mockLedger = new ParkingPassLedger();
     mockLedger.addLease('lease-1', 'resident-1');
     jest.clearAllMocks();
   });
+
+  afterEach(() => jest.useRealTimers());
 
   describe('selling', () => {
     it('raises exactly one bill for the month after paid-through, at today’s price, due on paid-through', async () => {
@@ -296,7 +320,12 @@ describe('parking pass billing', () => {
       const off = await service.setParkingPassAutoRenew(sold.id, { autoRenew: false }, SOLD_ON);
       expect(off.autoRenew).toBe(false);
       expect(off.openBills).toEqual([]);
-      expect(mockLedger.bills.find((bill) => bill.id === first.id)).toBeUndefined();
+      expect(first).toMatchObject({
+        status: BillStatus.CANCELLED,
+        cancelledAt: expect.any(Date) as unknown,
+        cancellationReason: 'Auto-renew was turned off before this month was due.',
+        cancelledByName: null,
+      });
 
       const on = await service.setParkingPassAutoRenew(sold.id, { autoRenew: true }, SOLD_ON);
       expect(on.openBills).toEqual([expect.objectContaining({ billingPeriod: '2026-03-11', needsReview: false })]);
@@ -336,14 +365,17 @@ describe('parking pass billing', () => {
       expect(mockLedger.openPassBills(sold.id)).toHaveLength(0);
     });
 
-    it('cancels the unpaid bill when the pass ends, and records which bills it touched', async () => {
+    it('cancels the bill for a month that has not started when the pass ends, and records which bills it touched', async () => {
       const sold = await sellLinked();
       const [first] = mockLedger.passBills(sold.id);
 
       const ended = await passes().endParkingPass(admin, sold.id, { reason: 'Moved out' }, SOLD_ON);
 
       expect(ended.openBills).toEqual([]);
-      expect(mockLedger.passBills(sold.id)).toHaveLength(0);
+      expect(first).toMatchObject({
+        status: BillStatus.CANCELLED,
+        cancellationReason: 'The parking pass ended before this month started.',
+      });
       expect(audit.record).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({
@@ -391,7 +423,10 @@ describe('parking pass billing', () => {
       const renewed = await passes().renewParkingPass(admin, sold.id, {}, day('2026-03-01'));
 
       expect(renewed.paidUntil).toBe('2026-04-10');
-      expect(mockLedger.bills.find((bill) => bill.id === first.id)).toBeUndefined();
+      expect(first).toMatchObject({
+        status: BillStatus.CANCELLED,
+        cancellationReason: 'This month was paid at the counter.',
+      });
       expect(renewed.openBills).toEqual([expect.objectContaining({ billingPeriod: '2026-04-11', dueDate: '2026-04-10' })]);
     });
 
@@ -497,13 +532,7 @@ describe('parking pass billing', () => {
     });
 
     it('lets an edit resend a pass bill’s own type, but never change it', async () => {
-      const bills = new BillsService(
-        tenant(),
-        storage as unknown as R2StorageService,
-        propertyScopeServiceFor(),
-        {} as PrismaService,
-        audit as unknown as AuditEventsService,
-      );
+      const bills = billsService();
       const sold = await sellLinked();
       const [first] = mockLedger.passBills(sold.id);
 
@@ -514,23 +543,230 @@ describe('parking pass billing', () => {
       expect(first.type).toBe(BillType.PARKING_PASS);
     });
 
-    it('will not delete the waiting bill of an auto-renew pass, but deletes a hand-raised one', async () => {
-      const bills = new BillsService(
-        tenant(),
-        storage as unknown as R2StorageService,
-        propertyScopeServiceFor(),
-        {} as PrismaService,
-        audit as unknown as AuditEventsService,
-      );
+    it('will not cancel the waiting bill of an auto-renew pass, but cancels a hand-raised one', async () => {
+      const bills = billsService();
       const sold = await sellLinked();
       const [first] = mockLedger.passBills(sold.id);
 
-      await expect(bills.deleteBill(first.id)).rejects.toBeInstanceOf(ConflictException);
+      await expect(bills.cancelBill(first.id, { reason: 'Not needed' })).rejects.toBeInstanceOf(ConflictException);
+      expect(first.status).toBe(BillStatus.UNPAID);
 
       await passes().setParkingPassAutoRenew(sold.id, { autoRenew: false }, SOLD_ON);
       const billed = await passes().createParkingPassBill(sold.id, SOLD_ON);
-      await bills.deleteBill(billed.openBills[0].id);
-      expect(mockLedger.passBills(sold.id)).toHaveLength(0);
+      await bills.cancelBill(billed.openBills[0].id, { reason: 'Not needed' });
+      expect(mockLedger.openPassBills(sold.id)).toHaveLength(0);
+
+      // The cancelled bill stays on record and its month is free for a replacement.
+      const again = await passes().createParkingPassBill(sold.id, SOLD_ON);
+      expect(again.openBills).toEqual([expect.objectContaining({ billingPeriod: '2026-03-11' })]);
+      expect(mockLedger.cancelledPassBills(sold.id)).toHaveLength(2);
+    });
+  });
+
+  describe('unpaid months', () => {
+    it('bills every month that comes due while the earlier ones stay unpaid', async () => {
+      const sold = await sellLinked();
+
+      await catchUp(sold.id, '2026-05-10');
+
+      expect(mockLedger.openPassBills(sold.id)).toEqual([
+        expect.objectContaining({ billingPeriod: day('2026-03-11'), dueDate: day('2026-03-10') }),
+        expect.objectContaining({ billingPeriod: day('2026-04-11'), dueDate: day('2026-04-10') }),
+        expect.objectContaining({ billingPeriod: day('2026-05-11'), dueDate: day('2026-05-10') }),
+      ]);
+    });
+
+    it('raises a month on its due date and not before, and never twice', async () => {
+      const sold = await sellLinked();
+
+      await catchUp(sold.id, '2026-04-09');
+      expect(mockLedger.openPassBills(sold.id)).toHaveLength(1);
+      await catchUp(sold.id, '2026-04-10');
+      await catchUp(sold.id, '2026-04-10');
+
+      expect(periods(mockLedger.openPassBills(sold.id))).toEqual(['2026-03-11', '2026-04-11']);
+    });
+
+    it('backfills a pass that is behind with no bill at all', async () => {
+      const sold = await sellLinked();
+      mockLedger.bills = [];
+
+      await catchUp(sold.id, '2026-05-20');
+
+      expect(periods(mockLedger.openPassBills(sold.id))).toEqual(['2026-03-11', '2026-04-11', '2026-05-11']);
+    });
+
+    it('keeps the month ends of a pass sold on the 31st', async () => {
+      const sold = await passes().sellParkingPass(
+        admin,
+        { propertyId: PROPERTY_ID, vehicleTypeId: CAR_ID, plate: 'ABC-123', leaseId: 'lease-1' },
+        day('2026-01-31'),
+      );
+
+      await catchUp(sold.id, '2026-04-30');
+
+      expect(periods(mockLedger.openPassBills(sold.id))).toEqual(['2026-03-01', '2026-04-01', '2026-05-01']);
+    });
+
+    it('does not move later months when staff edit a due date', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+      await billsService().updateBill(first.id, { dueDate: '2026-03-25' });
+
+      await catchUp(sold.id, '2026-04-10');
+
+      expect(periods(mockLedger.openPassBills(sold.id))).toEqual(['2026-03-11', '2026-04-11']);
+    });
+
+    it('stops at the end of the linked lease', async () => {
+      mockLedger.addLease('lease-short', 'resident-2', day('2026-04-20'));
+      const sold = await sellLinked('ABC-123', { leaseId: 'lease-short' });
+
+      await catchUp(sold.id, '2026-06-20');
+
+      expect(periods(mockLedger.openPassBills(sold.id))).toEqual(['2026-03-11', '2026-04-11']);
+    });
+
+    it('raises no due months for an unlinked pass', async () => {
+      const sold = await passes().sellParkingPass(
+        admin,
+        { propertyId: PROPERTY_ID, vehicleTypeId: CAR_ID, plate: 'WALK-1', holderName: 'Visitor' },
+        SOLD_ON,
+      );
+
+      await catchUp(sold.id, '2026-06-20');
+
+      expect(mockLedger.bills).toHaveLength(0);
+    });
+
+    it('buys the bill’s own month when an earlier one is paid late, and keeps the later ones owed', async () => {
+      const sold = await sellLinked();
+      await catchUp(sold.id, '2026-05-20');
+      const [march, april, may] = mockLedger.openPassBills(sold.id);
+
+      await payBill(april.id, '2026-05-21');
+      expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-05-10'));
+      await payBill(march.id, '2026-05-22');
+
+      expect(mockLedger.passPayments.find((row) => row.billId === march.id)).toMatchObject({
+        periodStart: day('2026-03-11'),
+        periodEnd: day('2026-04-10'),
+      });
+      expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-05-10'));
+      expect(mockLedger.openPassBills(sold.id).map((bill) => bill.id)).toEqual([may.id]);
+    });
+
+    it('cancels an earlier unpaid month without raising it again, and refuses the one that keeps it renewing', async () => {
+      const sold = await sellLinked();
+      await catchUp(sold.id, '2026-05-20');
+      const [march, april, may] = mockLedger.openPassBills(sold.id);
+
+      await billsService().cancelBill(march.id, { reason: 'Away that month' });
+      await expect(billsService().cancelBill(may.id, { reason: 'Away that month' })).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      await catchUp(sold.id, '2026-05-21');
+
+      expect(mockLedger.openPassBills(sold.id).map((bill) => bill.id)).toEqual([april.id, may.id]);
+    });
+
+    it('keeps months that already started owed when the pass ends, and raises none after', async () => {
+      const sold = await sellLinked();
+      await catchUp(sold.id, '2026-05-20');
+      clockTo('2026-05-20');
+
+      const ended = await passes().endParkingPass(admin, sold.id, { reason: 'Moved out' }, day('2026-05-20'));
+      await catchUp(sold.id, '2026-08-20');
+
+      expect(ended.openBills.map((bill) => [bill.billingPeriod, bill.needsReview])).toEqual([
+        ['2026-03-11', false],
+        ['2026-04-11', false],
+        ['2026-05-11', false],
+      ]);
+      expect(mockLedger.openPassBills(sold.id)).toHaveLength(3);
+      expect(mockLedger.cancelledPassBills(sold.id)).toHaveLength(0);
+    });
+
+    it('bills months that came due before the pass ended when the daily run had not', async () => {
+      const sold = await sellLinked();
+
+      await passes().endParkingPass(admin, sold.id, { reason: 'Moved out' }, day('2026-04-20'));
+
+      expect(periods(mockLedger.openPassBills(sold.id))).toEqual(['2026-03-11', '2026-04-11']);
+    });
+
+    it('cancels only the month a counter renewal paid', async () => {
+      const sold = await sellLinked();
+      await catchUp(sold.id, '2026-05-20');
+
+      const renewed = await passes().renewParkingPass(admin, sold.id, {}, day('2026-05-20'));
+
+      expect(renewed.paidUntil).toBe('2026-06-20');
+      expect(periods(mockLedger.openPassBills(sold.id))).toEqual(['2026-03-11', '2026-04-11', '2026-06-21']);
+      expect(mockLedger.cancelledPassBills(sold.id)).toEqual([
+        expect.objectContaining({
+          billingPeriod: day('2026-05-11'),
+          cancellationReason: 'This month was paid at the counter.',
+        }),
+      ]);
+      expect(mockLedger.auditEvents).toEqual([
+        expect.objectContaining({
+          action: AuditAction.BILL_CANCELLED,
+          actorUserId: null,
+          after: expect.objectContaining({
+            tenant: 'Ada Santos',
+            unit: '101',
+            dueDate: '2026-05-10',
+            reason: 'This month was paid at the counter.',
+          }) as unknown,
+        }),
+      ]);
+    });
+
+    it('keeps due months owed when auto-renew goes off, and skips the months it was off for', async () => {
+      const service = passes();
+      const sold = await sellLinked();
+      await catchUp(sold.id, '2026-04-20');
+
+      const off = await service.setParkingPassAutoRenew(sold.id, { autoRenew: false }, day('2026-04-20'));
+      expect(off.openBills.map((bill) => bill.billingPeriod)).toEqual(['2026-03-11', '2026-04-11']);
+      expect(off.openBills.every((bill) => !bill.needsReview)).toBe(true);
+      await catchUp(sold.id, '2026-07-20');
+      expect(mockLedger.openPassBills(sold.id)).toHaveLength(2);
+
+      await service.setParkingPassAutoRenew(sold.id, { autoRenew: true }, day('2026-07-20'));
+      await catchUp(sold.id, '2026-07-21');
+      expect(periods(mockLedger.openPassBills(sold.id))).toEqual(['2026-03-11', '2026-04-11', '2026-07-11']);
+    });
+
+    it('extends the pass when a bill for a month the counter already sold is paid anyway', async () => {
+      const sold = await sellLinked();
+      const [first] = mockLedger.passBills(sold.id);
+      await payBill(first.id, '2026-02-20', 500);
+      await passes().renewParkingPass(admin, sold.id, {}, day('2026-03-01'));
+
+      await payBill(first.id, '2026-03-02', 1000);
+
+      expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-05-10'));
+      expect(periods(mockLedger.openPassBills(sold.id))).toEqual(['2026-05-11']);
+      expect(mockLedger.cancelledPassBills(sold.id)).toEqual([
+        expect.objectContaining({
+          billingPeriod: day('2026-04-11'),
+          cancellationReason: 'This month was paid through another parking pass bill.',
+        }),
+      ]);
+    });
+
+    it('keeps later due months owed when an earlier payment is voided', async () => {
+      const sold = await sellLinked();
+      await catchUp(sold.id, '2026-04-20');
+      const [march, april] = mockLedger.openPassBills(sold.id);
+      const payment = await payBill(march.id, '2026-04-21');
+
+      await payments().voidPayment(payment.id, { reason: 'Bounced' }, 'user-1');
+
+      expect(mockLedger.pass(sold.id).paidUntil).toEqual(day('2026-03-10'));
+      expect(mockLedger.openPassBills(sold.id).map((bill) => bill.id)).toEqual([march.id, april.id]);
     });
   });
 });

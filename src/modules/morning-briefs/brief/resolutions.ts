@@ -7,6 +7,11 @@ import type { ResolvedItem } from './brief-content';
 /** What a resolved item says when its record is gone or reads no differently. */
 export const NO_LONGER_LISTED = 'No longer needs attention.';
 
+const BILL_OUTCOME: Partial<Record<BillStatus, string>> = {
+  [BillStatus.PAID]: 'Paid.',
+  [BillStatus.CANCELLED]: 'Cancelled.',
+};
+
 const SUBMISSION_OUTCOME: Partial<Record<PaymentSubmissionStatus, string>> = {
   [PaymentSubmissionStatus.APPROVED]: 'Approved.',
   [PaymentSubmissionStatus.REJECTED]: 'Rejected.',
@@ -43,7 +48,7 @@ export async function describeResolutions(
   ]);
 
   const outcomes = new Map<string, string | undefined>([
-    ...bills.map((bill) => [bill.id, bill.status === BillStatus.PAID ? 'Paid.' : undefined] as const),
+    ...bills.map((bill) => [bill.id, BILL_OUTCOME[bill.status]] as const),
     ...submissions.map((submission) => [submission.id, SUBMISSION_OUTCOME[submission.status]] as const),
     ...workOrders.map((request) => [request.id, WORK_ORDER_OUTCOME[request.status]] as const),
     ...shifts.map((shift) => [shift.id, shift.status === ParkingShiftStatus.CONFIRMED ? 'Verified.' : undefined] as const),

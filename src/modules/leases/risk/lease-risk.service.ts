@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { BillStatus, BillType, Prisma } from '@prisma/client';
 
+import { NOT_CANCELLED } from '../../bills/bill-cancellation';
 import { CONFIRMED_PAYMENT_WHERE } from '../../bills/confirmed-payment.const';
 import { dateOnlyToday, daysBetweenUtc } from '../../../common/utils/date.util';
 import { PropertyScope } from '../../../core/auth/property-scope';
@@ -136,7 +137,7 @@ export class LeaseRiskService {
 
   private async readRentHistory(residentId: string, scope: PropertyScope): Promise<RentEvent[]> {
     const bills = await this.tenantPrisma.client.bill.findMany({
-      where: scope.billWhere({ residentId, type: BillType.RENT }),
+      where: scope.billWhere({ residentId, type: BillType.RENT, ...NOT_CANCELLED }),
       orderBy: { dueDate: 'desc' },
       take: RENT_HISTORY_LIMIT,
       select: {
@@ -158,6 +159,7 @@ export class LeaseRiskService {
         residentId,
         type: { in: [BillType.ELECTRICITY, BillType.WATER] },
         utilityDetail: { not: Prisma.DbNull },
+        ...NOT_CANCELLED,
       }),
       orderBy: { dueDate: 'desc' },
       take: CONSUMPTION_HISTORY_LIMIT,

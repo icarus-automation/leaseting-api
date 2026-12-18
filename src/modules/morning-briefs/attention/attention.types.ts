@@ -10,7 +10,8 @@ export type AttentionKind =
   | 'payment_review'
   | 'work_order'
   | 'lease_ending'
-  | 'parking_shift';
+  | 'parking_shift'
+  | 'bill_cancelled';
 
 /** The record an item opens. The client links it only when the viewer may open that record. */
 export type AttentionLinkType = 'bill' | 'payment_submission' | 'work_order' | 'lease' | 'parking_shift';
@@ -68,6 +69,20 @@ export type AttentionFacts =
       daysLeft: number;
     }
   | {
+      kind: 'bill_cancelled';
+      billLabel: string;
+      unitNo: string;
+      residentName: string;
+      amount: string;
+      dueDate: string;
+      /** The organization's local day it was cancelled. */
+      cancelledOn: string;
+      daysAgo: number;
+      reason: string;
+      /** The person who cancelled it, or "Parking pass billing" when the pass cancelled a month itself. */
+      cancelledBy: string;
+    }
+  | {
       kind: 'parking_shift';
       terminalName: string;
       attendantName: string;
@@ -101,6 +116,8 @@ export interface AttentionCounts {
   workOrders: number;
   leasesEnding: number;
   parkingShifts: number;
+  /** Bills cancelled in the last RECENT_CANCELLATION_DAYS days, by staff or by parking pass billing. */
+  cancelledBills: number;
   vacantUnits: number;
   totalUnits: number;
 }

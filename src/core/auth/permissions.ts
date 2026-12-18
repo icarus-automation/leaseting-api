@@ -17,7 +17,7 @@ export const PERMISSION_STATEMENT = {
   property_types: ['manage'],
   residents: ['view', 'manage', 'manage_access', 'view_documents'],
   leases: ['view', 'manage'],
-  bills: ['view', 'manage'],
+  bills: ['view', 'manage', 'cancel'],
   soa: ['view', 'manage'],
   billing_setup: ['manage'],
   payments: ['view', 'record', 'void'],
@@ -187,7 +187,15 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
     group: 'billing',
     label: 'Manage bills',
     description:
-      'Create, edit, and delete bills, scan bill photos, text payment reminders, and run rent, late fee, and utility billing.',
+      'Create and edit bills, scan bill photos, text payment reminders, and run rent, late fee, and utility billing.',
+    scopable: true,
+    grantable: true,
+  },
+  'bills:cancel': {
+    group: 'billing',
+    label: 'Cancel bills',
+    description:
+      'Cancel an unpaid bill with a reason. It stays on record as cancelled, with who cancelled it and when, and is no longer owed.',
     scopable: true,
     grantable: true,
   },

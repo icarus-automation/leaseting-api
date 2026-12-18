@@ -4,10 +4,10 @@ import { dateOnlyToday } from '../../../common/utils/date.util';
 import type { PropertyScope } from '../../../core/auth/property-scope';
 import { fetchOutstandingBills } from '../../reports/receivables.query';
 import { toNumber } from './dataset-format.util';
-import { SCOPE_PHRASE, archivedFilter, defineDataset, scopeSchema } from './dataset.types';
+import { SCOPE_PHRASE, archivedFilter, defineDataset, idSchema, scopeSchema } from './dataset.types';
 import { propertyEntity, withEntities } from './kit-entity';
 
-const params = z.object({ scope: scopeSchema });
+const params = z.object({ scope: scopeSchema, propertyId: idSchema });
 
 export const propertiesDataset = defineDataset({
   id: 'properties',
@@ -16,7 +16,7 @@ export const propertiesDataset = defineDataset({
     'The portfolio one row per property: address, unit count, how many are occupied or ' +
     'vacant, occupancy rate, monthly rent roll and total outstanding. Use for portfolio ' +
     'summaries, occupancy overviews, owner reports, "how are my properties doing".',
-  paramsDoc: 'scope (active | archived | all)',
+  paramsDoc: 'scope (active | archived | all), property (property name)',
   params,
   columns: [
     { id: 'name', header: 'Property', kind: 'text' },
@@ -31,7 +31,8 @@ export const propertiesDataset = defineDataset({
     { id: 'openBalance', header: 'Outstanding', kind: 'money' },
     { id: 'status', header: 'Status', kind: 'text' },
   ],
-  describe: (filters) => ['one row per property', SCOPE_PHRASE[filters.scope]],
+  describe: (filters) =>
+    filters.propertyId ? ['one property', SCOPE_PHRASE[filters.scope]] : ['one row per property', SCOPE_PHRASE[filters.scope]],
 
   defaultColumns: [
     'name',
@@ -47,7 +48,11 @@ export const propertiesDataset = defineDataset({
     const today = dateOnlyToday();
 
     const properties = await client.property.findMany({
-      where: propertyScope.propertyWhere({ organizationId, ...archivedFilter(filters.scope) }),
+      where: propertyScope.propertyWhere({
+        organizationId,
+        ...archivedFilter(filters.scope),
+        ...(filters.propertyId ? { id: filters.propertyId } : {}),
+      }),
       orderBy: { name: 'asc' },
       take: limit,
       select: {

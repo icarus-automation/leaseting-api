@@ -75,7 +75,8 @@ describe('CalendarService', () => {
     } });
     expect(client.bill.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: {
-        organizationId: 'org-1', dueDate: { gte: new Date(range.start), lt: new Date(range.end) },
+        organizationId: 'org-1', status: { not: 'CANCELLED' },
+        dueDate: { gte: new Date(range.start), lt: new Date(range.end) },
         OR: [
           { lease: { unit: { propertyId: 'property-1' } } },
           { ownership: { unit: { propertyId: 'property-1' } } },
@@ -96,7 +97,10 @@ describe('CalendarService', () => {
   it('reads every bill due in the range, not only lease bills, when no property is picked', async () => {
     await service.getEvents(range);
     expect(client.bill.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { organizationId: 'org-1', dueDate: { gte: new Date(range.start), lt: new Date(range.end) } },
+      where: {
+        organizationId: 'org-1', status: { not: 'CANCELLED' },
+        dueDate: { gte: new Date(range.start), lt: new Date(range.end) },
+      },
     }));
   });
 

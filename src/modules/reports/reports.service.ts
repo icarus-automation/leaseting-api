@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { BillStatus, Prisma } from '@prisma/client';
 
+import { NOT_CANCELLED } from '../bills/bill-cancellation';
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT, CONFIRMED_PAYMENT_WHERE } from '../bills/confirmed-payment.const';
 
@@ -168,6 +169,7 @@ export class ReportsService {
         dueDate: { gte: from, lte: to },
         // Deposits are a liability the lease holds, never revenue. They stay on Bills and AR.
         isDeposit: false,
+        ...NOT_CANCELLED,
         ...(propertyId ? billSourceUnitWhere({ propertyId }) : {}),
       }),
       select: {

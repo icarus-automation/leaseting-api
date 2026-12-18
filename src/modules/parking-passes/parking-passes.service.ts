@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { AuditAction, AuditTargetType, BillStatus, PaymentMethod, Prisma } from '@prisma/client';
 
-import { dateOnlyToday } from '../../common/utils/date.util';
+import { dateOnlyToday, manilaDay } from '../../common/utils/date.util';
 import { normalizePersonName } from '../../common/utils/person-name.util';
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { Audience } from '../../core/auth/organization-roles';
@@ -436,9 +436,9 @@ export class ParkingPassesService {
   }
 
   /**
-   * Adds a month from the paid-through date read under the pass lock. A waiting bill for
-   * the month this covers is cancelled (or kept for review when it has payments), and the
-   * following month is billed when auto-renew is on.
+   * Adds a month from the paid-through date read under the pass lock. Only the bill for
+   * the month this pays is cancelled (or kept for review when it has payments); earlier
+   * unpaid months stay owed. The following month is billed when auto-renew is on.
    */
   async renewParkingPass(
     actor: PassActor,
@@ -457,6 +457,8 @@ export class ParkingPassesService {
       await lockParkingPass(tx, pass.id);
       const current = await findBillingPass(tx, pass.id);
       if (current.endedAt) throw new ConflictException(PASS_ENDED);
+      // Months that came due before this payment are billed first, so they stay owed.
+      await syncParkingPassBills(tx, pass.id, today);
       const anchorDay = await findPassAnchorDay(tx, pass.id, current.paidUntil);
       const period = renewedPassPeriod({ paidUntil: current.paidUntil, anchorDay }, today, graceDays);
       await tx.parkingPassPayment.create({
@@ -472,7 +474,7 @@ export class ParkingPassesService {
         },
       });
       await tx.parkingPass.update({ where: { id: pass.id }, data: { paidUntil: period.periodEnd } });
-      await syncParkingPassBills(tx, pass.id, today);
+      await syncParkingPassBills(tx, pass.id, today, { kind: 'paid-at-counter', periodStart: period.periodStart });
       return tx.parkingPass.findUniqueOrThrow({ where: { id: pass.id }, include: passInclude });
     });
     return toPassResponse(updated, today);
@@ -580,8 +582,10 @@ export class ParkingPassesService {
   }
 
   /**
-   * Ending unlinks the pass's card, so the card can go on another pass, and cancels its
-   * unpaid bills. One with payments or a submission stays open for review.
+   * Ending unlinks the pass's card, so the card can go on another pass, and stops future
+   * months: an unpaid bill for a month starting after today is cancelled, or stays open
+   * for review when it has payments or a submission. Unpaid months that already started
+   * stay owed.
    */
   async endParkingPass(actor: PassActor, id: string, body: EndParkingPassDTO, today = dateOnlyToday()): Promise<ParkingPassResponse> {
     const pass = await this.requirePass(id);
@@ -596,7 +600,7 @@ export class ParkingPassesService {
         where: { id: pass.id },
         data: { endedAt, endReason: reason, endedById: actor.id, cardUid: null },
       });
-      const bills = await syncParkingPassBills(tx, pass.id, today);
+      const bills = await syncParkingPassBills(tx, pass.id, today, { kind: 'ended' });
       await this.audit.record(tx, {
         organizationId: this.tenantPrisma.organizationId,
         action: AuditAction.PARKING_PASS_ENDED,
@@ -616,8 +620,10 @@ export class ParkingPassesService {
   }
 
   /**
-   * Turning auto-renew on bills the next month now. Turning it off cancels the unpaid
-   * bill; one with payments or a submission stays open and reads as needing review.
+   * Turning auto-renew on bills the current or next month now, but not the months it was
+   * off for. Turning it off cancels the next month's bill if it is not due yet; one with
+   * payments or a submission stays open and reads as needing review. Unpaid months
+   * already due stay owed.
    */
   async setParkingPassAutoRenew(
     id: string,
@@ -632,7 +638,13 @@ export class ParkingPassesService {
       if (current.endedAt) throw new ConflictException(PASS_ENDED);
       if (body.autoRenew) await assertPassBillable(tx, current, today);
       await tx.parkingPass.update({ where: { id: pass.id }, data: { autoRenew: body.autoRenew } });
-      await syncParkingPassBills(tx, pass.id, today, { cancelCurrent: current.autoRenew && !body.autoRenew });
+      const changed = current.autoRenew !== body.autoRenew;
+      await syncParkingPassBills(
+        tx,
+        pass.id,
+        today,
+        changed ? { kind: body.autoRenew ? 'auto-renew-on' : 'auto-renew-off' } : undefined,
+      );
       return tx.parkingPass.findUniqueOrThrow({ where: { id: pass.id }, include: passInclude });
     });
     return toPassResponse(updated, today);
@@ -920,18 +932,24 @@ function toPassResponse(row: PassRow, today: Date): ParkingPassResponse {
         })),
       };
     }),
-    openBills: row.bills.map((bill) => toPassBillResponse(bill, row)),
+    openBills: row.bills.map((bill) => toPassBillResponse(bill, row, today)),
   };
 }
 
-function toPassBillResponse(bill: PassRow['bills'][number], pass: PassRow): ParkingPassBillResponse {
+function toPassBillResponse(bill: PassRow['bills'][number], pass: PassRow, today: Date): ParkingPassBillResponse {
   const paid = bill.payments
     .filter((payment) => payment.voidedAt === null)
     .reduce((sum, payment) => sum.add(payment.amount), ZERO);
   const balance = bill.amount.minus(paid);
   const reviewReason = passBillReviewReason(
-    { billingPeriod: bill.billingPeriod, hasActivity: bill.payments.length > 0 || bill._count.submissions > 0 },
-    pass,
+    {
+      id: bill.id,
+      billingPeriod: bill.billingPeriod ?? bill.dueDate,
+      dueDate: bill.dueDate,
+      hasActivity: bill.payments.length > 0 || bill._count.submissions > 0,
+    },
+    { endDay: pass.endedAt && manilaDay(pass.endedAt), autoRenew: pass.autoRenew, paid: pass.payments },
+    today,
   );
   return {
     id: bill.id,

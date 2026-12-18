@@ -27,8 +27,8 @@ export interface GridQueryResult {
   source: QuerySource;
 }
 
-const MAX_OUTPUT_TOKENS = 400;
-const TIMEOUT_MS = 6_000;
+/** A search box answer: short, but long enough for a model that thinks before it replies. */
+const TIMEOUT_MS = 20_000;
 
 const MAX_REFERENCE_PROPERTIES = 500;
 const MAX_REFERENCE_CHARGES = 500;
@@ -80,7 +80,6 @@ export class KitQueryService {
       system: filterPrompt(grammar, iso(today)),
       messages: [{ role: 'user', content: text }],
       schema: grammar.schema,
-      maxOutputTokens: MAX_OUTPUT_TOKENS,
       timeoutMs: TIMEOUT_MS,
       temperature: 0,
       describe: (value) => `${grammar.id}: ${JSON.stringify(value)}`,

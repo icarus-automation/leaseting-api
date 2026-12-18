@@ -43,7 +43,7 @@ export const paymentsDataset = defineDataset({
     'a deposit applied to a bill shows here with method DEPOSIT. Parking gate fees are not here: ' +
     'use the parking_ datasets for parking money.',
   paramsDoc:
-    'from and to (yyyy-mm-dd, defaults to the last 90 days), propertyId, search (tenant name), ' +
+    'from and to (yyyy-mm-dd, defaults to the last 90 days), property (property name), search (tenant name), ' +
     `method (${Object.values(PaymentMethod).join(' | ')})`,
   byResident: true,
   params,

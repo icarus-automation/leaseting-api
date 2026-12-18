@@ -1,10 +1,13 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { BillStatus, BillType, PricingBasis, Prisma } from '@prisma/client';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { BillsService } from './bills.service';
+import { CancelBillDTO } from './dto/cancel-bill.dto';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('BillsService', () => {
@@ -14,13 +17,18 @@ describe('BillsService', () => {
     bill: {
       create: jest.fn(),
       findFirst: jest.fn(),
+      findUnique: jest.fn(),
+      findUniqueOrThrow: jest.fn(),
       findFirstOrThrow: jest.fn(),
       findMany: jest.fn(),
       count: jest.fn(),
       update: jest.fn(),
-      delete: jest.fn(),
+      updateMany: jest.fn(),
     },
     payment: { count: jest.fn(), aggregate: jest.fn() },
+    paymentSubmission: { count: jest.fn() },
+    parkingPass: { findFirst: jest.fn() },
+    auditEvent: { create: jest.fn() },
     kitEvent: { updateMany: jest.fn() },
     chargeItem: { findFirst: jest.fn() },
   };
@@ -63,7 +71,8 @@ describe('BillsService', () => {
 
       const where = (client.bill.findMany.mock.lastCall as [{ where: Prisma.BillWhereInput }])[0].where;
       expect(where).not.toHaveProperty('dueDate');
-      expect(where).not.toHaveProperty('status');
+      // Only the default that leaves cancelled bills out, never UNPAID.
+      expect(where.status).toEqual({ not: BillStatus.CANCELLED });
       const [late, fees] = ((where.AND as Prisma.BillWhereInput[])[0].AND as { OR: object[] }[]).map((term) => term.OR);
       expect(late).toEqual(expect.arrayContaining(labelTerm('late', [])));
       expect(fees).toEqual(expect.arrayContaining(labelTerm('fee', [])));
@@ -133,6 +142,10 @@ describe('BillsService', () => {
     billingPeriod: new Date('2026-11-01'),
     chargeName: null,
     sourceRentBillId: null,
+    cancelledAt: null,
+    cancellationReason: null,
+    cancelledByUserId: null,
+    cancelledByName: null,
     organizationId: 'org-1',
     residentId: 'resident-1',
     leaseId: 'lease-1',
@@ -146,12 +159,12 @@ describe('BillsService', () => {
     },
   };
   const STAFF_BILL_KEYS = [
-    'amount', 'balance', 'billingPeriod', 'chargeName', 'createdAt', 'dueDate', 'id', 'label', 'lease', 'leaseId',
+    'amount', 'balance', 'billingPeriod', 'cancellationReason', 'cancelledAt', 'cancelledByName', 'chargeName', 'createdAt', 'dueDate', 'id', 'label', 'lease', 'leaseId',
     'notes', 'organizationId', 'paidAmount', 'paidAt', 'sourceRentBillId', 'status', 'type', 'updatedAt', 'utilityDetail',
   ];
 
   describe('staff bill response shape', () => {
-    it('keeps GET /bills rows to the fields they had before bills carried a resident', async () => {
+    it('keeps GET /bills rows to the billing fields, without the resident or who cancelled it by id', async () => {
       client.bill.findMany.mockResolvedValue([listRow]);
       client.bill.count.mockResolvedValue(1);
 
@@ -406,54 +419,138 @@ describe('BillsService', () => {
     });
   });
 
-  describe('deleteBill', () => {
-    it('rejects deleting paid bills', async () => {
-      client.bill.findFirst.mockResolvedValue(paidBill);
-
-      await expect(service.deleteBill('bill-1')).rejects.toBeInstanceOf(ConflictException);
-      expect(client.bill.delete).not.toHaveBeenCalled();
-    });
-
-    it('rejects deleting bills with recorded payments', async () => {
-      client.bill.findFirst.mockResolvedValue(partiallyPaidBill);
-      client.payment.count.mockResolvedValue(1);
-
-      await expect(service.deleteBill('bill-1')).rejects.toBeInstanceOf(ConflictException);
-      expect(client.bill.delete).not.toHaveBeenCalled();
-    });
-
-    it('rejects deleting a posted late fee', async () => {
-      client.bill.findFirst.mockResolvedValue({
-        id: 'fee-1',
-        status: BillStatus.UNPAID,
-        amount,
-        payments: [],
-        sourceRentBillId: 'rent-1',
-        lateFeeBill: null,
-        lease: billLease,
+  describe('cancelBill', () => {
+    const actor = { id: 'user-1', name: 'Ada Admin', email: 'ada@example.com' };
+    const cancelRow = {
+      id: 'bill-1',
+      organizationId: 'org-1',
+      type: BillType.RENT,
+      chargeName: null,
+      amount,
+      dueDate: new Date('2026-11-05'),
+      status: BillStatus.UNPAID,
+      sourceRentBillId: null,
+      lateFeeBill: null,
+      parkingPassId: null,
+      billingPeriod: new Date('2026-11-01'),
+      resident: { firstName: 'Maria', lastName: 'Santos' },
+      lease: { unit: { unitNo: '102', propertyId: 'property-1' } },
+      ownership: null,
+      _count: { payments: 0 },
+    };
+    const cancel = (row: Record<string, unknown> = {}, pendingProofs = 0) => {
+      client.bill.findFirst.mockResolvedValue({ id: 'bill-1', lease: billLease });
+      client.bill.findUniqueOrThrow.mockResolvedValue({ ...cancelRow, ...row });
+      client.paymentSubmission.count.mockResolvedValue(pendingProofs);
+      client.bill.updateMany.mockResolvedValue({ count: 1 });
+      client.bill.findFirstOrThrow.mockResolvedValue({
+        ...listRow,
+        status: BillStatus.CANCELLED,
+        cancelledAt: new Date('2026-11-02T02:00:00Z'),
+        cancellationReason: 'Billed the wrong unit',
+        cancelledByUserId: 'user-1',
+        cancelledByName: 'Ada Admin',
       });
-      client.payment.count.mockResolvedValue(0);
+      return service.cancelBill('bill-1', { reason: '  Billed the wrong unit ' }, actor);
+    };
 
-      await expect(service.deleteBill('fee-1')).rejects.toThrow('This late fee bill cannot be deleted');
-      expect(client.bill.delete).not.toHaveBeenCalled();
+    it('keeps the bill on record as cancelled, with the reason, who, and when', async () => {
+      const cancelled = await cancel();
+
+      const [[update]] = client.bill.updateMany.mock.calls as [[{ where: object; data: Record<string, unknown> }]];
+      expect(update.where).toEqual({ id: 'bill-1', status: BillStatus.UNPAID });
+      expect(update.data).toMatchObject({
+        status: BillStatus.CANCELLED,
+        cancellationReason: 'Billed the wrong unit',
+        cancelledByUserId: 'user-1',
+        cancelledByName: 'Ada Admin',
+      });
+      expect(update.data.cancelledAt).toBeInstanceOf(Date);
+      expect(cancelled).toMatchObject({
+        status: BillStatus.CANCELLED,
+        cancellationReason: 'Billed the wrong unit',
+        cancelledByName: 'Ada Admin',
+      });
+      expect(cancelled.balance.toFixed(2)).toBe('0.00');
+      expect(cancelled).not.toHaveProperty('cancelledByUserId');
     });
 
-    it('rejects deleting rent that already has a late fee', async () => {
-      client.bill.findFirst.mockResolvedValue({
-        id: 'rent-1',
-        status: BillStatus.UNPAID,
-        amount,
-        payments: [],
-        sourceRentBillId: null,
-        lateFeeBill: { id: 'fee-1' },
-        lease: billLease,
-      });
-      client.payment.count.mockResolvedValue(0);
+    it('names parking pass billing on a bill it cancelled itself, and nobody on an unpaid one', async () => {
+      client.bill.findMany.mockResolvedValue([
+        { ...listRow, status: BillStatus.CANCELLED, cancelledAt: new Date(), cancellationReason: 'This month was paid at the counter.' },
+        listRow,
+      ]);
+      client.bill.count.mockResolvedValue(2);
 
-      await expect(service.deleteBill('rent-1')).rejects.toThrow(
-        'This rent bill has a late fee and cannot be deleted',
-      );
-      expect(client.bill.delete).not.toHaveBeenCalled();
+      const { data } = await service.getAllBills({ page: 1, limit: 10 });
+
+      expect(data.map((bill) => bill.cancelledByName)).toEqual(['Parking pass billing', null]);
+    });
+
+    it('records the tenant, unit, due date, and reason in the audit log', async () => {
+      await cancel();
+
+      const [[{ data }]] = client.auditEvent.create.mock.calls as [[{ data: Record<string, unknown> }]];
+      expect(data).toMatchObject({
+        action: 'BILL_CANCELLED',
+        actorUserId: 'user-1',
+        propertyId: 'property-1',
+        after: {
+          status: 'Cancelled',
+          tenant: 'Maria Santos',
+          unit: '102',
+          dueDate: '2026-11-05',
+          reason: 'Billed the wrong unit',
+        },
+      });
+    });
+
+    it.each([
+      ['a paid bill', { status: BillStatus.PAID }, 'Cannot cancel a paid bill'],
+      ['a bill already cancelled', { status: BillStatus.CANCELLED }, 'already cancelled'],
+      ['a bill with payment history', { _count: { payments: 1 } }, 'payment history'],
+      ['a posted late fee', { sourceRentBillId: 'rent-1' }, 'This late fee bill cannot be cancelled'],
+      ['rent that has a late fee', { lateFeeBill: { id: 'fee-1' } }, 'This rent bill has a late fee'],
+    ])('refuses %s', async (_name, row, message) => {
+      const refusal = cancel(row);
+      await expect(refusal).rejects.toBeInstanceOf(ConflictException);
+      await expect(refusal).rejects.toThrow(message);
+      expect(client.bill.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('refuses a bill whose Residence Care proof awaits review', async () => {
+      await expect(cancel({}, 1)).rejects.toThrow('awaiting review');
+      expect(client.bill.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('requires a reason', async () => {
+      const errorsFor = async (body: object) =>
+        (await validate(plainToInstance(CancelBillDTO, body))).map((error) => error.property);
+
+      expect(await errorsFor({})).toEqual(['reason']);
+      expect(await errorsFor({ reason: '   ' })).toEqual(['reason']);
+      expect(await errorsFor({ reason: 'Billed twice' })).toEqual([]);
+      await expect(service.cancelBill('bill-1', { reason: '  ' }, actor)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('refuses any edit to a cancelled bill', async () => {
+      client.bill.findFirst.mockResolvedValue({ ...listRow, status: BillStatus.CANCELLED });
+
+      await expect(service.updateBill('bill-1', { notes: 'x' })).rejects.toBeInstanceOf(ConflictException);
+      expect(client.bill.update).not.toHaveBeenCalled();
+    });
+
+    it('lists cancelled bills only when asked for them or opened by id', async () => {
+      client.bill.findMany.mockResolvedValue([]);
+      client.bill.count.mockResolvedValue(0);
+      const whereFor = async (query: object) => {
+        await service.getAllBills({ page: 1, limit: 10, ...query });
+        return (client.bill.findMany.mock.lastCall as [{ where: Prisma.BillWhereInput }])[0].where.status;
+      };
+
+      expect(await whereFor({})).toEqual({ not: BillStatus.CANCELLED });
+      expect(await whereFor({ status: BillStatus.CANCELLED })).toBe(BillStatus.CANCELLED);
+      expect(await whereFor({ billId: 'bill-1' })).toBeUndefined();
     });
   });
 

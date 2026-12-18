@@ -106,9 +106,12 @@ export class PaymentRemindersService {
     const db = withTenantContext(this.prisma, organizationId);
     const bill = await db.bill.findUnique({
       where: { id: billId },
-      select: { ...REMINDER_BILL_SELECT, sourceRentBillId: true },
+      select: { ...REMINDER_BILL_SELECT, sourceRentBillId: true, status: true },
     });
     if (!bill) throw new NotFoundException('Bill not found');
+    if (bill.status === BillStatus.CANCELLED) {
+      throw new BadRequestException('This bill is cancelled, so there is nothing to chase.');
+    }
     if (bill.sourceRentBillId) {
       throw new BadRequestException('Late fees are not chased by SMS.');
     }

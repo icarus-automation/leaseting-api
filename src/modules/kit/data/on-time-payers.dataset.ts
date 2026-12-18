@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 
+import { NOT_CANCELLED } from '../../bills/bill-cancellation';
 import { billSourceUnit, billSourceUnitSelect } from '../../bills/bill-source';
 import { CONFIRMED_PAYMENT_WHERE } from '../../bills/confirmed-payment.const';
 import { fullName } from '../../reports/report-format.util';
@@ -34,7 +35,7 @@ export const onTimePayersDataset = defineDataset({
   summary:
     'Current tenants whose every bill due in each of the last three calendar months was fully ' +
     'paid on or before its due date. Use for "who pays on time" and reliable payer questions.',
-  paramsDoc: 'asOf (yyyy-mm-dd, defaults to today), propertyId',
+  paramsDoc: 'asOf (yyyy-mm-dd, defaults to today), property (property name)',
   params,
   columns: [
     { id: 'residentName', header: 'Tenant', kind: 'text' },
@@ -75,6 +76,7 @@ export const onTimePayersDataset = defineDataset({
       where: propertyScope.billWhere({
         organizationId,
         dueDate: { gte: periodFrom, lte: asOf },
+        ...NOT_CANCELLED,
         // The cohort is tenants: bills under a lease still in force on asOf.
         lease: {
           terminatedAt: null,

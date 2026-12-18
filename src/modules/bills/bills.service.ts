@@ -1,5 +1,14 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { AuditAction, AuditTargetType, BillStatus, BillType, ChargeItem, PricingBasis, Prisma } from '@prisma/client';
+import {
+  AuditAction,
+  AuditTargetType,
+  BillStatus,
+  BillType,
+  ChargeItem,
+  PaymentSubmissionStatus,
+  PricingBasis,
+  Prisma,
+} from '@prisma/client';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -12,6 +21,8 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
+import { CANCELLED_BILL_REFUSAL, NOT_CANCELLED, SYSTEM_CANCELLER, cancelBillRecord } from './bill-cancellation';
+import { CancelBillDTO } from './dto/cancel-bill.dto';
 import { CreateBillDTO } from './dto/create-bill.dto';
 import { FilterBillsDTO } from './dto/filter-bills.dto';
 import { UpdateBillDTO } from './dto/update-bill.dto';
@@ -29,6 +40,7 @@ import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from './confirmed-payment.const';
 import {
   PAYMENT_DESTINATION_INCLUDE,
   PaymentResponse,
+  assertBillNotCancelled,
   lockBill,
   recomputeBillSettlement,
   sumConfirmedPayments,
@@ -42,7 +54,7 @@ import {
 } from './utility-detail.util';
 import { toLeaseRentWire, type LeaseRentWire } from '../properties/rent-pricing';
 import { assertLeaseBillsType, assertOwnershipBillsType } from '../leases/lease-utility-billing.util';
-import { passBillTerms } from '../parking-passes/parking-pass.util';
+import { utcDay } from '../parking-passes/parking-pass.util';
 
 export interface BillResponse {
   id: string;
@@ -63,7 +75,13 @@ export interface BillResponse {
   isDeposit: boolean;
   label: string;
   paidAmount: Prisma.Decimal;
+  /** What is still owed. Zero on a paid or cancelled bill. */
   balance: Prisma.Decimal;
+  /** Set on a cancelled bill only, with its reason and who cancelled it. */
+  cancelledAt: Date | null;
+  cancellationReason: string | null;
+  /** The person who cancelled it, or parking pass billing. */
+  cancelledByName: string | null;
 }
 
 interface BillLeaseSummary {
@@ -150,16 +168,17 @@ type BillWithPaymentAmounts = Prisma.BillGetPayload<{ include: typeof billListIn
  * summary instead of duplicating it at the top level.
  */
 function withPaymentTotals(bill: BillWithPaymentAmounts): BillListItem {
-  const { payments, residentId: _residentId, ownership, ownershipId, ...rest } = bill;
+  const { payments, residentId: _residentId, cancelledByUserId: _cancelledBy, ownership, ownershipId, ...rest } = bill;
   const paidAmount = payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
   const openBalance = bill.amount.minus(paidAmount);
   const balance =
-    bill.status === BillStatus.PAID || openBalance.lessThan(0) ? new Prisma.Decimal(0) : openBalance;
+    bill.status !== BillStatus.UNPAID || openBalance.lessThan(0) ? new Prisma.Decimal(0) : openBalance;
   return {
     ...rest,
     ...(ownership && ownershipId ? { ownership, ownershipId } : {}),
     chargeName: rest.chargeName ?? null,
     label: billLabel({ type: rest.type, chargeName: rest.chargeName ?? null }),
+    cancelledByName: bill.status === BillStatus.CANCELLED ? (rest.cancelledByName ?? SYSTEM_CANCELLER) : null,
     paidAmount,
     balance,
   };
@@ -249,7 +268,8 @@ function buildBillWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
     ...(query.ownershipId && { ownershipId: query.ownershipId }),
     ...(query.residentId && { residentId: query.residentId }),
     ...(query.propertyId && billSourceUnitWhere({ propertyId: query.propertyId })),
-    ...(query.status && { status: query.status }),
+    // A cancelled bill shows under its own Cancelled filter, or when it is asked for by id.
+    ...(query.status ? { status: query.status } : query.billId ? {} : NOT_CANCELLED),
     ...(query.type && { type: query.type }),
     ...(query.hasReading && { utilityDetail: { not: Prisma.DbNull } }),
     ...(Object.keys(amountBounds).length > 0 && { amount: amountBounds }),
@@ -478,6 +498,7 @@ export class BillsService {
     });
     if (!existing) throw new NotFoundException('Bill not found');
     await this.propertyScope.assertProperty(billSourceUnit(existing).propertyId);
+    if (existing.status === BillStatus.CANCELLED) throw new ConflictException(CANCELLED_BILL_REFUSAL);
     const nextAmount = body.amount === undefined ? undefined : new Prisma.Decimal(body.amount);
     const changesAmount = nextAmount !== undefined && !nextAmount.equals(existing.amount);
     const changesSomethingElse =
@@ -526,8 +547,9 @@ export class BillsService {
     const propertyId = billSourceUnit(existing).propertyId;
     const resolvedAmount = amount === undefined ? undefined : new Prisma.Decimal(amount);
     const bill = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      await lockBill(tx, id);
+      await assertBillNotCancelled(tx, id);
       if (resolvedAmount !== undefined) {
-        await lockBill(tx, id);
         const paid = await sumConfirmedPayments(tx, id);
         if (resolvedAmount.lt(paid)) {
           throw new ConflictException(`Amount cannot be below the ${paid.toFixed(2)} already paid on this bill.`);
@@ -567,43 +589,61 @@ export class BillsService {
     return withPaymentTotals(bill);
   }
 
-  async deleteBill(id: string, actor: AuditActor | null = null): Promise<BillResponse> {
+  /**
+   * Cancels an unpaid bill with a reason. It stays on record as cancelled, with who
+   * cancelled it and when, is no longer owed, and frees its billing period. Refused for the
+   * bills deletion was refused for (paid, with payment history, a late fee, rent with a
+   * late fee, a month a renewing pass bills by itself), and while a Residence Care proof
+   * for it awaits review.
+   */
+  async cancelBill(id: string, body: CancelBillDTO, actor: AuditActor | null = null): Promise<BillListItem> {
+    const reason = body.reason.trim();
+    if (!reason) throw new BadRequestException('Give a reason for cancelling this bill.');
     const existing = await this.tenantPrisma.client.bill.findFirst({
       where: { id },
-      include: { ...billListInclude, lateFeeBill: { select: { id: true } } },
+      select: { id: true, ...billSourceUnitSelect({ propertyId: true }) },
     });
     if (!existing) throw new NotFoundException('Bill not found');
-    await this.propertyScope.assertProperty(billSourceUnit(existing).property.id);
-    if (existing.status === BillStatus.PAID) {
-      throw new ConflictException('Cannot delete a paid bill');
-    }
-    const paymentCount = await this.tenantPrisma.client.payment.count({ where: { billId: id } });
-    if (paymentCount > 0) {
-      throw new ConflictException('This bill has payment history and cannot be deleted');
-    }
-    if (existing.sourceRentBillId) {
-      throw new ConflictException('This late fee bill cannot be deleted');
-    }
-    if (existing.lateFeeBill) {
-      throw new ConflictException('This rent bill has a late fee and cannot be deleted');
-    }
-    await this.assertNotWaitingPassBill(existing);
+    await this.propertyScope.assertProperty(billSourceUnit(existing).propertyId);
 
-    const { lateFeeBill: _, ...forResponse } = existing;
-    const propertyId = billSourceUnit(existing).property.id;
     await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
-      await tx.bill.delete({ where: { id } });
-      await this.audit.record(tx, {
-        organizationId: this.tenantPrisma.organizationId,
-        action: AuditAction.BILL_DELETED,
-        actor,
-        target: { type: AuditTargetType.BILL, id: existing.id, label: billLabel(existing) },
-        propertyId,
-        before: { status: existing.status === BillStatus.PAID ? 'Paid' : 'Unpaid', amount: money(existing.amount) },
-        after: { status: 'Deleted' },
-      });
+      await lockBill(tx, id);
+      await this.assertCancellable(tx, id);
+      await cancelBillRecord(tx, id, { reason, actor });
     });
-    return withPaymentTotals(forResponse);
+    const cancelled = await this.tenantPrisma.client.bill.findFirstOrThrow({ where: { id }, include: billListInclude });
+    return withPaymentTotals(cancelled);
+  }
+
+  /** Read under the bill's lock, so a payment or proof cannot land between the check and the cancel. */
+  private async assertCancellable(tx: Prisma.TransactionClient, id: string): Promise<void> {
+    const bill = await tx.bill.findUniqueOrThrow({
+      where: { id },
+      select: {
+        status: true,
+        sourceRentBillId: true,
+        parkingPassId: true,
+        billingPeriod: true,
+        lateFeeBill: { select: { id: true } },
+        _count: { select: { payments: true } },
+      },
+    });
+    if (bill.status === BillStatus.CANCELLED) throw new ConflictException('This bill is already cancelled.');
+    if (bill.status === BillStatus.PAID) throw new ConflictException('Cannot cancel a paid bill');
+    if (bill._count.payments > 0) {
+      throw new ConflictException('This bill has payment history and cannot be cancelled');
+    }
+    if (bill.sourceRentBillId) throw new ConflictException('This late fee bill cannot be cancelled');
+    if (bill.lateFeeBill) throw new ConflictException('This rent bill has a late fee and cannot be cancelled');
+    const pendingProof = await tx.paymentSubmission.count({
+      where: { billId: id, status: PaymentSubmissionStatus.PENDING_REVIEW },
+    });
+    if (pendingProof > 0) {
+      throw new ConflictException(
+        'A Residence Care proof for this bill is awaiting review. Approve or reject it first.',
+      );
+    }
+    await this.assertNotRenewingPassBill(tx, bill);
   }
 
   private async insertBill(
@@ -632,24 +672,28 @@ export class BillsService {
   }
 
   /**
-   * An open auto-renew pass always has its next month waiting, so that bill is cancelled
-   * from the pass. A bill an admin raised with auto-renew off can be deleted here.
+   * An open auto-renew pass bills the month after its latest billed month by itself, so
+   * cancelling that latest bill would only raise it again. It is stopped from the pass.
+   * Earlier unpaid months, a bill raised with auto-renew off, and any bill of an ended
+   * pass can be cancelled here.
    */
-  private async assertNotWaitingPassBill(bill: { parkingPassId: string | null; billingPeriod: Date | null }): Promise<void> {
-    if (!bill.parkingPassId) return;
-    const pass = await this.tenantPrisma.client.parkingPass.findFirst({
+  private async assertNotRenewingPassBill(
+    tx: Prisma.TransactionClient,
+    bill: { parkingPassId: string | null; billingPeriod: Date | null },
+  ): Promise<void> {
+    if (!bill.parkingPassId || !bill.billingPeriod) return;
+    const pass = await tx.parkingPass.findFirst({
       where: { id: bill.parkingPassId },
       select: { plateDisplay: true, paidUntil: true, autoRenew: true, endedAt: true },
     });
-    const waiting =
-      pass !== null &&
-      pass.endedAt === null &&
-      pass.autoRenew &&
-      bill.billingPeriod?.getTime() === passBillTerms(pass.paidUntil).billingPeriod.getTime();
-    if (waiting) {
-      throw new ConflictException(
-        `This bill keeps parking pass ${pass.plateDisplay} renewing. Turn off auto-renew on the pass to cancel it.`,
-      );
-    }
+    const renewing = pass !== null && pass.endedAt === null && pass.autoRenew;
+    if (!renewing || utcDay(bill.billingPeriod).getTime() <= utcDay(pass.paidUntil).getTime()) return;
+    const laterMonths = await tx.bill.count({
+      where: { parkingPassId: bill.parkingPassId, billingPeriod: { gt: bill.billingPeriod }, ...NOT_CANCELLED },
+    });
+    if (laterMonths > 0) return;
+    throw new ConflictException(
+      `This bill keeps parking pass ${pass.plateDisplay} renewing. Turn off auto-renew on the pass to cancel it.`,
+    );
   }
 }

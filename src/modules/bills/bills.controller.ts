@@ -2,7 +2,6 @@ import {
   BadRequestException,
   Body,
   Controller,
-  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -22,8 +21,9 @@ import { PaginatedResponse } from '../../common/responses/paginated-api.response
 import { OpenRouterService, ReceiptScanResult } from '../../core/ai/openrouter.service';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
-import { BillDetail, BillListItem, BillResponse, BillsService, BillsSummary } from './bills.service';
+import { BillDetail, BillListItem, BillsService, BillsSummary } from './bills.service';
 import { PostDepositChargeDTO } from '../deposits/dto/post-deposit-charge.dto';
+import { CancelBillDTO } from './dto/cancel-bill.dto';
 import { CreateBillDTO } from './dto/create-bill.dto';
 import { FilterBillsDTO } from './dto/filter-bills.dto';
 import { UpdateBillDTO } from './dto/update-bill.dto';
@@ -114,12 +114,14 @@ export class BillsController {
     return this.paymentReminders.sendManualReminder(this.tenantPrisma.organizationId, id);
   }
 
-  @Delete('bills/:id')
-  @RequirePermission('bills:manage')
-  async deleteBill(
+  /** Bills are never deleted: a cancelled bill stays on record with its reason. */
+  @Post('bills/:id/cancel')
+  @RequirePermission('bills:cancel')
+  async cancelBill(
     @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: CancelBillDTO,
     @Session() session: UserSession,
-  ): Promise<BillResponse> {
-    return this.billsService.deleteBill(id, toAuditActor(session));
+  ): Promise<BillListItem> {
+    return this.billsService.cancelBill(id, body, toAuditActor(session));
   }
 }

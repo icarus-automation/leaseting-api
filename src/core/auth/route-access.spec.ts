@@ -26,6 +26,10 @@ const EVERY_SIGNED_IN_ROLE: readonly OrganizationMemberRole[] = ORGANIZATION_MEM
 
 const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRole[]> = {
   'GET /access/catalog': ['owner', 'admin', 'member'],
+  // Replaces DELETE /bills/:id. Cancel bills is owner and admin only; members lost deletion.
+  'POST /bills/:id/cancel': ['owner', 'admin'],
+  // What ending a lease leaves behind: a held deposit and unpaid bills.
+  'GET /leases/:id/move-out': ['owner', 'admin', 'member'],
   // Restore what archiving hid; members already archive both.
   'POST /properties/:id/restore': ['owner', 'admin', 'member'],
   'POST /units/:id/restore': ['owner', 'admin', 'member'],

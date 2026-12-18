@@ -6,6 +6,7 @@ import { dateOnlyToday } from '../../common/utils/date.util';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantClient, withTenantContext } from '../../core/database/tenant-context';
+import { NOT_CANCELLED } from './bill-cancellation';
 import { ownershipBillSource } from './bill-source';
 import { addDaysUtc, candidatePeriods, monthKey, rentDueDate } from './billing-period.util';
 
@@ -133,6 +134,8 @@ export class AssociationDuesBillingService implements OnApplicationBootstrap {
         type: BillType.ASSOCIATION_DUES,
         ownershipId: { in: ownerships.map((ownership) => ownership.id) },
         billingPeriod: { in: periods },
+        // A cancelled bill frees its month, so the run raises a corrected bill.
+        ...NOT_CANCELLED,
       },
       select: { ownershipId: true, billingPeriod: true },
     });

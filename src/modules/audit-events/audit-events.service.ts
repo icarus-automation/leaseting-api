@@ -50,6 +50,28 @@ export interface AuditEventResponse {
 type AuditEventRow = Prisma.AuditEventGetPayload<object>;
 
 /**
+ * Writes one event in the change's own transaction. For code outside a Nest service,
+ * such as parking pass billing, which cancels bills by itself; services use [record].
+ */
+export async function writeAuditEvent(tx: Prisma.TransactionClient, event: AuditEventInput): Promise<void> {
+  await tx.auditEvent.create({
+    data: {
+      organizationId: event.organizationId,
+      action: event.action,
+      actorUserId: event.actor?.id ?? null,
+      actorName: event.actor?.name ?? null,
+      actorEmail: event.actor?.email ?? null,
+      targetType: event.target.type,
+      targetId: event.target.id,
+      targetLabel: event.target.label ?? null,
+      propertyId: event.propertyId ?? null,
+      before: event.before ?? Prisma.DbNull,
+      after: event.after ?? Prisma.DbNull,
+    },
+  });
+}
+
+/**
  * The organization's append-only change log. Events are written only by
  * [record], inside the transaction of the change they describe; the database
  * rejects any update or delete.
@@ -60,21 +82,7 @@ export class AuditEventsService {
 
   /** `tx` must be the change's own transaction, with the organization's RLS context set. */
   async record(tx: Prisma.TransactionClient, event: AuditEventInput): Promise<void> {
-    await tx.auditEvent.create({
-      data: {
-        organizationId: event.organizationId,
-        action: event.action,
-        actorUserId: event.actor?.id ?? null,
-        actorName: event.actor?.name ?? null,
-        actorEmail: event.actor?.email ?? null,
-        targetType: event.target.type,
-        targetId: event.target.id,
-        targetLabel: event.target.label ?? null,
-        propertyId: event.propertyId ?? null,
-        before: event.before ?? Prisma.DbNull,
-        after: event.after ?? Prisma.DbNull,
-      },
-    });
+    await writeAuditEvent(tx, event);
   }
 
   /**

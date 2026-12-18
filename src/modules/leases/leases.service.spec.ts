@@ -388,6 +388,66 @@ describe('LeasesService', () => {
     });
   });
 
+  describe('getAllLeases', () => {
+    const listed = {
+      ...terminatedLease(),
+      depositLedger: { heldBalance: new Prisma.Decimal('15000') },
+    };
+    const listAs = async (viewer?: { canViewDeposits: boolean }) => {
+      client.lease.findMany.mockResolvedValue([listed, { ...listed, depositLedger: null }]);
+      client.lease.count.mockResolvedValue(2);
+      const { data } = await service.getAllLeases({ page: 1, limit: 10 }, viewer);
+      return data;
+    };
+
+    it('says what deposit each lease still holds', async () => {
+      const rows = await listAs({ canViewDeposits: true });
+
+      expect(rows.map((row) => row.heldDeposit)).toEqual(['15000.00', '0.00']);
+      expect(rows[0]).not.toHaveProperty('depositLedger');
+    });
+
+    it('leaves the deposit out for a viewer who may not see payments', async () => {
+      expect((await listAs({ canViewDeposits: false }))[0].heldDeposit).toBeNull();
+      expect((await listAs())[0].heldDeposit).toBeNull();
+    });
+  });
+
+  describe('getMoveOutSummary', () => {
+    it('counts the held deposit and what the unpaid bills still owe', async () => {
+      client.lease.findFirst.mockResolvedValue({
+        unit: { propertyId: 'property-1' },
+        depositLedger: { heldBalance: new Prisma.Decimal('15000') },
+        bills: [
+          { amount: new Prisma.Decimal('9000'), payments: [{ amount: new Prisma.Decimal('4000') }] },
+          { amount: new Prisma.Decimal('500.50'), payments: [] },
+        ],
+      });
+
+      await expect(service.getMoveOutSummary('lease-1')).resolves.toEqual({
+        heldDeposit: '15000.00',
+        unpaidBills: { count: 2, balance: '5500.50' },
+      });
+      const [[{ select }]] = client.lease.findFirst.mock.calls as [[{ select: { bills: { where: unknown } } }]];
+      expect(select.bills.where).toEqual({ status: 'UNPAID' });
+    });
+
+    it('is empty for a lease with no deposit and nothing owed', async () => {
+      client.lease.findFirst.mockResolvedValue({ unit: { propertyId: 'property-1' }, depositLedger: null, bills: [] });
+
+      await expect(service.getMoveOutSummary('lease-1')).resolves.toEqual({
+        heldDeposit: '0.00',
+        unpaidBills: { count: 0, balance: '0.00' },
+      });
+    });
+
+    it('answers 404 for an unknown lease', async () => {
+      client.lease.findFirst.mockResolvedValue(null);
+
+      await expect(service.getMoveOutSummary('lease-x')).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
   describe('terminateLease', () => {
     const baseLease = {
       id: 'lease-1',

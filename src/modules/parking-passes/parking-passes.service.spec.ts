@@ -30,12 +30,11 @@ const db = {
     findMany: jest.fn(),
     findFirst: jest.fn(),
     createMany: jest.fn(),
-    deleteMany: jest.fn(),
     updateMany: jest.fn(),
   },
   parkingPassPrice: { findUnique: jest.fn(), findMany: jest.fn(), deleteMany: jest.fn(), createMany: jest.fn() },
   parkingPassSettings: { findUnique: jest.fn(), upsert: jest.fn() },
-  parkingPassPayment: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
+  parkingPassPayment: { findFirst: jest.fn(), findMany: jest.fn(), create: jest.fn(), update: jest.fn() },
   parkingPassRefund: { create: jest.fn() },
   parkingShift: { findFirst: jest.fn() },
   property: { findFirst: jest.fn(), findMany: jest.fn() },
@@ -147,6 +146,7 @@ describe('ParkingPassesService', () => {
     // These passes are unlinked, so billing finds no bills to keep or raise.
     db.parkingPass.findUniqueOrThrow.mockResolvedValue(passRow());
     db.bill.findMany.mockResolvedValue([]);
+    db.parkingPassPayment.findMany.mockResolvedValue([]);
   });
 
   describe('checkParkingPass', () => {

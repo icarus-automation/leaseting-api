@@ -5,7 +5,7 @@ import type { UserSession } from '@thallesp/nestjs-better-auth';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { toAuditActor } from '../members/member-records';
 import { DepositsHeldReport, DepositsHeldService } from './deposits-held.service';
-import { DepositsService, LeaseDepositResponse, ResidentDepositSummary } from './deposits.service';
+import { DepositsService, LeaseDepositResponse, ResidentLeaseDeposit } from './deposits.service';
 import { ApplyDepositDTO } from './dto/apply-deposit.dto';
 import { DepositsHeldQueryDTO } from './dto/deposits-held-query.dto';
 import { RefundDepositDTO } from './dto/refund-deposit.dto';
@@ -49,7 +49,7 @@ export class DepositsController {
 
   @Get('residents/:residentId/deposits')
   @RequirePermission('payments:view')
-  async getResidentDeposits(@Param('residentId', ParseUUIDPipe) residentId: string): Promise<ResidentDepositSummary[]> {
+  async getResidentDeposits(@Param('residentId', ParseUUIDPipe) residentId: string): Promise<ResidentLeaseDeposit[]> {
     return this.depositsService.getResidentDeposits(residentId);
   }
 

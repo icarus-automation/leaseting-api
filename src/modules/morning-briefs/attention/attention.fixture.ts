@@ -8,6 +8,7 @@ const LINK_TYPE: Record<AttentionFacts['kind'], AttentionLinkType> = {
   work_order: 'work_order',
   lease_ending: 'lease',
   parking_shift: 'parking_shift',
+  bill_cancelled: 'bill',
 };
 
 export const overdueRent = (id: string, daysOverdue: number, balance = '18000.00'): AttentionFacts => ({
@@ -18,6 +19,19 @@ export const overdueRent = (id: string, daysOverdue: number, balance = '18000.00
   balance,
   dueDate: '2026-11-22',
   daysOverdue,
+});
+
+export const cancelledParkingMonth = (daysAgo = 0): AttentionFacts => ({
+  kind: 'bill_cancelled',
+  billLabel: 'Parking pass ABC 123',
+  unitNo: '4B',
+  residentName: 'Maria Santos',
+  amount: '1500.00',
+  dueDate: '2026-12-10',
+  cancelledOn: '2026-12-04',
+  daysAgo,
+  reason: 'Auto-renew was turned off before this month was due.',
+  cancelledBy: 'Parking pass billing',
 });
 
 /** An attention item for tests, titled the way the query titles it. */

@@ -40,6 +40,7 @@ import {
   type PaymentDestinationSummary,
 } from '../payment-destinations/payment-destinations.service';
 import { holdDepositPayment, reverseDepositPayment, toDepositActor } from '../deposits/deposit-ledger';
+import { CANCELLED_BILL_REFUSAL } from './bill-cancellation';
 import { CreatePaymentDTO } from './dto/create-payment.dto';
 import { VoidPaymentDTO } from './dto/void-payment.dto';
 
@@ -82,6 +83,12 @@ export async function lockBill(tx: Prisma.TransactionClient, billId: string): Pr
   await tx.$executeRaw`SELECT 1 FROM bills WHERE id = ${billId} FOR UPDATE`;
 }
 
+/** For money paths, under the bill's lock: a bill cancelled since it was read takes no payment. */
+export async function assertBillNotCancelled(tx: Prisma.TransactionClient, billId: string): Promise<void> {
+  const bill = await tx.bill.findUnique({ where: { id: billId }, select: { status: true } });
+  if (bill?.status === BillStatus.CANCELLED) throw new ConflictException(CANCELLED_BILL_REFUSAL);
+}
+
 /**
  * Every bill payment path (staff payment, approved submission, void) ends here, so a
  * PARKING_PASS bill extends its pass when it becomes paid and takes that month back when
@@ -92,6 +99,8 @@ export async function recomputeBillSettlement(
   billId: string,
 ): Promise<void> {
   const bill = await tx.bill.findFirstOrThrow({ where: { id: billId } });
+  // Never reopened or settled: a cancelled bill has no payments and owes nothing.
+  if (bill.status === BillStatus.CANCELLED) return;
   const paid = await sumConfirmedPayments(tx, billId);
   if (paid.gte(bill.amount)) {
     if (bill.status !== BillStatus.PAID) {
@@ -205,6 +214,7 @@ export class PaymentsService {
     if (bill.status === BillStatus.PAID) {
       throw new ConflictException('Bill is already settled');
     }
+    if (bill.status === BillStatus.CANCELLED) throw new ConflictException(CANCELLED_BILL_REFUSAL);
     const collected = await this.destinations.resolvePaymentMethod(propertyId, body);
 
     const receiptKey = receipt ? await this.storage.uploadObject(receipt, 'payment-receipts') : null;
@@ -218,6 +228,7 @@ export class PaymentsService {
           }
           return replay;
         }
+        await assertBillNotCancelled(tx, billId);
         await this.assertNoPendingProof(tx, billId, body.confirmPendingProof === true);
         const paid = await sumConfirmedPayments(tx, billId);
         const amount = new Prisma.Decimal(body.amount);

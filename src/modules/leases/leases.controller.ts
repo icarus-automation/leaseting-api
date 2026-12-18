@@ -1,20 +1,34 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
+import { REQUEST } from '@nestjs/core';
 import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
 import { toAuditActor } from '../members/member-records';
+import { AccessContextService } from '../../core/auth/access-context.service';
+import type { RequestWithSession } from '../../core/auth/access-context.service';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { CreateLeaseDTO } from './dto/create-lease.dto';
 import { FilterLeasesDTO } from './dto/filter-leases.dto';
 import { UpdateLeaseLateFeesDTO } from './dto/update-lease-late-fees.dto';
 import { UpdateLeaseDTO } from './dto/update-lease.dto';
 import type { LeaseLateFeesResponse } from './lease-late-fees';
-import { LeaseDetail, LeaseListItem, LeaseResponse, LeasesService } from './leases.service';
+import {
+  LeaseDetail,
+  LeaseListItem,
+  LeaseListRow,
+  LeaseMoveOutSummary,
+  LeaseResponse,
+  LeasesService,
+} from './leases.service';
 
 @Controller('leases')
 export class LeasesController {
-  constructor(private readonly leasesService: LeasesService) {}
+  constructor(
+    @Inject(REQUEST) private readonly request: RequestWithSession,
+    private readonly access: AccessContextService,
+    private readonly leasesService: LeasesService,
+  ) {}
 
   @Post()
   @RequirePermission('leases:manage')
@@ -24,14 +38,21 @@ export class LeasesController {
 
   @Get()
   @RequirePermission('leases:view')
-  async getAllLeases(@Query() query: FilterLeasesDTO): Promise<PaginatedResponse<LeaseListItem>> {
-    return this.leasesService.getAllLeases(query);
+  async getAllLeases(@Query() query: FilterLeasesDTO): Promise<PaginatedResponse<LeaseListRow>> {
+    const { permissions } = await this.access.resolve(this.request);
+    return this.leasesService.getAllLeases(query, { canViewDeposits: permissions.includes('payments:view') });
   }
 
   @Get(':id')
   @RequirePermission('leases:view')
   async getLease(@Param('id', ParseUUIDPipe) id: string): Promise<LeaseDetail> {
     return this.leasesService.getLease(id);
+  }
+
+  @Get(':id/move-out')
+  @RequirePermission('leases:manage')
+  async getMoveOutSummary(@Param('id', ParseUUIDPipe) id: string): Promise<LeaseMoveOutSummary> {
+    return this.leasesService.getMoveOutSummary(id);
   }
 
   @Patch(':id')

@@ -14,8 +14,14 @@ jest.mock('./dataset-catalog', () => ({
   findDataset: jest.fn(),
 }));
 const residentFindMany = jest.fn();
+const propertyFindMany = jest.fn();
+const unitFindMany = jest.fn();
 jest.mock('../../../core/database/tenant-context', () => ({
-  withTenantContext: jest.fn(() => ({ resident: { findMany: residentFindMany } })),
+  withTenantContext: jest.fn(() => ({
+    resident: { findMany: residentFindMany },
+    property: { findMany: propertyFindMany },
+    unit: { findMany: unitFindMany },
+  })),
 }));
 
 const findDatasetMock = findDataset as jest.MockedFunction<typeof findDataset>;
@@ -73,8 +79,10 @@ function build(options: {
   planError?: Error;
   configured?: boolean;
   rows?: DatasetRow[];
+  applied?: string[];
   datasetError?: Error;
   candidates?: CandidateRow[];
+  properties?: { id: string; name: string; city: string | null }[];
 }) {
   const object = jest.fn(() =>
     options.planError ? Promise.reject(options.planError) : Promise.resolve(options.plan),
@@ -85,7 +93,7 @@ function build(options: {
   const run = jest.fn(() =>
     options.datasetError
       ? Promise.reject(options.datasetError)
-      : Promise.resolve({ rows: options.rows ?? [], applied: ['test rows'] }),
+      : Promise.resolve({ rows: options.rows ?? [], applied: options.applied ?? ['test rows'] }),
   );
 
   const datasets: Record<string, KitDataset> = {
@@ -95,6 +103,8 @@ function build(options: {
   };
   findDatasetMock.mockImplementation((id) => (id ? (datasets[id] ?? null) : null));
   residentFindMany.mockResolvedValue(options.candidates ?? []);
+  propertyFindMany.mockResolvedValue(options.properties ?? []);
+  unitFindMany.mockResolvedValue([]);
 
   return { service: new KitDataService({} as PrismaService, ai), object, isConfigured, run };
 }
@@ -419,5 +429,116 @@ describe('KitDataService tenant lookups', () => {
 
     expect(outcome.kind).toBe('unavailable');
     expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe('KitDataService property names', () => {
+  const LAKEVIEW = { id: 'property-lakeview', name: 'Lakeview Residences', city: 'Cebu City' };
+  const LAKESIDE = { id: 'property-lakeside', name: 'Lakeside Homes', city: 'Taguig' };
+  const unpaidAt = (params: Record<string, unknown>): DataPlan => ({
+    topic: 'in_scope',
+    shape: null,
+    dataset: 'unpaid_bills',
+    params,
+  });
+
+  it('narrows a dataset to the property the user named, by id, and names it in the filters', async () => {
+    const { service, run } = build({ properties: [LAKEVIEW, LAKESIDE], applied: ['one property', 'overdue only'] });
+
+    const outcome = await service.read({ ...request, plan: unpaidAt({ property: 'lakeview', overdueOnly: true }) });
+
+    expect(run).toHaveBeenCalledWith(expect.anything(), { overdueOnly: true, propertyId: LAKEVIEW.id }, 26);
+    if (outcome.kind !== 'records') throw new Error(`expected records, got ${outcome.kind}`);
+    expect(outcome.result.applied).toEqual(['Lakeview Residences', 'overdue only']);
+  });
+
+  it('looks the name up only among the properties the asker may see', async () => {
+    const { service } = build({ properties: [LAKEVIEW] });
+    const propertyScope = PropertyScope.forMember('member', [LAKEVIEW.id]);
+
+    await service.read({ ...request, organizationId: 'org-3', propertyScope, plan: unpaidAt({ property: 'Lakeview' }) });
+
+    const [[{ where }]] = propertyFindMany.mock.calls as [[{ where: unknown }]];
+    expect(where).toEqual(propertyScope.propertyWhere({ organizationId: 'org-3' }));
+  });
+
+  it('asks which property instead of reading when the name fits several', async () => {
+    const { service, run } = build({ properties: [LAKEVIEW, LAKESIDE] });
+
+    const outcome = await service.read({ ...request, plan: unpaidAt({ property: 'Lake' }) });
+
+    expect(outcome).toEqual({
+      kind: 'property',
+      match: { kind: 'ambiguous', search: 'Lake', candidates: [LAKEVIEW, LAKESIDE] },
+    });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('says the name matches none, with the properties there are, and reads nothing', async () => {
+    const { service, run } = build({ properties: [LAKEVIEW] });
+
+    const outcome = await service.read({ ...request, plan: unpaidAt({ property: 'Sunrise' }) });
+
+    expect(outcome).toEqual({ kind: 'property', match: { kind: 'no_match', search: 'Sunrise', known: ['Lakeview Residences'] } });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('never passes on a property, unit or tenant id the router or model wrote', async () => {
+    const { service, run } = build({});
+
+    await service.read({
+      ...request,
+      plan: unpaidAt({ propertyId: LAKEVIEW.id, unitId: 'unit-1', unitIds: ['unit-2'], residentId: 'r-1', minDaysOverdue: 0 }),
+    });
+
+    expect(propertyFindMany).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledWith(expect.anything(), { minDaysOverdue: 0 }, 26);
+  });
+
+  it('reports unavailable, naming the dataset, when the property lookup fails', async () => {
+    const { service, run } = build({});
+    propertyFindMany.mockRejectedValueOnce(new Error('connection terminated'));
+
+    const outcome = await service.read({ ...request, plan: unpaidAt({ property: 'Lakeview' }) });
+
+    expect(outcome).toEqual({ kind: 'unavailable', reason: 'connection terminated', dataset: 'Unpaid bills' });
+    expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe('KitDataService find and unit history', () => {
+  const lookup = { organizationId: 'org-1', propertyScope: PropertyScope.ALL };
+
+  it('runs the search in the asker’s organization', async () => {
+    const { service } = build({});
+
+    const outcome = await service.find({ ...lookup, organizationId: 'org-9' }, { query: 'Zed' });
+
+    expect(withTenantContextMock).toHaveBeenCalledWith(expect.anything(), 'org-9');
+    expect(outcome).toMatchObject({ kind: 'found', query: 'Zed', results: [] });
+  });
+
+  it('reports a search that errored as unavailable, not as nothing found', async () => {
+    const { service } = build({});
+    residentFindMany.mockRejectedValueOnce(new Error('timeout'));
+
+    await expect(service.find(lookup, { query: 'Juan' })).resolves.toEqual({ kind: 'unavailable', reason: 'timeout' });
+  });
+
+  it('reports a unit history that errored as unavailable', async () => {
+    const { service } = build({});
+    unitFindMany.mockRejectedValueOnce(new Error('timeout'));
+
+    await expect(service.unitHistory(lookup, { unit: '204' }, 25)).resolves.toEqual({ kind: 'unavailable', reason: 'timeout' });
+  });
+
+  it('says when no unit has the number', async () => {
+    const { service } = build({});
+
+    await expect(service.unitHistory(lookup, { unit: 'Unit 9Z' }, 25)).resolves.toEqual({
+      kind: 'no_unit',
+      unitNo: '9Z',
+      property: null,
+    });
   });
 });

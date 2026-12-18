@@ -3,6 +3,9 @@ import { KitChatRole } from '@prisma/client';
 import { KitChatController } from './kit-chat.controller';
 import type { KitStreamEvent } from './kit-chat-stream';
 
+// pdfmake's fonts load as ES modules, which Jest cannot require; the controller never renders one.
+jest.mock('../documents/pdf-renderer.util', () => ({ renderPdf: jest.fn() }));
+
 /** The parts of an Express response the SSE transport touches. */
 interface FakeSseResponse {
   headersSent: boolean;

@@ -22,7 +22,7 @@ export const parkingWindowParams = {
 
 export const PARKING_WINDOW_DOC =
   'period (today | yesterday | this_week | this_month | custom; defaults to today), ' +
-  'from and to (yyyy-mm-dd, for custom), propertyId';
+  'from and to (yyyy-mm-dd, for custom), property (property name)';
 
 export interface ParkingWindowParams {
   period?: ParkingPeriod;

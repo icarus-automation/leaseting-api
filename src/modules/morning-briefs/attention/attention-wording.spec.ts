@@ -1,5 +1,5 @@
 import { overflowLabel, templateHeadline, templateWhy } from './attention-wording';
-import { attentionReport, attentionItem, overdueRent } from './attention.fixture';
+import { attentionReport, attentionItem, cancelledParkingMonth, overdueRent } from './attention.fixture';
 
 describe('templateWhy', () => {
   it.each([
@@ -40,6 +40,10 @@ describe('templateWhy', () => {
     [
       { kind: 'parking_shift', terminalName: 'Gate', attendantName: 'Jun', verified: true, variance: '0.00', receivedVariance: '120.00' },
       'Verified count came in ₱120 over what was declared.',
+    ],
+    [
+      cancelledParkingMonth(0),
+      '₱1,500 due Dec 10, cancelled today by Parking pass billing. Reason: Auto-renew was turned off before this month was due.',
     ],
   ] as const)('words %p', (facts, expected) => {
     expect(templateWhy(facts)).toBe(expected);

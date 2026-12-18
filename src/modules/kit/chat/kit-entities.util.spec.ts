@@ -4,7 +4,7 @@ import { fixtureResult, fixtureRow } from '../data/dataset-fixture';
 import type { KitReadOutcome } from '../data/kit-data.service';
 import { type KitEntity, rowEntities, withEntities } from '../data/kit-entity';
 import type { KitResident } from '../residents/resident-lookup';
-import { MAX_REPLY_ENTITIES, type ReplyUse, readEntities, replyEntities } from './kit-entities.util';
+import { MAX_REPLY_ENTITIES, type ReplyUse, readEntities, replyEntities, turnEntities } from './kit-entities.util';
 
 const ALL: Permission[] = [
   'bills:view',
@@ -121,6 +121,40 @@ describe('replyEntities for the records a reply used', () => {
     expect(replyEntities(outcome, ALL, { text: 'Did you mean Ana Reyes?', rows: [] })).toEqual([
       { type: 'tenant', id: 't2', label: 'Ana Reyes', sublabel: undefined },
     ]);
+  });
+});
+
+describe('turnEntities across a turn’s reads', () => {
+  const named = (name: string, entities: KitEntity[]): KitReadOutcome => ({
+    kind: 'records',
+    result: fixtureResult([withEntities(fixtureRow({ residentName: name }), entities)]),
+    shape: null,
+    residents: [],
+  });
+
+  it('links what each read returned that the reply names, in call order, each once', () => {
+    const reads = [named('Ana Cruz', [unit('u1')]), named('Ana Cruz', [unit('u1'), bill('b1')]), named('Ben Reyes', [bill('b2')])];
+
+    expect(turnEntities(reads, ALL, 'Ana Cruz rents the unit and owes one bill.')).toEqual([unit('u1'), bill('b1')]);
+  });
+
+  it('links every item of today’s attention list, since the reply gives it whole', () => {
+    const attention: KitReadOutcome = {
+      kind: 'records',
+      result: {
+        ...fixtureResult([withEntities({ item: 'Rent' }, [bill('b1')]), withEntities({ item: 'Leak' }, [bill('b2')])]),
+        dataset: { ...fixtureResult([]).dataset, id: 'attention' },
+      },
+      shape: null,
+      residents: [],
+    };
+
+    expect(turnEntities([attention], ALL, 'Here is today’s list.')).toEqual([bill('b1'), bill('b2')]);
+  });
+
+  it('links nothing without reads, or when the asker’s permissions are unknown', () => {
+    expect(turnEntities([], ALL, 'Hello.')).toEqual([]);
+    expect(turnEntities([named('Ana Cruz', [bill('b1')])], undefined, 'Ana Cruz owes.')).toEqual([]);
   });
 });
 

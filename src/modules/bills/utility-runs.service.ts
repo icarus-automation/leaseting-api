@@ -7,6 +7,7 @@ import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { NOT_CANCELLED } from './bill-cancellation';
 import { BILL_TYPE_LABELS } from './bill-type-labels.const';
 import { leaseBillSource, ownershipBillSource } from './bill-source';
 import { rentDueDate } from './billing-period.util';
@@ -91,6 +92,8 @@ export class UtilityRunsService {
         type: query.type,
         OR: [{ leaseId: { in: leaseIds } }, { ownershipId: { in: ownershipIds } }],
         utilityDetail: { not: Prisma.DbNull },
+        // A cancelled bill's reading is not carried forward as the previous one.
+        ...NOT_CANCELLED,
       },
       orderBy: { dueDate: 'desc' },
       select: { leaseId: true, ownershipId: true, utilityDetail: true },
@@ -146,6 +149,7 @@ export class UtilityRunsService {
         where: {
           type: body.type,
           billingPeriod,
+          ...NOT_CANCELLED,
           OR: [
             { leaseId: { in: body.rows.flatMap((row) => (row.leaseId ? [row.leaseId] : [])) } },
             { ownershipId: { in: body.rows.flatMap((row) => (row.ownershipId ? [row.ownershipId] : [])) } },

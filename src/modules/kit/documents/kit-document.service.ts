@@ -17,6 +17,7 @@ import { PrismaService } from '../../../core/database/prisma.service';
 import { runInTenantTransaction, withTenantContext } from '../../../core/database/tenant-context';
 import type { DataPlan, DocumentShape } from '../data/data-plan';
 import { KitDataService, accessDeniedReply } from '../data/kit-data.service';
+import type { UnresolvedProperty } from '../data/kit-lookup';
 import { XLSX_ROW_LIMIT } from '../data/row-limits.const';
 import type { DatasetResult } from '../data/dataset.types';
 import { toFileStem } from './document-command.util';
@@ -47,7 +48,6 @@ const GENERATION_TIMEOUT_MS = 3 * 60 * 1000;
 export const PENDING_REPLY = '';
 const FAILED_REPLY = 'I could not finish that document.';
 
-const DOCUMENT_MAX_TOKENS = 8_000;
 const DOCUMENT_TIMEOUT_MS = 120_000;
 
 const PROVISIONAL_TITLE_MAX = 60;
@@ -68,6 +68,15 @@ function ambiguous(search: string, candidates: readonly KitResident[]): string {
     `More than one tenant matches "${search}" (${named}), so I did not build this. Type @ ` +
     'and pick the one you mean, then ask again.'
   );
+}
+
+function unresolvedProperty(match: UnresolvedProperty): string {
+  if (match.kind === 'ambiguous') {
+    const named = match.candidates.slice(0, AMBIGUOUS_NAMED_LIMIT).map((property) => property.name).join('; ');
+    return `More than one property matches "${match.search}" (${named}), so I did not build this. Say which one and ask again.`;
+  }
+  const known = match.known.length > 0 ? ` Your properties include ${match.known.join(', ')}.` : '';
+  return `I could not find a property matching "${match.search}", so I did not build this.${known}`;
 }
 
 function noMatch(search: string): string {
@@ -219,7 +228,6 @@ export class KitDocumentService {
         system: buildPrompt(format, capped, retrieved.residents, input.perResident ?? false),
         messages: [...input.history, { role: 'user', content: mentionsAsText(input.instruction) }],
         schema: documentSpecSchema,
-        maxOutputTokens: DOCUMENT_MAX_TOKENS,
         timeoutMs: DOCUMENT_TIMEOUT_MS,
         describe: (value) => `${format} "${value.title}" (${value.blocks.length} blocks)`,
       }),
@@ -249,6 +257,7 @@ export class KitDocumentService {
       throw new ServiceUnavailableException(RECORDS_UNAVAILABLE);
     }
     if (outcome.kind === 'no_match') throw new BadRequestException(noMatch(outcome.search));
+    if (outcome.kind === 'property') throw new BadRequestException(unresolvedProperty(outcome.match));
     if (outcome.kind === 'ambiguous') {
       throw new BadRequestException(ambiguous(outcome.search, outcome.candidates));
     }

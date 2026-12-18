@@ -1,6 +1,7 @@
 import { permissionsOf } from '../../../core/auth/permissions';
 import { dataPlanSchema, planPrompt } from './data-plan';
 import { DATASET_IDS, allDatasets, canReadDataset, catalogPrompt, findDataset } from './dataset-catalog';
+import { ONE_PROPERTY_PHRASE } from './kit-lookup';
 
 /**
  * The router may only name a dataset Kit can read. A dataset it can choose but
@@ -43,4 +44,22 @@ describe('dataset catalog', () => {
     expect(prompt).toContain("questions about today's priorities are attention, never null");
     expect(prompt).not.toMatch(/"tenants"/);
   });
+});
+
+describe('property names', () => {
+  const PROPERTY_ID = '6f1c2a9e-4b7d-4e2f-9a31-0c8d5e7b2f14';
+  const byProperty = allDatasets().filter((dataset) => dataset.paramsDoc.includes('property (property name'));
+
+  it('lets every dataset with properties in it be narrowed to one by name', () => {
+    expect(byProperty.map((dataset) => dataset.id)).toEqual(
+      DATASET_IDS.filter((id) => id !== 'resident_account'),
+    );
+  });
+
+  it.each(byProperty.map((dataset) => [dataset.id, dataset] as const))(
+    'says %s was narrowed to one property, so Kit can name it',
+    (_id, dataset) => {
+      expect(dataset.describeFilters({ propertyId: PROPERTY_ID })).toContain(ONE_PROPERTY_PHRASE);
+    },
+  );
 });

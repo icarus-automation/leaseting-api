@@ -7,6 +7,7 @@ import { activeLeaseFilter } from '../leases/lease-filters.util';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantClient, withTenantContext } from '../../core/database/tenant-context';
+import { NOT_CANCELLED } from './bill-cancellation';
 import { leaseBillSource } from './bill-source';
 import { addDaysUtc, candidatePeriods, monthKey, rentDueDate } from './billing-period.util';
 
@@ -110,6 +111,8 @@ export class RentBillingService implements OnApplicationBootstrap {
       where: {
         type: BillType.RENT,
         leaseId: { in: leases.map((lease) => lease.id) },
+        // A cancelled bill frees its month, so the run raises a corrected bill.
+        ...NOT_CANCELLED,
         dueDate: { gte: periods[0], lt: addDaysUtc(rentDueDate(periods[2], 31), 1) },
       },
       select: { leaseId: true, dueDate: true },

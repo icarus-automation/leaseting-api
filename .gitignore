@@ -59,3 +59,7 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 # pstack / Poteto working audit artifacts
 .audit/
+
+# pnpm (local only; team uses bun)
+pnpm-lock.yaml
+pnpm-workspace.yaml

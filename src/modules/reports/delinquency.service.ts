@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
+import { NOT_CANCELLED } from '../bills/bill-cancellation';
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
 import { CONFIRMED_PAYMENT_WHERE } from '../bills/confirmed-payment.const';
 import { PropertyScope } from '../../core/auth/property-scope';
@@ -63,6 +64,7 @@ export class DelinquencyService {
     const bills = await this.tenantPrisma.client.bill.findMany({
       where: scope.billWhere({
         dueDate: { gte: windowFrom },
+        ...NOT_CANCELLED,
         ...(propertyId ? billSourceUnitWhere({ propertyId }) : {}),
       }),
       select: {

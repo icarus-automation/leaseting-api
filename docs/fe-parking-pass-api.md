@@ -44,4 +44,6 @@ Residence Care resident session. Lists the passes linked to the resident's own l
 
 An open bill's `id` is a portal bill. `GET /portal/bills` and `GET /portal/bills/:id` return it with `type` `PARKING_PASS` and a `label` such as `Parking pass ABC-123`. The resident pays it through `GET /portal/bills/:billId/destinations` and `POST /portal/submissions`, as for rent.
 
-Once staff approve the submission and the bill is paid in full, the pass extends by one calendar month. A pass that still covered the payment date continues from `paidUntil`. A lapsed pass starts over on the payment date. A partial payment does not extend the pass. While `autoRenew` is on, the next month's bill then appears in `openBills`, due on the new `paidUntil`.
+Once staff approve the submission and the bill is paid in full, the pass extends by one calendar month. A pass that still covered the payment date continues from `paidUntil`. A lapsed pass with one unpaid bill starts over on the payment date. A partial payment does not extend the pass. While `autoRenew` is on, the next month's bill then appears in `openBills`, due on the new `paidUntil`.
+
+While `autoRenew` is on, each month gets its own bill when it is due, even if earlier ones are unpaid, so `openBills` can hold several. Paying one of several pays for that bill's own month. Cancelled bills are never returned.

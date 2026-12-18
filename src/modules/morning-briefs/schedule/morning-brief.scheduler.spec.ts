@@ -38,7 +38,7 @@ describe('MorningBriefScheduler.runDueOrganizations', () => {
     ]);
     expect(generator.syncBriefs).toHaveBeenCalledWith(
       'manila',
-      { today: new Date('2026-12-04T00:00:00.000Z'), now: SIX_AM_MANILA },
+      { today: new Date('2026-12-04T00:00:00.000Z'), now: SIX_AM_MANILA, timeZone: 'Asia/Manila' },
       expect.objectContaining({ createMissing: true }),
     );
   });

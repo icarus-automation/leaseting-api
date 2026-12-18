@@ -3,8 +3,9 @@ import { BillStatus, BillType, PaymentMethod, PaymentSource, Prisma } from '@pri
 /**
  * An in-memory stand-in for the Prisma calls the parking pass billing paths make, so
  * specs can assert what the ledger looks like after a sale, a payment, or a void
- * instead of which mocks were called. It honours the (pass, billing period) unique the
- * way `createMany({ skipDuplicates })` does, and nothing more: it is not a database.
+ * instead of which mocks were called. It honours the (pass, billing period) unique among
+ * bills that are not cancelled the way `createMany({ skipDuplicates })` does, and nothing
+ * more: it is not a database. No bill can be deleted here, as in the app.
  */
 
 type Decimal = Prisma.Decimal;
@@ -50,6 +51,10 @@ export interface LedgerBill {
   notes: string | null;
   sourceRentBillId: string | null;
   utilityDetail: null;
+  cancelledAt: Date | null;
+  cancellationReason: string | null;
+  cancelledByUserId: string | null;
+  cancelledByName: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -143,6 +148,14 @@ function matchesId(id: string, filter: unknown): boolean {
   return true;
 }
 
+/** The date filters the billing paths use: an exact day, `in`, or `gt`. */
+function matchesDay(value: Date | null, filter: Date | { in?: Date[]; gt?: Date }): boolean {
+  if (filter instanceof Date) return sameDay(value, filter);
+  if (!value) return false;
+  if (filter.in) return filter.in.some((day) => sameDay(value, day));
+  return !filter.gt || value.getTime() > filter.gt.getTime();
+}
+
 /** Prisma delegates answer with promises; the ledger works synchronously underneath. */
 function later<A extends unknown[], R>(answer: (...args: A) => R): (...args: A) => Promise<R> {
   return (...args: A) => {
@@ -161,6 +174,7 @@ export class ParkingPassLedger {
   passPayments: LedgerPassPayment[] = [];
   refunds: LedgerRefund[] = [];
   submissions: LedgerSubmission[] = [];
+  auditEvents: Record<string, unknown>[] = [];
   leases = new Map<string, LedgerLease>();
   ownerships = new Map<string, LedgerOwnership>();
   prices = new Map<string, Decimal>();
@@ -196,6 +210,10 @@ export class ParkingPassLedger {
 
   passBills(passId: string): LedgerBill[] {
     return this.bills.filter((bill) => bill.parkingPassId === passId);
+  }
+
+  cancelledPassBills(passId: string): LedgerBill[] {
+    return this.passBills(passId).filter((bill) => bill.status === BillStatus.CANCELLED);
   }
 
   openPassBills(passId: string): LedgerBill[] {
@@ -286,6 +304,7 @@ export class ParkingPassLedger {
     const unit = { propertyId: PROPERTY_ID, unitNo: '101', property: { id: PROPERTY_ID, name: 'Brickstone' } };
     return {
       ...bill,
+      resident: { id: bill.residentId, firstName: 'Ada', lastName: 'Santos' },
       lease: bill.leaseId ? { id: bill.leaseId, unit } : null,
       ownership: bill.ownershipId ? { id: bill.ownershipId, unit } : null,
       lateFeeBill: null,
@@ -295,6 +314,7 @@ export class ParkingPassLedger {
       passPayment: passPayment && {
         id: passPayment.id,
         periodEnd: passPayment.periodEnd,
+        createdAt: passPayment.createdAt,
         _count: { refunds: this.refunds.filter((refund) => refund.paymentId === passPayment.id).length },
       },
       _count: {
@@ -307,8 +327,10 @@ export class ParkingPassLedger {
   private billMatches(bill: LedgerBill, where: Where): boolean {
     if (where.id !== undefined && !matchesId(bill.id, where.id)) return false;
     if (where.parkingPassId !== undefined && bill.parkingPassId !== where.parkingPassId) return false;
-    if (where.status !== undefined && bill.status !== where.status) return false;
-    if (where.billingPeriod !== undefined && !sameDay(bill.billingPeriod, where.billingPeriod as Date)) return false;
+    if (where.status !== undefined && !matchesId(bill.status, where.status)) return false;
+    if (where.billingPeriod !== undefined) {
+      if (!matchesDay(bill.billingPeriod, where.billingPeriod as Date | { in?: Date[]; gt?: Date })) return false;
+    }
     return true;
   }
 
@@ -382,6 +404,17 @@ export class ParkingPassLedger {
         this.passPayments = this.passPayments.filter((payment) => payment.id !== where.id);
         return row;
       }),
+      findMany: later(({ where }: { where: { passId: string } }) =>
+        this.passPayments.filter((payment) => payment.passId === where.passId),
+      ),
+      count: later(({ where }: { where: { passId: string; periodStart: Date; createdAt: { gt: Date } } }) =>
+        this.passPayments.filter(
+          (payment) =>
+            payment.passId === where.passId &&
+            sameDay(payment.periodStart, where.periodStart) &&
+            payment.createdAt.getTime() > where.createdAt.gt.getTime(),
+        ).length,
+      ),
       aggregate: later(({ where }: { where: { passId: string } }) => {
         const ends = this.passPayments
           .filter((payment) => payment.passId === where.passId)
@@ -421,6 +454,10 @@ export class ParkingPassLedger {
         const bill = this.bills.find((row) => this.billMatches(row, where));
         return bill ? this.billView(bill) : null;
       }),
+      findUnique: later(({ where }: { where: { id: string } }) => {
+        const bill = this.bills.find((row) => row.id === where.id);
+        return bill ? this.billView(bill) : null;
+      }),
       findFirstOrThrow: later(({ where }: { where: Where }) => this.billView(this.requireBill((row) => this.billMatches(row, where)))),
       findUniqueOrThrow: later(({ where }: { where: { id: string } }) =>
         this.billView(this.requireBill((row) => row.id === where.id)),
@@ -431,6 +468,7 @@ export class ParkingPassLedger {
           const duplicate = this.bills.some(
             (bill) =>
               fields.parkingPassId !== undefined &&
+              bill.status !== BillStatus.CANCELLED &&
               bill.parkingPassId === fields.parkingPassId &&
               sameDay(bill.billingPeriod, fields.billingPeriod as Date),
           );
@@ -448,6 +486,10 @@ export class ParkingPassLedger {
             billingPeriod: null,
             sourceRentBillId: null,
             utilityDetail: null,
+            cancelledAt: null,
+            cancellationReason: null,
+            cancelledByUserId: null,
+            cancelledByName: null,
             ...fields,
             id: this.id('bill'),
             createdAt: now,
@@ -461,7 +503,8 @@ export class ParkingPassLedger {
         const bill = this.requireBill((row) => row.id === where.id);
         // Prisma takes a number for a Decimal column and hands back a Decimal.
         const amount = data.amount === undefined ? undefined : money(String(data.amount));
-        Object.assign(bill, data, amount === undefined ? {} : { amount });
+        const given = Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined));
+        Object.assign(bill, given, amount === undefined ? {} : { amount });
         return this.billView(bill);
       }),
       updateMany: later(({ where, data }: { where: Where; data: Partial<LedgerBill> }) => {
@@ -469,20 +512,7 @@ export class ParkingPassLedger {
         rows.forEach((bill) => Object.assign(bill, data));
         return { count: rows.length };
       }),
-      delete: later(({ where }: { where: { id: string } }) => {
-        const bill = this.requireBill((row) => row.id === where.id);
-        this.bills = this.bills.filter((row) => row.id !== where.id);
-        return bill;
-      }),
-      deleteMany: later(({ where }: { where: Where }) => {
-        const doomed = this.bills.filter((bill) => this.billMatches(bill, where));
-        if (doomed.some((bill) => this.payments.some((payment) => payment.billId === bill.id))) {
-          throw new Error('A bill with payments cannot be deleted here');
-        }
-        this.bills = this.bills.filter((bill) => !doomed.includes(bill));
-        return { count: doomed.length };
-      }),
-      count: later(() => 0),
+      count: later(({ where }: { where: Where }) => this.bills.filter((bill) => this.billMatches(bill, where)).length),
     },
     payment: {
       findFirst: later(({ where }: { where: Where }) => {
@@ -541,6 +571,9 @@ export class ParkingPassLedger {
       findUnique: later(() => null),
     },
     paymentSubmission: {
+      count: later(({ where }: { where: { billId: string; status: string } }) =>
+        this.submissions.filter((row) => row.billId === where.billId && row.status === where.status).length,
+      ),
       findFirst: later(({ where }: { where: { id: string } }) => {
         const submission = this.submissions.find((row) => row.id === where.id);
         if (!submission) return null;
@@ -557,6 +590,12 @@ export class ParkingPassLedger {
         if (!submission) throw new Error('No submission');
         Object.assign(submission, data);
         return { ...submission, resident: undefined, bill: undefined, payment: null };
+      }),
+    },
+    auditEvent: {
+      create: later(({ data }: { data: Record<string, unknown> }) => {
+        this.auditEvents.push(data);
+        return data;
       }),
     },
     kitEvent: { updateMany: later(() => ({ count: 0 })) },

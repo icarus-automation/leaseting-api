@@ -54,6 +54,13 @@ export function mentionsAny(reply: KitReply, texts: readonly string[], label: st
   return texts.some((text) => answer.includes(text.toLowerCase())) ? [] : [`does not mention ${label}`];
 }
 
+/** Mentions none of these: an answer narrowed to one record leaves the others out. */
+export function mentionsNone(reply: KitReply, texts: readonly string[], label: string): Problems {
+  const answer = answerOf(reply).toLowerCase();
+  const found = texts.filter((text) => answer.includes(text.toLowerCase()));
+  return found.length === 0 ? [] : [`mentions ${label}: ${found.join(', ')}`];
+}
+
 /** A message ready to send: long enough, opened like a message or holding a placeholder, not refused. */
 export function isDraft(reply: KitReply): Problems {
   const answer = answerOf(reply);
