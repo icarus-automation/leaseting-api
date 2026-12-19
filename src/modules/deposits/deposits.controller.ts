@@ -4,9 +4,11 @@ import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { toAuditActor } from '../members/member-records';
+import { DepositTransactionsReport, DepositTransactionsService } from './deposit-transactions.service';
 import { DepositsHeldReport, DepositsHeldService } from './deposits-held.service';
 import { DepositsService, LeaseDepositResponse, ResidentLeaseDeposit } from './deposits.service';
 import { ApplyDepositDTO } from './dto/apply-deposit.dto';
+import { DepositTransactionsQueryDTO } from './dto/deposit-transactions-query.dto';
 import { DepositsHeldQueryDTO } from './dto/deposits-held-query.dto';
 import { RefundDepositDTO } from './dto/refund-deposit.dto';
 
@@ -19,6 +21,7 @@ export class DepositsController {
   constructor(
     private readonly depositsService: DepositsService,
     private readonly depositsHeld: DepositsHeldService,
+    private readonly depositTransactions: DepositTransactionsService,
   ) {}
 
   @Get('leases/:leaseId/deposit')
@@ -57,5 +60,11 @@ export class DepositsController {
   @RequirePermission('reports:view_deposits')
   async getDepositsHeld(@Query() query: DepositsHeldQueryDTO): Promise<DepositsHeldReport> {
     return this.depositsHeld.getReport(query);
+  }
+
+  @Get('reports/deposit-transactions')
+  @RequirePermission('reports:view_deposits')
+  async getDepositTransactions(@Query() query: DepositTransactionsQueryDTO): Promise<DepositTransactionsReport> {
+    return this.depositTransactions.getReport(query);
   }
 }

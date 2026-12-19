@@ -40,6 +40,8 @@ export interface OutstandingBill {
   type: BillType;
   /** The bill's snapshotted charge name. Set by [fetchOutstandingBills]. */
   chargeName?: string | null;
+  /** A refundable deposit, owed until paid and then held. Set by [fetchOutstandingBills]. */
+  isDeposit?: boolean;
   dueDate: Date;
   amount: Prisma.Decimal;
   paid: Prisma.Decimal;

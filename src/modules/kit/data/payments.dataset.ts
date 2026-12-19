@@ -2,14 +2,9 @@ import { BillStatus, PaymentMethod, Prisma } from '@prisma/client';
 import { z } from 'zod';
 
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../../bills/bill-source';
-import {
-  billTypeLabel,
-  fullName,
-  paymentMethodLabel,
-  paymentMethodWithDestination,
-} from '../../reports/report-format.util';
+import { fullName, paymentMethodLabel, paymentMethodWithDestination } from '../../reports/report-format.util';
 import { dateOnlyToday } from '../../../common/utils/date.util';
-import { formatValue, toNumber } from './dataset-format.util';
+import { formatValue, kitBillLabel, toNumber } from './dataset-format.util';
 import { billEntity, tenantEntity, withEntities } from './kit-entity';
 import {
   addDays,
@@ -40,7 +35,8 @@ export const paymentsDataset = defineDataset({
     '(with the destination an online payment went to) ' +
     'and reference number. Use for collection summaries, receipt logs, remittance reports, ' +
     '"what did we collect", "who paid". Refundable deposits are not revenue and are left out; ' +
-    'a deposit applied to a bill shows here with method DEPOSIT. Parking gate fees are not here: ' +
+    'a deposit applied to a bill shows here with method DEPOSIT. Deposits themselves are in deposits. ' +
+    'Parking gate fees are not here: ' +
     'use the parking_ datasets for parking money.',
   paramsDoc:
     'from and to (yyyy-mm-dd, defaults to the last 90 days), property (property name), search (tenant name), ' +
@@ -105,6 +101,7 @@ export const paymentsDataset = defineDataset({
             id: true,
             type: true,
             chargeName: true,
+            isDeposit: true,
             status: true,
             amount: true,
             dueDate: true,
@@ -124,7 +121,7 @@ export const paymentsDataset = defineDataset({
         residentName,
         propertyName: unit.property.name,
         unitNo: unit.unitNo,
-        billType: billTypeLabel(payment.bill.type),
+        billType: kitBillLabel(bill),
         amount: toNumber(payment.amount),
         method: paymentMethodWithDestination(payment.method, payment.destination?.displayName),
         referenceNo: payment.referenceNo,

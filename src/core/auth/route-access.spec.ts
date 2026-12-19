@@ -90,6 +90,7 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'POST /leases/:leaseId/deposit/applications': ['owner', 'admin'],
   'GET /residents/:residentId/deposits': ['owner', 'admin', 'member'],
   'GET /reports/deposits-held': ['owner', 'admin', 'member'],
+  'GET /reports/deposit-transactions': ['owner', 'admin', 'member'],
   'PUT /leases/:id/late-fees': ['owner', 'admin', 'member'],
   'GET /portal/deposits': ['owner', 'admin', 'member', 'resident'],
   // Read-only counts for the rent and dues runs, open to whoever may start them.
@@ -529,6 +530,7 @@ describe('role parity with the @OrgRoles baseline', () => {
         'GET /reports/delinquency': ['reports:view_delinquency'],
         'GET /reports/revenue-by-resident': ['reports:view_revenue'],
         'GET /reports/deposits-held': ['reports:view_deposits'],
+        'GET /reports/deposit-transactions': ['reports:view_deposits'],
         'GET /reports/parking/revenue': ['reports:view_parking'],
         'GET /reports/parking/shift-cash': ['reports:view_parking'],
         'GET /reports/parking/voids': ['reports:view_parking'],

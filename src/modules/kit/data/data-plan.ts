@@ -168,6 +168,9 @@ export function planPrompt(today: string): string {
     `parked" are ${datasetRef('parking_summary')}. Set period to today, yesterday, this_week or this_month,`,
     'or to custom with from and to for any other days. "As of today" means today.',
     '',
+    `Refundable deposits, held, applied, refunded or still owed, are ${datasetRef('deposits')}, never payments:`,
+    'a paid deposit is held for the tenant, not collected revenue.',
+    '',
     'Rules for params:',
     '- Only use filters listed for the dataset you picked. Omit anything you are unsure of.',
     '- When the request names a person, put that name in `search` exactly as the user wrote',
@@ -201,6 +204,6 @@ export function pickedResidentsPrompt(residents: readonly KitResident[]): string
     'The app narrows the records to them itself. Leave `search` out. When the answer needs',
     'records, choose a dataset that can be narrowed to tenants: ' +
       `${datasetRef('resident_account')}, ${datasetRef('unpaid_bills')}, ${datasetRef('payments')}, ` +
-      `${datasetRef('leases')} or ${datasetRef('residents')}.`,
+      `${datasetRef('deposits')}, ${datasetRef('leases')} or ${datasetRef('residents')}.`,
   ].join('\n');
 }

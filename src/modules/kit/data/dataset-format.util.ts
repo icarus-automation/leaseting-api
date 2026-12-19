@@ -1,8 +1,23 @@
-import { Prisma } from '@prisma/client';
+import { type BillType, Prisma } from '@prisma/client';
 
+import { billLabel } from '../../bills/bill-type-labels.const';
 import type { ColumnKind, DatasetValue } from './dataset.types';
 
 const EMPTY = '-';
+
+/** What a deposit bill with no charge name is, as the move-in flow raises it. */
+const DEPOSIT_NAME = 'Security Deposit';
+
+/**
+ * A bill as Kit names it: its charge name, else its type's label, as the app
+ * shows it. A deposit says it is refundable, so a Security Deposit (stored as
+ * type OTHER) never reads as "Other Charges".
+ */
+export function kitBillLabel(bill: { type: BillType; chargeName?: string | null; isDeposit?: boolean }): string {
+  if (!bill.isDeposit) return billLabel({ type: bill.type, chargeName: bill.chargeName ?? null });
+  const name = bill.chargeName?.trim() || DEPOSIT_NAME;
+  return /deposit/i.test(name) ? `${name} (refundable)` : `${name} (refundable deposit)`;
+}
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 

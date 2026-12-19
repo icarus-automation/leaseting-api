@@ -122,8 +122,8 @@ const helpInput = z.object({
 
 const READ_DESCRIPTION = [
   "Reads lists and figures from this organization's records. Use it for who owes, overdue bills, payments,",
-  "leases ending or ended, vacancies, occupancy, parking money and stays, one tenant's balance and payment",
-  "history, and today's priorities. Rows come back as a table with the filters applied.",
+  "deposits, leases ending or ended, vacancies, occupancy, parking money and stays, one tenant's balance and",
+  "payment history, and today's priorities. Rows come back as a table with the filters applied.",
   '',
   'Datasets and their filters:',
   catalogPrompt(),
@@ -135,6 +135,8 @@ const READ_DESCRIPTION = [
   `- "Unpaid", "behind" and "who owes" are ${datasetRef('unpaid_bills')}. "Late", "overdue" and "past due" are stricter:`,
   '  set overdueOnly: true, since rent is billed before it falls due.',
   `- One tenant's balance or payment history is ${datasetRef('resident_account')} with \`tenant\` set.`,
+  `- Deposits (held, received, applied to a bill, refunded or still owed) are ${datasetRef('deposits')}. It`,
+  '  includes ended and terminated leases. For one unit, set filters.unit to its number.',
   `- Today's priorities ("what is urgent", "what needs my attention") are ${datasetRef(ATTENTION_DATASET_ID)}.`,
   `  A list of one kind of record ("which bills are overdue") is that record's own dataset.`,
   `- Parking money is never in ${datasetRef('payments')}, which holds tenant bill payments only. Parking income,`,

@@ -251,6 +251,9 @@ async function uploadSeedQr(name: string, body: Buffer): Promise<string> {
   return key;
 }
 
+/** Shared by every demo tenant login except the Residence Care tester's. */
+const DEMO_TENANT_PASSWORD = 'staff123';
+
 /** Demo Residence Care logins already have a password, so they are active. */
 async function provisionResidenceCare(
   tx: Prisma.TransactionClient,
@@ -545,7 +548,7 @@ export async function seedProdData(): Promise<{ organizationId: string; property
       organization.id,
       lauren,
       'lauren.tan@gmail.com',
-      'lauren103rent',
+      DEMO_TENANT_PASSWORD,
     );
 
     const anaEnd = addDaysUtc(today, 12);
@@ -577,7 +580,7 @@ export async function seedProdData(): Promise<{ organizationId: string; property
       rentStatesEndingWith(anaPeriods, [], 'unpaid'),
       { method: PaymentMethod.CHECK, check: { bank: 'BPI', numberPrefix: 'CHK-' } },
     );
-    const anaLogin = await provisionResidenceCare(tx, organization.id, ana, 'ana.reyes@gmail.com', 'ana104rent');
+    const anaLogin = await provisionResidenceCare(tx, organization.id, ana, 'ana.reyes@gmail.com', DEMO_TENANT_PASSWORD);
 
     const mark = await createResident({
       firstName: 'Mark Anthony',
@@ -612,7 +615,7 @@ export async function seedProdData(): Promise<{ organizationId: string; property
       2064,
       true,
     );
-    const markLogin = await provisionResidenceCare(tx, organization.id, mark, 'ma.bello@gmail.com', 'mark105rent');
+    const markLogin = await provisionResidenceCare(tx, organization.id, mark, 'ma.bello@gmail.com', DEMO_TENANT_PASSWORD);
 
     const aceStart = periodOf(monthsBefore(today, 3));
     const ace = await createResident({
@@ -694,7 +697,7 @@ export async function seedProdData(): Promise<{ organizationId: string; property
       organization.id,
       rafael,
       'rafael.domingo@gmail.com',
-      'rafael107rent',
+      DEMO_TENANT_PASSWORD,
     );
 
     // Version 2 came out 20 days ago. Ana, Ace, and Rafael agreed to it in
@@ -785,8 +788,8 @@ export async function seedProdData(): Promise<{ organizationId: string; property
   console.log('  Rent is paid online to Maya (106, 107), BDO (103), and USDT (105), by check (104), and utilities in cash.');
   console.log('  Staff login: admin@leaseting.com / admin123');
   console.log('  Residence Care: acegabriel0809@gmail.com / pogingace');
-  console.log('  Other portal passwords: lauren103rent · ana104rent');
-  console.log('  Residence Care, password already set: ma.bello@gmail.com / mark105rent');
+  console.log(`  Other portal passwords (Lauren, Ana): ${DEMO_TENANT_PASSWORD}`);
+  console.log(`  Residence Care, password already set: ma.bello@gmail.com / ${DEMO_TENANT_PASSWORD}`);
   console.log('  Privacy notice: v1 starter at opening, v2 published 20 days ago by the owner.');
   console.log('  Consent: every tenant attested at move-in. Ana, Ace, and Rafael agreed to v2 in the app;');
   console.log('  Lauren agreed to v1 only (asked again on her next open); Mark has not signed in yet.');

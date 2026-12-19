@@ -163,6 +163,7 @@ const SCOPABLE_ROUTES: Record<string, Handling> = {
   'GET /reports/ar-aging/detail': 'filtered',
   'GET /reports/delinquency': 'filtered',
   'GET /reports/deposits-held': 'filtered',
+  'GET /reports/deposit-transactions': 'filtered',
   'GET /reports/parking/revenue': 'filtered',
   'GET /reports/parking/shift-cash': 'filtered',
   'GET /reports/parking/voids': 'filtered',

@@ -238,3 +238,78 @@ describe('AiService.streamToolLoop', () => {
     expect(usage.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'error' }));
   });
 });
+
+describe('AiService.streamToolLoop status', () => {
+  type ChunkHandler = (event: { chunk: Record<string, unknown> }) => void;
+
+  /** One pass whose stream yields these chunks through onChunk, as the SDK does. */
+  function passWithChunks(chunks: Record<string, unknown>[], text: string) {
+    return ((options: { onChunk?: ChunkHandler }) => {
+      for (const chunk of chunks) options.onChunk?.({ chunk });
+      return loopPass({ text });
+    }) as never;
+  }
+
+  it('reports each step, each tool call with its input, and the first reply text of a step', async () => {
+    streamTextMock.mockImplementation(
+      passWithChunks(
+        [
+          { type: 'start-step' },
+          { type: 'text-delta', id: 't0', text: '   ' },
+          { type: 'tool-call', toolCallId: 'c1', toolName: 'find', input: { query: 'Patrick Toledo' } },
+          { type: 'tool-result', toolCallId: 'c1', toolName: 'find', output: {} },
+          { type: 'start-step' },
+          { type: 'text-delta', id: 't1', text: 'Patrick ' },
+          { type: 'text-delta', id: 't1', text: 'holds ₱4,500.00.' },
+        ],
+        'Patrick holds ₱4,500.00.',
+      ),
+    );
+    const statuses: unknown[] = [];
+
+    await build().service.streamToolLoop({ ...LOOP_REQUEST, onStatus: (status) => statuses.push(status) }, () => undefined);
+
+    expect(statuses).toEqual([
+      { phase: 'thinking', step: 0 },
+      { phase: 'tool', toolName: 'find', input: { query: 'Patrick Toledo' } },
+      { phase: 'thinking', step: 1 },
+      { phase: 'writing' },
+    ]);
+  });
+
+  it('keeps counting steps into the recovery pass', async () => {
+    streamTextMock
+      .mockImplementationOnce(passWithChunks([{ type: 'start-step' }, { type: 'start-step' }], ''))
+      .mockImplementationOnce(passWithChunks([{ type: 'start-step' }, { type: 'text-delta', id: 't', text: 'Done.' }], 'Done.'));
+    const statuses: unknown[] = [];
+
+    await build().service.streamToolLoop({ ...LOOP_REQUEST, onStatus: (status) => statuses.push(status) }, () => undefined);
+
+    expect(statuses).toEqual([
+      { phase: 'thinking', step: 0 },
+      { phase: 'thinking', step: 1 },
+      { phase: 'thinking', step: 2 },
+      { phase: 'writing' },
+    ]);
+  });
+
+  it('answers even when reporting a status throws', async () => {
+    streamTextMock.mockImplementation(passWithChunks([{ type: 'start-step' }], 'Answer'));
+    const onStatus = jest.fn(() => {
+      throw new Error('client went away');
+    });
+
+    const result = await build().service.streamToolLoop({ ...LOOP_REQUEST, onStatus }, () => undefined);
+
+    expect(result).toEqual({ text: 'Answer', stoppedEarly: false });
+    expect(onStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes no chunk handler when nobody listens for status', async () => {
+    streamTextMock.mockReturnValue(loopPass({ text: 'Answer' }));
+
+    await build().service.streamToolLoop(LOOP_REQUEST, () => undefined);
+
+    expect(streamTextMock.mock.calls[0][0]).not.toHaveProperty('onChunk');
+  });
+});

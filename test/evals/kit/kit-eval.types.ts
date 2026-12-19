@@ -58,6 +58,13 @@ export interface Truth {
   pastLease: { unitNo: string; propertyName: string; tenants: string[]; terminated: boolean };
   /** A property with tenants who owe, those tenants, and tenants who owe only at other properties. */
   propertyDebtors: { propertyName: string; tenants: string[]; elsewhere: string[] };
+  /** Deposits recorded through the API before the cases run, as the Deposits held report shows them. */
+  deposits: {
+    /** A tenant renting now whose deposit was partly applied to one of their bills. */
+    current: { tenant: string; unitNo: string; heldNow: number; applied: number; appliedTo: string };
+    /** A tenant whose lease ended or was terminated with deposit money still held. */
+    movedOut: { tenant: string; unitNo: string; heldNow: number };
+  };
   /** Today's morning briefs, written fresh before the cases run. */
   attention: {
     /** Every listed item's title, property by property, in brief order. */

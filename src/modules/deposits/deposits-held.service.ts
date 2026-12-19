@@ -4,12 +4,11 @@ import { Prisma } from '@prisma/client';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { depositTotals } from './deposit-ledger';
+import { type DepositLeaseStatus, depositTotals, leaseStatusOn } from './deposit-ledger';
 import { toDay } from './deposits.service';
 import { DepositsHeldQueryDTO } from './dto/deposits-held-query.dto';
 
-/** Where the lease stood on the report date. */
-export type DepositLeaseStatus = 'UPCOMING' | 'ACTIVE' | 'ENDED' | 'TERMINATED';
+export { type DepositLeaseStatus, leaseStatusOn } from './deposit-ledger';
 
 export interface DepositsHeldRow {
   leaseId: string;
@@ -109,17 +108,6 @@ export class DepositsHeldService {
 
     return { asOf: toDay(asOf), rows, totals: sumRows(rows) };
   }
-}
-
-/** Ended and terminated leases still owe their deposit until it is refunded or applied. */
-export function leaseStatusOn(
-  lease: { startDate: Date; endDate: Date; terminatedAt: Date | null },
-  asOf: Date,
-): DepositLeaseStatus {
-  if (lease.terminatedAt && toDay(lease.terminatedAt) <= toDay(asOf)) return 'TERMINATED';
-  if (lease.endDate < asOf) return 'ENDED';
-  if (lease.startDate > asOf) return 'UPCOMING';
-  return 'ACTIVE';
 }
 
 function sumRows(rows: DepositsHeldRow[]): DepositsHeldReport['totals'] {

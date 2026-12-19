@@ -4,6 +4,7 @@ import {
   NoObjectGeneratedError,
   type StepResult,
   type StopCondition,
+  type TextStreamPart,
   type ToolSet,
   TypeValidationError,
   generateObject,
@@ -83,7 +84,19 @@ export interface AiToolLoopRequest extends AiTextRequest {
   instructions?: () => string;
   /** What the turn's tool calls came to, for the usage log. */
   describe?: () => string;
+  /**
+   * Where the loop stands as it runs, for a progress line: a step starting,
+   * a tool being called, or reply text starting in a step. Best effort: a
+   * callback that throws is logged and never breaks the loop.
+   */
+  onStatus?: (status: AiLoopStatus) => void;
 }
+
+/** One moment of a tool loop. `step` counts from 0, the recovery pass included. */
+export type AiLoopStatus =
+  | { phase: 'thinking'; step: number }
+  | { phase: 'tool'; toolName: string; input: unknown }
+  | { phase: 'writing' };
 
 export interface AiToolLoopResult {
   /** The reply, trimmed. Empty only when `stopWhen` ended the loop. */
@@ -269,11 +282,12 @@ export class AiService {
     const resolved = this.resolveOrThrow(request.role);
     const startedAt = Date.now();
     const abortSignal = abortSignalFor(request);
+    const onChunk = request.onStatus ? this.statusReporter(request.onStatus) : undefined;
     let usage: ProviderUsage = {};
     let attempts = 0;
 
     try {
-      const loop = await this.streamPass(resolved, request, request.messages, abortSignal, onDelta, 'tools');
+      const loop = await this.streamPass(resolved, request, request.messages, abortSignal, onDelta, 'tools', onChunk);
       usage = addUsage(usage, loop.usage);
       attempts += loop.steps.length;
       const stoppedEarly = request.stopWhen ? await request.stopWhen({ steps: loop.steps }) : false;
@@ -288,6 +302,7 @@ export class AiService {
           abortSignal,
           onDelta,
           'answer',
+          onChunk,
         );
         usage = addUsage(usage, recovery.usage);
         attempts += 1;
@@ -331,6 +346,7 @@ export class AiService {
     abortSignal: AbortSignal,
     onDelta: (delta: string) => void,
     mode: 'tools' | 'answer',
+    onChunk?: (event: { chunk: TextStreamPart<ToolSet> }) => void,
   ): Promise<LoopPass> {
     let streamError: unknown;
     const instructions = (): string => request.instructions?.() ?? request.system;
@@ -339,6 +355,7 @@ export class AiService {
       instructions: mode === 'tools' ? instructions() : instructions() + FINAL_ANSWER_NUDGE,
       messages,
       tools: request.tools,
+      ...(onChunk ? { onChunk } : {}),
       ...(mode === 'tools'
         ? {
             stopWhen: [stepCountIs(request.maxSteps), ...(request.stopWhen ? [request.stopWhen] : [])],
@@ -368,6 +385,42 @@ export class AiService {
       result.responseMessages,
     ]);
     return { text: text.trim(), steps, usage, responseMessages };
+  }
+
+  /**
+   * Turns the stream's chunks into loop statuses: each step's start, each tool
+   * call with its input, and the first reply text of a step. Shared by the loop
+   * and its recovery pass, so steps keep counting across both.
+   */
+  private statusReporter(onStatus: (status: AiLoopStatus) => void): (event: { chunk: TextStreamPart<ToolSet> }) => void {
+    let step = -1;
+    let writing = false;
+    const report = (status: AiLoopStatus): void => {
+      try {
+        onStatus(status);
+      } catch (error) {
+        this.logger.warn(`Tool loop status could not be reported: ${describeError(error)}`);
+      }
+    };
+    return ({ chunk }) => {
+      switch (chunk.type) {
+        case 'start-step':
+          step += 1;
+          writing = false;
+          report({ phase: 'thinking', step });
+          return;
+        case 'tool-call':
+          report({ phase: 'tool', toolName: chunk.toolName, input: chunk.input });
+          return;
+        case 'text-delta':
+          if (writing || !chunk.text.trim()) return;
+          writing = true;
+          report({ phase: 'writing' });
+          return;
+        default:
+          return;
+      }
+    };
   }
 
   async optionalObject<T>(request: AiObjectRequest<T>): Promise<T | null> {

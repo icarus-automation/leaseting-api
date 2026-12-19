@@ -10,6 +10,23 @@ export type KitStreamStarted = {
 
 export type KitStreamDelta = {
   text: string;
+  /**
+   * Set on the greeting a new conversation opens with. It is not the answer
+   * yet, so the client keeps showing Kit at work until real text arrives.
+   */
+  opening?: true;
+};
+
+export type KitStatusPhase = 'thinking' | 'tool' | 'writing';
+
+/**
+ * What Kit is doing while a chat turn runs, in words for the user, like
+ * "Looking up Patrick Toledo…". Never a tool name or an id. Clients that do
+ * not know the event skip it.
+ */
+export type KitStreamStatus = {
+  phase: KitStatusPhase;
+  label: string;
 };
 
 export type KitStreamDone = {
@@ -29,6 +46,7 @@ export type KitStreamError = {
 export type KitStreamEvent =
   | { event: 'started'; data: KitStreamStarted }
   | { event: 'delta'; data: KitStreamDelta }
+  | { event: 'status'; data: KitStreamStatus }
   | { event: 'done'; data: KitStreamDone }
   | { event: 'error'; data: KitStreamError };
 

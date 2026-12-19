@@ -41,9 +41,14 @@ export const KIT_APP_PAGES: readonly KitAppPage[] = [
     title: 'Tenants',
     route: '/residents',
     allOf: ['residents:view'],
-    use: 'tenant records and onboarding. The New tenant button adds a tenant',
+    use: "tenant records and onboarding. A tenant's profile shows the deposits held for them. The New tenant button adds a tenant",
   },
-  { title: 'Leases', route: '/leases', allOf: ['leases:view'], use: 'leases and their terms' },
+  {
+    title: 'Leases',
+    route: '/leases',
+    allOf: ['leases:view'],
+    use: "leases and their terms. A lease's page holds its deposit: Apply to bill and Refund are there",
+  },
   {
     title: 'Bills',
     route: '/bills',

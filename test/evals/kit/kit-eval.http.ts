@@ -63,6 +63,23 @@ export interface Page<T> {
   meta: { total: number; page: number; limit: number; lastPage: number };
 }
 
+const PAGE_LIMIT = 50;
+
+/** Every row of a paginated list, page by page. */
+export async function allPages<T>(client: EvalClient, path: string, query: Query): Promise<T[]> {
+  const rows: T[] = [];
+  for (let page = 1; ; page += 1) {
+    const result = await client.get<Page<T>>(path, { ...query, page, limit: PAGE_LIMIT });
+    rows.push(...result.data);
+    if (page >= result.meta.lastPage) return rows;
+  }
+}
+
+/** A person's name as the app's screens show it. */
+export function fullName(person: { firstName: string; lastName: string }): string {
+  return `${person.firstName} ${person.lastName}`.replace(/\s+/g, ' ').trim();
+}
+
 function unwrap(body: unknown): unknown {
   if (body && typeof body === 'object' && 'statusCode' in body && 'data' in body) {
     const { data, meta } = body as { data: unknown; meta?: unknown };

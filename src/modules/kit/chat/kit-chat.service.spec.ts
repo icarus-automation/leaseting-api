@@ -1,7 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { KitChatRole, KitDocumentFormat, KitDocumentStatus } from '@prisma/client';
 
-import type { AiService } from '../../../core/ai/ai.service';
+import type { AiLoopStatus, AiService } from '../../../core/ai/ai.service';
 import type { PrismaService } from '../../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../../core/database/tenant-context';
 import type { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
@@ -62,6 +62,7 @@ interface LoopRequest {
   stopWhen: (state: { steps: unknown[] }) => boolean;
   describe: () => string;
   abortSignal?: AbortSignal;
+  onStatus?: (status: AiLoopStatus) => void;
 }
 
 interface ToolCall {
@@ -394,7 +395,8 @@ describe('KitChatService reply streaming', () => {
 
     expect(events.slice(0, 3)).toEqual([
       { event: 'started', data: { status: 'started', mode: 'chat' } },
-      { event: 'delta', data: { text: 'Hey, Pat.\n\n' } },
+      // The greeting is marked, so the client keeps showing Kit at work until the answer starts.
+      { event: 'delta', data: { text: 'Hey, Pat.\n\n', opening: true } },
       { event: 'delta', data: { text: 'Ordinary ' } },
     ]);
     expect(events[3]).toEqual({ event: 'delta', data: { text: 'answer' } });
@@ -408,6 +410,41 @@ describe('KitChatService reply streaming', () => {
     ).toBe(true);
     expect(ai.streamToolLoop).toHaveBeenCalled();
     expect(documents.generateDocument).not.toHaveBeenCalled();
+  });
+
+  it('streams what Kit is doing as plain-language status, never a tool name or an id', async () => {
+    const { service, ai } = build();
+    const leaseId = '7d0c1e7a-4f3b-4a52-9c1e-0b8a2f6d5e41';
+    ai.streamToolLoop.mockImplementation((request: LoopRequest, onDelta: (text: string) => void) => {
+      request.onStatus?.({ phase: 'thinking', step: 0 });
+      request.onStatus?.({ phase: 'tool', toolName: 'find', input: { query: 'Patrick Toledo' } });
+      request.onStatus?.({ phase: 'tool', toolName: 'unit_history', input: { unit: '102', leaseId } });
+      request.onStatus?.({ phase: 'tool', toolName: 'read_records', input: { dataset: 'deposits', filters: { unit: '102' } } });
+      request.onStatus?.({ phase: 'thinking', step: 1 });
+      request.onStatus?.({ phase: 'writing' });
+      request.onStatus?.({ phase: 'writing' });
+      onDelta('Held now: ₱4,500.00.');
+      return Promise.resolve({ text: 'Held now: ₱4,500.00.', stoppedEarly: false });
+    });
+
+    const events: KitStreamEvent[] = [];
+    await service.startConversationStream(AUTHOR, { content: 'Deposit for unit 102?' }, (event) => events.push(event));
+
+    const statuses = events.flatMap((event) => (event.event === 'status' ? [event.data] : []));
+    expect(statuses).toEqual([
+      { phase: 'thinking', label: 'Thinking…' },
+      { phase: 'tool', label: 'Looking up Patrick Toledo…' },
+      { phase: 'tool', label: "Checking unit 102's lease history…" },
+      { phase: 'tool', label: 'Checking deposits for unit 102…' },
+      { phase: 'thinking', label: 'Going over what I found…' },
+      { phase: 'writing', label: 'Writing the answer…' },
+    ]);
+    const wire = JSON.stringify(statuses);
+    expect(wire).not.toMatch(/find|unit_history|read_records|deposits"|7d0c1e7a/);
+    // Status comes before the answer it describes.
+    expect(events.findIndex((event) => event.event === 'status')).toBeLessThan(
+      events.findIndex((event) => event.event === 'delta' && !event.data.opening),
+    );
   });
 
   it('streams incremental assistant text inside an existing conversation', async () => {

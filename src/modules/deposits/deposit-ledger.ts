@@ -90,6 +90,24 @@ export function depositTotals(
   return { ...totals, balance: totals.held.minus(totals.refunded).minus(totals.applied) };
 }
 
+/** Where a lease stood on a date, as deposit screens and Kit show it. */
+export type DepositLeaseStatus = 'UPCOMING' | 'ACTIVE' | 'ENDED' | 'TERMINATED';
+
+/** Ended and terminated leases still owe their deposit until it is refunded or applied. */
+export function leaseStatusOn(
+  lease: { startDate: Date; endDate: Date; terminatedAt: Date | null },
+  asOf: Date,
+): DepositLeaseStatus {
+  if (lease.terminatedAt && isoDay(lease.terminatedAt) <= isoDay(asOf)) return 'TERMINATED';
+  if (lease.endDate < asOf) return 'ENDED';
+  if (lease.startDate > asOf) return 'UPCOMING';
+  return 'ACTIVE';
+}
+
+function isoDay(value: Date): string {
+  return value.toISOString().slice(0, 10);
+}
+
 /** Opens the lease's ledger on first use and locks it for the rest of the transaction. */
 async function lockLedger(
   tx: Prisma.TransactionClient,

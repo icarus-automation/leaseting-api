@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { KitChatRole, KitDocumentFormat, Prisma } from '@prisma/client';
 
 import { manilaDateOnly } from '../../../common/utils/date.util';
-import { AiService } from '../../../core/ai/ai.service';
+import { type AiLoopStatus, AiService } from '../../../core/ai/ai.service';
 import type { Permission } from '../../../core/auth/permissions';
 import { ChatMessage } from '../../../core/ai/ai.types';
 import { PropertyScopeService } from '../../../core/auth/property-scope.service';
@@ -62,6 +62,7 @@ import {
   unavailableReply,
 } from './kit-known-ask';
 import type { KitStreamEmit } from './kit-chat-stream';
+import { statusEmitter } from './kit-status.util';
 import { readEntities, turnEntities } from './kit-entities.util';
 import {
   KIT_MAX_STEPS,
@@ -269,7 +270,7 @@ export class KitChatService {
     }
 
     emit({ event: 'started', data: { status: 'started', mode: 'chat' } });
-    emit({ event: 'delta', data: { text: greeting } });
+    emit({ event: 'delta', data: { text: greeting, opening: true } });
     const reply =
       plan.mode === 'reply'
         ? this.emitReply(plan, emit)
@@ -505,7 +506,12 @@ export class KitChatService {
     abortSignal?: AbortSignal,
   ): Promise<TurnReply | null> {
     try {
-      const reply = await this.answerWithTools(turn, (text) => emit({ event: 'delta', data: { text } }), abortSignal);
+      const reply = await this.answerWithTools(
+        turn,
+        (text) => emit({ event: 'delta', data: { text } }),
+        abortSignal,
+        statusEmitter((status) => emit({ event: 'status', data: status })),
+      );
       return abortSignal?.aborted ? null : reply;
     } catch (error) {
       if (abortSignal?.aborted) return null;
@@ -523,6 +529,7 @@ export class KitChatService {
     turn: ChatTurn,
     onDelta: (text: string) => void,
     abortSignal?: AbortSignal,
+    onStatus?: (status: AiLoopStatus) => void,
   ): Promise<TurnReply> {
     const { organizationId, ask, history, author, language } = turn;
     const log = newToolLog();
@@ -555,6 +562,7 @@ export class KitChatService {
         describe: () => describeCalls(log),
         timeoutMs: CHAT_TIMEOUT_MS,
         abortSignal,
+        onStatus,
       },
       onDelta,
     );

@@ -44,9 +44,14 @@ export const MORNING_BRIEF_ACCESS_DENIED =
   "You don't have access to the morning brief, so I can't list what needs attention today. " +
   'An admin can add View morning brief to your role.';
 
-/** What Kit says when the asker may not read `dataset`: every guarded dataset but one is parking. */
+export const DEPOSITS_ACCESS_DENIED =
+  "You don't have access to payments, so I can't show deposits. An admin can add View payments to your role.";
+
+/** What Kit says when the asker may not read `dataset`: the guarded datasets besides parking are named here. */
 export function accessDeniedReply(dataset: string | null | undefined): string {
-  return dataset === 'attention' ? MORNING_BRIEF_ACCESS_DENIED : PARKING_ACCESS_DENIED;
+  if (dataset === 'attention') return MORNING_BRIEF_ACCESS_DENIED;
+  if (dataset === 'deposits') return DEPOSITS_ACCESS_DENIED;
+  return PARKING_ACCESS_DENIED;
 }
 
 /** Datasets the eval breaks on purpose (KIT_FAIL_DATASETS), never set in production. */

@@ -117,7 +117,7 @@ export const CHAT_SYSTEM_PROMPT = [
 /** Records Kit cannot read from chat, each with the app page that shows them. */
 const UNREADABLE_RECORDS =
   'the full list of work orders (Work Orders; overdue and reopened ones are in Needs Attention ' +
-  'Today), statements of account (Bills), deposits (Leases), meter readings (Bills), the audit ' +
+  'Today), statements of account (Bills), meter readings (Bills), the audit ' +
   'log (Audit log), and team members and roles (Settings)';
 
 /**
@@ -135,9 +135,9 @@ export function lookupContext(today: string): string {
     '  which record it is. "Who is in 101", "the tenant of unit 4B" and "Juan\'s unit" start here.',
     '- unit_history: everyone who has rented one unit, current and past, with dates and whether each lease',
     '  expired or was terminated. Use it for "who lived in 204 before" or "when did the last lease on 101 end".',
-    '- read_records: lists and figures, such as who owes, overdue bills, payments, leases ending, vacancies,',
-    "  occupancy, parking, one tenant's balance and payment history, and today's priorities. It narrows to a",
-    '  property or a tenant by name.',
+    '- read_records: lists and figures, such as who owes, overdue bills, payments, deposits, leases ending,',
+    "  vacancies, occupancy, parking, one tenant's balance and payment history, and today's priorities. It",
+    '  narrows to a property or a tenant by name.',
     '- help_guides: how to do something in the Leaseting app, where a screen or setting is, or what a field means.',
     '',
     'How to work:',
@@ -168,6 +168,11 @@ export function lookupContext(today: string): string {
     '- When the filters applied define the answer, like what "on time" means or the dates covered, say so in a',
     '  few words.',
     '- A former tenant is one whose lease expired or was terminated, or who is archived. Say which.',
+    '- A deposit bill, such as a Security Deposit, is a refundable deposit, never "Other Charges". Once paid it',
+    '  is held for the tenant: not revenue, and not part of what they owe. Give deposit figures as the deposits',
+    '  records state them: received, applied to bills, refunded, held now and still owed. A tenant who moved',
+    '  out with money still held is owed a refund or an application to their bills. Deposits are managed on the',
+    "  lease's page in Leases, and the tenant's profile in Tenants shows what is held for them.",
     '- "Active tenants" are the ones not archived, as the Tenants screen counts them. When some of them have no',
     '  current lease, give that count too, like "6 active tenants, 5 of them renting now".',
     "- Today's priorities are given exactly as read_records returns them: every item, in order, titles unchanged.",

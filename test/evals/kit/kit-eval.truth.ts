@@ -1,6 +1,7 @@
 import { dateOnlyToday } from '../../../src/common/utils/date.util';
 import { greetingName } from '../../../src/common/utils/greeting-name.util';
-import { EvalClient, type Page } from './kit-eval.http';
+import { readDeposits } from './kit-eval.deposits';
+import { EvalClient, type Page, allPages, fullName } from './kit-eval.http';
 import type { Truth } from './kit-eval.types';
 
 /** A refresh asks the model for the brief's wording, so it gets longer than a plain read. */
@@ -16,7 +17,6 @@ const ATTENDANT = {
   password: process.env.KIT_EVAL_ATTENDANT_PASSWORD ?? process.env.SEED_PARKING_PASSWORD ?? 'parking123',
 };
 
-const PAGE_LIMIT = 50;
 const OVERRIDE_ACTION = 'PARKING_RATE_OVERRIDDEN';
 const DAY_MS = 86_400_000;
 
@@ -60,6 +60,8 @@ interface Summary {
 export async function readTruth(owner: EvalClient): Promise<Truth> {
   const override = await ensurePlanSwitch(owner);
   await ensureEndedLease(owner);
+  // Before the lease reads: a moved-out deposit may end a lease of its own.
+  const deposits = await readDeposits(owner);
   const [summary, debtors, overdue, active, expiring, attention, units, archivedUnits, leases, ended] = await Promise.all([
     owner.get<Summary>('/parking-overview/summary'),
     allPages<ResidentRow>(owner, '/residents', { hasBalance: true }),
@@ -86,6 +88,7 @@ export async function readTruth(owner: EvalClient): Promise<Truth> {
     unitTenant: pickUnitTenant(leases, [...units, ...archivedUnits], debtors),
     pastLease: pickPastLease(ended, leases),
     propertyDebtors: await readPropertyDebtors(owner, debtors),
+    deposits,
   };
 }
 
@@ -322,15 +325,3 @@ function plateOf(event: AuditRow): string {
   return plate;
 }
 
-async function allPages<T>(client: EvalClient, path: string, query: Record<string, string | number | boolean>): Promise<T[]> {
-  const rows: T[] = [];
-  for (let page = 1; ; page += 1) {
-    const result = await client.get<Page<T>>(path, { ...query, page, limit: PAGE_LIMIT });
-    rows.push(...result.data);
-    if (page >= result.meta.lastPage) return rows;
-  }
-}
-
-function fullName(person: { firstName: string; lastName: string }): string {
-  return `${person.firstName} ${person.lastName}`.replace(/\s+/g, ' ').trim();
-}

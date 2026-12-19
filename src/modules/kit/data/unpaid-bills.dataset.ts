@@ -2,8 +2,7 @@ import { z } from 'zod';
 
 import { daysBetweenUtc } from '../../../common/utils/date.util';
 import { fetchOutstandingBills } from '../../reports/receivables.query';
-import { billTypeLabel } from '../../reports/report-format.util';
-import { formatValue, toNumber } from './dataset-format.util';
+import { formatValue, kitBillLabel, toNumber } from './dataset-format.util';
 import { billEntity, tenantEntity, withEntities } from './kit-entity';
 import {
   dateSchema,
@@ -42,7 +41,7 @@ export const unpaidBillsDataset = defineDataset({
     { id: 'contactNo', header: 'Contact', kind: 'text' },
     { id: 'propertyName', header: 'Property', kind: 'text' },
     { id: 'unitNo', header: 'Unit', kind: 'text' },
-    { id: 'billType', header: 'Bill', kind: 'text' },
+    { id: 'billType', header: 'Bill', kind: 'text', hint: 'the charge name; a refundable deposit says so' },
     { id: 'dueDate', header: 'Due Date', kind: 'date' },
     { id: 'daysOverdue', header: 'Days Overdue', kind: 'number', hint: 'negative when not yet due' },
     { id: 'amount', header: 'Amount', kind: 'money' },
@@ -82,7 +81,7 @@ export const unpaidBillsDataset = defineDataset({
             contactNo: bill.contactNo,
             propertyName: bill.propertyName,
             unitNo: bill.unitNo,
-            billType: billTypeLabel(bill.type),
+            billType: kitBillLabel(bill),
             dueDate: bill.dueDate,
             daysOverdue: daysBetweenUtc(bill.dueDate, asOf),
             amount: toNumber(bill.amount),

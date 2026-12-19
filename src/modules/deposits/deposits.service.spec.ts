@@ -235,6 +235,19 @@ describe('DepositsService', () => {
         { leaseId: 'ended', heldBalance: D(5000) },
         { leaseId: 'settled', heldBalance: D(0) },
       ]);
+      const movement = (leaseId: string, type: DepositTransactionType, amount: number, reversedType: DepositTransactionType | null = null) => ({
+        type,
+        amount: D(amount),
+        reversedTransaction: reversedType ? { type: reversedType } : null,
+        ledger: { leaseId },
+      });
+      tx.depositTransaction.findMany.mockResolvedValue([
+        movement('ended', DepositTransactionType.HOLD, 15000),
+        movement('ended', DepositTransactionType.APPLY_TO_BILL, 12000),
+        movement('ended', DepositTransactionType.REVERSAL, 2000, DepositTransactionType.APPLY_TO_BILL),
+        movement('settled', DepositTransactionType.HOLD, 8000),
+        movement('settled', DepositTransactionType.REFUND, 8000),
+      ]);
 
       const rows = await service().getResidentDeposits('resident-1');
 
@@ -242,6 +255,12 @@ describe('DepositsService', () => {
         expect.objectContaining({ leaseId: 'ended', heldBalance: '5000.00', endDate: new Date('2026-01-31') }),
         expect.objectContaining({ leaseId: 'settled', heldBalance: '0.00', pendingAmount: '0.00', terminatedAt: new Date('2025-12-01') }),
       ]);
+      // Where each deposit went, and whether the tenant has moved out: one ended, one terminated.
+      expect(rows[0]).toMatchObject({ leaseStatus: 'ENDED', held: '15000.00', applied: '10000.00', refunded: '0.00' });
+      expect(rows[1]).toMatchObject({ leaseStatus: 'TERMINATED', held: '8000.00', applied: '0.00', refunded: '8000.00' });
+      expect(tx.depositTransaction.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { ledger: { leaseId: { in: ['ended', 'settled', 'never-held'] } } } }),
+      );
     });
   });
 
@@ -256,10 +275,31 @@ describe('DepositsService', () => {
           id: 'dep-2',
           type: BillType.OTHER,
           chargeName: 'Key Deposit',
+          isDeposit: true,
           amount: D(1000),
           dueDate: new Date('2026-12-10'),
           leaseId: 'lease-1',
           payments: [{ amount: D(400) }],
+        },
+        {
+          id: 'rent-12',
+          type: BillType.RENT,
+          chargeName: null,
+          isDeposit: false,
+          amount: D(12000),
+          dueDate: new Date('2026-12-05'),
+          leaseId: 'lease-1',
+          payments: [{ amount: D(2000) }],
+        },
+        {
+          id: 'water-11',
+          type: BillType.WATER,
+          chargeName: null,
+          isDeposit: false,
+          amount: D(300),
+          dueDate: new Date('2026-11-20'),
+          leaseId: 'lease-1',
+          payments: [{ amount: D(300) }],
         },
       ]);
 
@@ -269,6 +309,11 @@ describe('DepositsService', () => {
       expect(result.pendingCharges).toEqual([
         { billId: 'dep-2', label: 'Key Deposit', amount: '1000.00', paid: '400.00', balance: '600.00', dueDate: '2026-12-10' },
       ]);
+      // Everything still owed on the lease, so a refund or an application can say what is left.
+      expect(result.unpaidBills).toEqual({ count: 2, balance: '10600.00' });
+      expect(tx.bill.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ leaseId: 'lease-1', status: BillStatus.UNPAID }) as object }),
+      );
       expect(result.transactions[1]).toMatchObject({ type: 'HOLD', amount: '15000.00', bill: { id: 'dep-1', label: 'Security Deposit' } });
     });
   });

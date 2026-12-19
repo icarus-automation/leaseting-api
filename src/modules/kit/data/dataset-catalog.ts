@@ -1,6 +1,7 @@
 import type { Permission } from '../../../core/auth/permissions';
 import { attentionDataset } from './attention.dataset';
 import type { KitDataset } from './dataset.types';
+import { depositsDataset } from './deposits.dataset';
 import { leasesDataset } from './leases.dataset';
 import { onTimePayersDataset } from './on-time-payers.dataset';
 import { outstandingBalanceDataset } from './outstanding-balance.dataset';
@@ -27,6 +28,7 @@ export const DATASET_IDS = [
   'on_time_payers',
   'resident_account',
   'payments',
+  'deposits',
   'residents',
   'leases',
   'units',
@@ -46,6 +48,7 @@ const DATASETS: readonly KitDataset[] = [
   onTimePayersDataset,
   residentAccountDataset,
   paymentsDataset,
+  depositsDataset,
   residentsDataset,
   leasesDataset,
   unitsDataset,

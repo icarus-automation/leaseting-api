@@ -4,12 +4,8 @@ import type { PropertyScope } from '../../../core/auth/property-scope';
 import type { TenantClient } from '../../../core/database/tenant-context';
 import { CONFIRMED_PAYMENT_WHERE } from '../../bills/confirmed-payment.const';
 import { fetchOutstandingBills } from '../../reports/receivables.query';
-import {
-  billTypeLabel,
-  fullName,
-  paymentMethodWithDestination,
-} from '../../reports/report-format.util';
-import { formatValue } from './dataset-format.util';
+import { fullName, paymentMethodWithDestination } from '../../reports/report-format.util';
+import { formatValue, kitBillLabel } from './dataset-format.util';
 import { billEntity, tenantEntity, withEntities } from './kit-entity';
 import {
   type DatasetRow,
@@ -40,7 +36,8 @@ export const residentAccountDataset = defineDataset({
   title: 'Tenant Balance and Payment History',
   summary:
     'One named tenant\'s exact current balance and recent confirmed payment history, including ' +
-    'the unit, payment amounts, dates, bill due dates and methods. Use only when a tenant is named.',
+    'the unit, payment amounts, dates, bill due dates and methods. Use only when a tenant is named. ' +
+    'For what their deposit holds now, use deposits.',
   paramsDoc: 'search (tenant name, required), asOf (yyyy-mm-dd, defaults to today)',
   byResident: true,
   params,
@@ -52,7 +49,12 @@ export const residentAccountDataset = defineDataset({
     { id: 'currentBalance', header: 'Current Balance', kind: 'money' },
     { id: 'paidOn', header: 'Paid On', kind: 'date' },
     { id: 'paymentAmount', header: 'Payment', kind: 'money' },
-    { id: 'billType', header: 'For', kind: 'text' },
+    {
+      id: 'billType',
+      header: 'For',
+      kind: 'text',
+      hint: 'the bill paid; a refundable deposit is held for the tenant, not earned or owed once paid',
+    },
     { id: 'billDueDate', header: 'Bill Due Date', kind: 'date' },
     { id: 'method', header: 'Method', kind: 'text' },
     { id: 'referenceNo', header: 'Reference', kind: 'text' },
@@ -146,7 +148,7 @@ async function accountRows(query: AccountQuery, resident: AccountResident): Prom
         method: true,
         destination: { select: { displayName: true } },
         referenceNo: true,
-        bill: { select: { type: true, dueDate: true } },
+        bill: { select: { type: true, chargeName: true, isDeposit: true, dueDate: true } },
       },
     }),
   ]);
@@ -193,7 +195,7 @@ async function accountRows(query: AccountQuery, resident: AccountResident): Prom
     currentBalance: index === 0 ? balance : null,
     paidOn: payment.paidOn,
     paymentAmount: payment.amount.toNumber(),
-    billType: billTypeLabel(payment.bill.type),
+    billType: kitBillLabel(payment.bill),
     billDueDate: payment.bill.dueDate,
     method: paymentMethodWithDestination(payment.method, payment.destination?.displayName),
     referenceNo: payment.referenceNo,

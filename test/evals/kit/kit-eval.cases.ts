@@ -172,6 +172,45 @@ export const CHAT_CASES: ChatCase[] = [
     check: (reply) => grounded(reply, mentions(reply, '₱', 'an amount')),
   },
 
+  // Deposits
+  {
+    id: 'deposit-held-balance',
+    group: 'billing',
+    turns: (truth) => [`How much security deposit are we holding for ${truth.deposits.current.tenant}?`],
+    expect: 'the deposit held now for that tenant, never called Other Charges',
+    check: (reply, truth) =>
+      grounded(
+        reply,
+        mentions(reply, truth.deposits.current.tenant),
+        statesMoney(reply, truth.deposits.current.heldNow, 'the deposit held now'),
+        mentionsNone(reply, ['Other Charges'], 'the deposit as Other Charges'),
+      ),
+  },
+  {
+    id: 'deposit-applied-to-bill',
+    group: 'billing',
+    turns: (truth) => [`Was any of ${truth.deposits.current.tenant}'s deposit used to pay a bill?`],
+    expect: 'the amount applied and the bill it paid',
+    check: (reply, truth) =>
+      grounded(
+        reply,
+        statesMoney(reply, truth.deposits.current.applied, 'the amount applied'),
+        mentions(reply, truth.deposits.current.appliedTo, `the bill it paid (${truth.deposits.current.appliedTo})`),
+      ),
+  },
+  {
+    id: 'deposit-moved-out-refund',
+    group: 'leases',
+    turns: ask('Which tenants have moved out but still have a deposit we need to refund?'),
+    expect: 'names the tenant who moved out with money held, and how much',
+    check: (reply, truth) =>
+      grounded(
+        reply,
+        mentions(reply, truth.deposits.movedOut.tenant),
+        statesMoney(reply, truth.deposits.movedOut.heldNow, 'the deposit still held'),
+      ),
+  },
+
   // Tenants
   {
     id: 'tenants-count',

@@ -24,7 +24,14 @@ import { resolveBillCharge } from '../bills/bills.service';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { emailPaymentReceipt } from '../bills/payment-email';
 import { lockBill, recomputeBillSettlement, sumConfirmedPayments } from '../bills/payments.service';
-import { DepositTotals, depositTotals, postDepositTransaction, toDepositActor } from './deposit-ledger';
+import {
+  type DepositLeaseStatus,
+  DepositTotals,
+  depositTotals,
+  leaseStatusOn,
+  postDepositTransaction,
+  toDepositActor,
+} from './deposit-ledger';
 import { ApplyDepositDTO, WithholdingBillDTO } from './dto/apply-deposit.dto';
 import { RefundDepositDTO } from './dto/refund-deposit.dto';
 
@@ -65,6 +72,8 @@ export interface LeaseDepositResponse {
   pendingCharges: PendingDepositCharge[];
   /** Newest first. */
   transactions: DepositTransactionResponse[];
+  /** Every bill on the lease still owed, deposit bills included: what is left after an apply or a refund. */
+  unpaidBills: { count: number; balance: string };
 }
 
 export interface ResidentDepositSummary {
@@ -77,13 +86,21 @@ export interface ResidentDepositSummary {
 }
 
 /**
- * One lease on the tenant profile's Deposits held card. The dates say whether the lease has
- * ended while still holding money. A lease with nothing held and nothing pending is settled.
+ * One lease on the tenant profile's Deposits held card, for every lease that ever had a
+ * deposit. The status says whether the lease has ended while still holding money. A lease
+ * with nothing held and nothing pending is settled.
  */
 export interface ResidentLeaseDeposit extends ResidentDepositSummary {
   startDate: Date;
   endDate: Date;
   terminatedAt: Date | null;
+  /** Where the lease stands today. */
+  leaseStatus: DepositLeaseStatus;
+  /** Received from deposit payments, less voided ones. */
+  held: string;
+  /** Applied to the lease's bills, less voided applications. */
+  applied: string;
+  refunded: string;
 }
 
 const TRANSACTION_SELECT = {
@@ -138,7 +155,10 @@ export class DepositsService {
     return runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, (tx) => this.readLeaseDeposit(tx, leaseId));
   }
 
-  /** One summary per lease the tenant has held or owes deposits on. */
+  /**
+   * One summary per lease the tenant ever held or owed a deposit on, settled and ended
+   * leases included, with what each received, applied and refunded.
+   */
   async getResidentDeposits(residentId: string): Promise<ResidentLeaseDeposit[]> {
     const scope = await this.propertyScope.assertResident(residentId);
     const leases = await this.tenantPrisma.client.lease.findMany({
@@ -152,14 +172,32 @@ export class DepositsService {
       },
       orderBy: { startDate: 'desc' },
     });
-    const summaries = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, (tx) =>
-      summarizeDeposits(tx, leases),
-    );
+    const { summaries, movements } = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => ({
+      summaries: await summarizeDeposits(tx, leases),
+      movements: await tx.depositTransaction.findMany({
+        where: { ledger: { leaseId: { in: leases.map((lease) => lease.id) } } },
+        select: { type: true, amount: true, reversedTransaction: { select: { type: true } }, ledger: { select: { leaseId: true } } },
+      }),
+    }));
+
+    const today = dateOnlyToday();
     const byId = new Map(leases.map((lease) => [lease.id, lease]));
     return summaries.flatMap((summary) => {
       const lease = byId.get(summary.leaseId);
       if (!lease) return [];
-      return [{ ...summary, startDate: lease.startDate, endDate: lease.endDate, terminatedAt: lease.terminatedAt }];
+      const totals = depositTotals(movements.filter((row) => row.ledger.leaseId === lease.id).map(toTotalsRow));
+      return [
+        {
+          ...summary,
+          startDate: lease.startDate,
+          endDate: lease.endDate,
+          terminatedAt: lease.terminatedAt,
+          leaseStatus: leaseStatusOn(lease, today),
+          held: totals.held.toFixed(2),
+          applied: totals.applied.toFixed(2),
+          refunded: totals.refunded.toFixed(2),
+        },
+      ];
     });
   }
 
@@ -353,24 +391,29 @@ export class DepositsService {
   }
 
   private async readLeaseDeposit(client: Prisma.TransactionClient, leaseId: string): Promise<LeaseDepositResponse> {
-    const [transactions, pendingBills] = await Promise.all([
+    const [transactions, unpaidBills] = await Promise.all([
       client.depositTransaction.findMany({
         where: { ledger: { leaseId } },
         select: TRANSACTION_SELECT,
         orderBy: [{ occurredOn: 'desc' }, { createdAt: 'desc' }],
       }),
       client.bill.findMany({
-        where: { leaseId, isDeposit: true, status: BillStatus.UNPAID },
-        select: PENDING_DEPOSIT_BILL_SELECT,
+        where: { leaseId, status: BillStatus.UNPAID },
+        select: { ...PENDING_DEPOSIT_BILL_SELECT, isDeposit: true },
         orderBy: { dueDate: 'asc' },
       }),
     ]);
     const totals = depositTotals(transactions.map(toTotalsRow));
+    const owed = unpaidBills.map((bill) => ({ bill, charge: toPendingCharge(bill) })).filter(({ charge }) => new Prisma.Decimal(charge.balance).gt(0));
     return {
       leaseId,
       ...formatTotals(totals),
-      pendingCharges: pendingBills.map(toPendingCharge).filter((charge) => new Prisma.Decimal(charge.balance).gt(0)),
+      pendingCharges: owed.filter(({ bill }) => bill.isDeposit).map(({ charge }) => charge),
       transactions: transactions.map(toTransactionResponse),
+      unpaidBills: {
+        count: owed.length,
+        balance: owed.reduce((sum, { charge }) => sum.plus(charge.balance), new Prisma.Decimal(0)).toFixed(2),
+      },
     };
   }
 }

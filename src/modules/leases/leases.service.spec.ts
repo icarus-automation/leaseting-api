@@ -411,6 +411,21 @@ describe('LeasesService', () => {
       expect((await listAs({ canViewDeposits: false }))[0].heldDeposit).toBeNull();
       expect((await listAs())[0].heldDeposit).toBeNull();
     });
+
+    it('shows what an ended or terminated lease still holds on the Not active view', async () => {
+      const ended = { ...listed, terminatedAt: null, endDate: new Date('2025-06-30'), depositLedger: { heldBalance: new Prisma.Decimal('4500') } };
+      client.lease.findMany.mockResolvedValue([listed, ended]);
+      client.lease.count.mockResolvedValue(2);
+
+      const { data } = await service.getAllLeases({ page: 1, limit: 10, active: false }, { canViewDeposits: true });
+
+      expect(data.map((row) => [row.terminatedAt !== null, row.heldDeposit])).toEqual([
+        [true, '15000.00'],
+        [false, '4500.00'],
+      ]);
+      const [[args]] = client.lease.findMany.mock.calls as [[{ include: Record<string, unknown> }]];
+      expect(args.include).toMatchObject({ depositLedger: { select: { heldBalance: true } } });
+    });
   });
 
   describe('getMoveOutSummary', () => {
