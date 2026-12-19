@@ -3,7 +3,7 @@ import { BillStatus, Prisma } from '@prisma/client';
 
 import { NOT_CANCELLED } from '../bills/bill-cancellation';
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
-import { BILL_TYPE_LABELS } from '../bills/bill-type-labels.const';
+import { billLabel } from '../bills/bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
@@ -110,7 +110,8 @@ export class CalendarService {
           ...(query.propertyId && billSourceUnitWhere({ propertyId: query.propertyId })),
         }),
         select: {
-          id: true, type: true, dueDate: true, status: true, amount: true, leaseId: true, ownershipId: true,
+          id: true, type: true, chargeName: true, dueDate: true, status: true, amount: true,
+          leaseId: true, ownershipId: true,
           payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
           resident: relations.resident,
           ...billSourceUnitSelect(relations.unit.select),
@@ -174,7 +175,7 @@ export class CalendarService {
         : status === 'TODAY' ? 'Due today' : 'Due';
       events.push({
         ...context({ resident: bill.resident, unit: billSourceUnit(bill) }), id: `bill-due:${bill.id}`, type: 'BILL_DUE',
-        title: `${BILL_TYPE_LABELS[bill.type]} due`, date: day, status, statusLabel,
+        title: `${billLabel(bill)} due`, date: day, status, statusLabel,
         sourceId: bill.id, leaseId: bill.leaseId, ownershipId: bill.ownershipId,
         amount: bill.amount.toFixed(2), balance: balance.toFixed(2),
       });

@@ -25,7 +25,7 @@ describe('CalendarService', () => {
     terminatedAt: null, resident, unit,
   };
   const bill = {
-    id: 'bill-1', type: 'RENT', dueDate: new Date('2026-09-05'), status: 'UNPAID',
+    id: 'bill-1', type: 'RENT', chargeName: null, dueDate: new Date('2026-09-05'), status: 'UNPAID',
     amount: new Prisma.Decimal('8000.25'), payments: [{ amount: new Prisma.Decimal('2000.10') }],
     leaseId: 'lease-1', resident, lease: { unit },
   };
@@ -135,6 +135,26 @@ describe('CalendarService', () => {
     ]);
     const events = (await service.getEvents(range)).events;
     expect(events.every((event) => event.status === 'PAID' && event.balance === '0.00')).toBe(true);
+  });
+
+  it('titles a bill by its charge name, or by its type when it has none', async () => {
+    const named: [string, string | null, string][] = [
+      ['OTHER', 'Security Deposit', 'Security Deposit due'],
+      ['OTHER', 'Late fee', 'Late fee due'],
+      ['PARKING_PASS', 'Parking pass ABC 1234', 'Parking pass ABC 1234 due'],
+      ['OTHER', null, 'Other Charges due'],
+      ['RENT', null, 'Rent due'],
+      ['ELECTRICITY', null, 'Electricity due'],
+      ['WATER', null, 'Water due'],
+      ['INTERNET', null, 'Internet due'],
+      ['ASSOCIATION_DUES', null, 'Association Dues due'],
+      ['PARKING_PASS', null, 'Parking pass due'],
+    ];
+    client.bill.findMany.mockResolvedValue(named.map(([type, chargeName], index) => ({ ...bill, id: `${index}`, type, chargeName })));
+    expect((await service.getEvents(range)).events.map((event) => event.title)).toEqual(named.map(([, , title]) => title));
+    expect(client.bill.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      select: expect.objectContaining({ type: true, chargeName: true }) as unknown,
+    }));
   });
 
   it('gives each bill one status while keeping its due date unchanged on the Manila clock', async () => {
