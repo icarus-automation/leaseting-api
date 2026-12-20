@@ -190,6 +190,46 @@ describe('ResidentsService', () => {
     expect(resident.leases[0].rentRatePerSqm).toBe(650);
   });
 
+  it('totals the confirmed payments on each lease and ownership bill', async () => {
+    const unit = { id: 'unit-1', unitNo: '108', property: { id: 'property-1', name: 'Brickstone' } };
+    const bill = (id: string, payments: number[]) => ({
+      id,
+      type: 'ELECTRICITY',
+      chargeName: null,
+      amount: new Prisma.Decimal(16600),
+      dueDate: new Date('2026-12-30'),
+      status: 'UNPAID',
+      paidAt: null,
+      payments: payments.map((amount) => ({ amount: new Prisma.Decimal(amount) })),
+    });
+    client.resident.findFirst.mockResolvedValue({
+      ...baseResident,
+      documents: [],
+      leases: [
+        {
+          id: 'lease-1',
+          monthlyRent: new Prisma.Decimal(8000),
+          rentPricingBasis: PricingBasis.FIXED,
+          rentFloorAreaSqm: null,
+          rentRatePerSqm: null,
+          unit,
+          bills: [bill('lease-bill', [5000, 300]), bill('untouched', [])],
+        },
+      ],
+      ownerships: [{ id: 'ownership-1', price: null, unit, bills: [bill('dues', [1200])] }],
+    });
+
+    const resident = await service.getResident('resident-1');
+
+    expect(resident.leases[0].bills.map((item) => item.paidAmount.toNumber())).toEqual([5300, 0]);
+    expect(resident.ownerships[0].bills[0].paidAmount.toNumber()).toBe(1200);
+    expect(resident.leases[0].bills[0]).not.toHaveProperty('payments');
+    const [query] = client.resident.findFirst.mock.calls.at(-1) as [unknown];
+    const confirmedOnly = { where: { voidedAt: null }, select: { amount: true } };
+    expect(query).toHaveProperty('include.leases.select.bills.select.payments', confirmedOnly);
+    expect(query).toHaveProperty('include.ownerships.select.bills.select.payments', confirmedOnly);
+  });
+
   it('sums every unpaid bill the resident owes, read by resident rather than through their leases', async () => {
     client.resident.findFirst.mockResolvedValue({ ...baseResident, documents: [], leases: [] });
     client.bill.findMany.mockResolvedValueOnce([

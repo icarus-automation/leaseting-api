@@ -14,6 +14,8 @@ import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { ResidentArrears, fetchResidentArrears, residentIdsOwingAtLeast } from '../reports/resident-arrears.query';
 import { NOT_CANCELLED } from '../bills/bill-cancellation';
+import { withPaidAmount } from '../bills/bill-paid-amount.util';
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { CreateResidentDTO } from './dto/create-resident.dto';
 import { FilterResidentsDTO, ResidentScope } from './dto/filter-residents.dto';
 import { UpdateResidentDTO } from './dto/update-resident.dto';
@@ -45,6 +47,8 @@ export interface ResidentLeaseBillItem {
   dueDate: Date;
   status: BillStatus;
   paidAt: Date | null;
+  /** Confirmed payments so far. Above zero on an unpaid bill means it is partly paid. */
+  paidAmount: Prisma.Decimal;
 }
 
 export interface ResidentLeaseItem {
@@ -263,6 +267,7 @@ export class ResidentsService {
                 dueDate: true,
                 status: true,
                 paidAt: true,
+                payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
               },
             },
           },
@@ -294,6 +299,7 @@ export class ResidentsService {
                 dueDate: true,
                 status: true,
                 paidAt: true,
+                payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
               },
             },
           },
@@ -316,8 +322,12 @@ export class ResidentsService {
       leases: leases.map((lease) => ({
         ...lease,
         ...toLeaseRentWire(lease),
+        bills: lease.bills.map(withPaidAmount),
       })),
-      ownerships: ownerships ?? [],
+      ownerships: (ownerships ?? []).map((ownership) => ({
+        ...ownership,
+        bills: ownership.bills.map(withPaidAmount),
+      })),
       documents: documents.map((document) => toResidentDocumentResponse(document)),
       outstandingBalance: unpaidBills.reduce(
         (sum, bill) => sum.plus(bill.amount),

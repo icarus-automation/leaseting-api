@@ -1,4 +1,5 @@
 import { BillType, Prisma, SoaSmsStatus } from '@prisma/client';
+import { Workbook } from 'exceljs';
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -237,6 +238,70 @@ describe('SoaService.generateSoa', () => {
     ]);
     expect(line.netDue).toBe('1171.05');
   });
+
+  describe('statement date and number', () => {
+    afterEach(() => jest.useRealTimers());
+
+    it.each([
+      ['just after midnight', '2026-12-19T16:00:00Z', '2026-12-20', 2026],
+      ['at 3:25 AM', '2026-12-19T19:25:00Z', '2026-12-20', 2026],
+      ['at 7:59 AM', '2026-12-19T23:59:59Z', '2026-12-20', 2026],
+      ['in office hours', '2026-12-20T06:00:00Z', '2026-12-20', 2026],
+      ['just before midnight on New Year’s Eve', '2026-12-31T15:59:59Z', '2026-12-31', 2026],
+      ['just after midnight on New Year’s Day', '2026-12-31T16:00:00Z', '2027-01-01', 2027],
+    ])('uses the Manila day and year %s', async (_when, now, day, year) => {
+      setNow(now);
+      client.lease.findFirst.mockResolvedValue(leaseRow(null));
+      client.bill.findMany.mockResolvedValue([rentBill([])]);
+
+      const statement = await service.generateSoa('lease-1', { billIds: ['bill-1'], sendSms: false }, 'Ada Lovelace');
+
+      expect(statement.statementDate).toEqual(new Date(day));
+      expect(statement.soaNo).toBe(`SOA-${year}-0001`);
+      expect(storedStatement()).toMatchObject({ statementDate: new Date(day), soaNo: `SOA-${year}-0001` });
+      expect(transactionClient.soaCounter.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { organizationId_year: { organizationId: 'org-1', year } } }),
+      );
+      const cells = await workbookText();
+      expect(cells).toContain(day);
+      expect(cells).toContain(`SOA-${year}-0001`);
+    });
+
+    it('keeps bill due dates and covered periods as stored when the Manila day is ahead of UTC', async () => {
+      setNow('2026-12-31T16:30:00Z');
+      client.lease.findFirst.mockResolvedValue(leaseRow(null));
+      client.bill.findMany.mockResolvedValue([rentBill([]), utilityBill([])]);
+
+      await service.generateSoa('lease-1', { billIds: ['bill-1', 'bill-1'], sendSms: false }, 'Ada Lovelace');
+
+      expect(storedLines()).toMatchObject([
+        { dueDate: '2026-08-31', description: 'Rent due 2026-08-31' },
+        { coveredPeriod: '2026-07-01 to 2026-07-31' },
+      ]);
+      const cells = await workbookText();
+      expect(cells).toContain('2026-08-31');
+      expect(cells).toContain('2026-07-01 to 2026-07-31');
+    });
+
+    /** Both `new Date()` and `Date.now()` read the faked clock; the workbook's own timers stay real. */
+    function setNow(iso: string): void {
+      jest.useFakeTimers({ now: new Date(iso), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'queueMicrotask'] });
+    }
+
+    async function workbookText(): Promise<string> {
+      const [[file]] = storage.uploadObject.mock.calls as [[{ buffer: Buffer }]];
+      const workbook = new Workbook();
+      await workbook.xlsx.load(file.buffer as unknown as ArrayBuffer);
+      const text: string[] = [];
+      workbook.worksheets[0].eachRow((row) => row.eachCell((cell) => text.push(cell.text)));
+      return text.join('\n');
+    }
+  });
+
+  function storedStatement(): Record<string, unknown> {
+    const [call] = client.soaStatement.create.mock.calls as [[{ data: Record<string, unknown> }]];
+    return call[0].data;
+  }
 
   function storedLines(): SoaLine[] {
     const [call] = client.soaStatement.create.mock.calls as [[{ data: { lines: SoaLine[] } }]];

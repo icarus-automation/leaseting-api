@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { ParkingTerminal, Prisma } from '@prisma/client';
 
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
@@ -94,8 +94,10 @@ export class ParkingTerminalsService {
     }
   }
 
+  /** Deletes a terminal nothing was recorded on. One with shifts or sessions keeps them, and is disabled instead. */
   async deleteParkingTerminal(id: string): Promise<ParkingTerminalResponse> {
     await this.assertTerminalExists(id);
+    await this.assertNoShiftsOrSessions(id);
     const terminal = await this.tenantPrisma.client.parkingTerminal.delete({
       where: { id },
       include: propertyInclude,
@@ -111,6 +113,16 @@ export class ParkingTerminalsService {
     });
     if (!existing) throw new NotFoundException('Terminal not found');
     await this.propertyScope.assertProperty(existing.propertyId);
+  }
+
+  private async assertNoShiftsOrSessions(id: string): Promise<void> {
+    const used = await this.tenantPrisma.client.parkingTerminal.findFirst({
+      where: { id, OR: [{ shifts: { some: {} } }, { sessions: { some: {} } }] },
+      select: { id: true },
+    });
+    if (used) {
+      throw new ConflictException('This terminal has recorded shifts or sessions. Disable it instead.');
+    }
   }
 
   private async assertActiveProperty(propertyId: string): Promise<void> {

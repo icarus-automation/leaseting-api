@@ -16,6 +16,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { NOT_CANCELLED } from '../bills/bill-cancellation';
+import { withPaidAmount } from '../bills/bill-paid-amount.util';
 import { addDaysUtc } from '../bills/billing-period.util';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { CreateLeaseDTO } from './dto/create-lease.dto';
@@ -74,6 +75,8 @@ export interface LeaseBillItem {
   dueDate: Date;
   status: BillStatus;
   paidAt: Date | null;
+  /** Confirmed payments so far. Above zero on an unpaid bill means it is partly paid. */
+  paidAmount: Prisma.Decimal;
   /** A refundable deposit: held on the lease's deposit ledger once paid. */
   isDeposit: boolean;
 }
@@ -331,6 +334,7 @@ export class LeasesService {
             status: true,
             paidAt: true,
             isDeposit: true,
+            payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
           },
         },
       },
@@ -338,7 +342,7 @@ export class LeasesService {
     if (!lease) throw new NotFoundException('Lease not found');
     await this.propertyScope.assertProperty(lease.unit.property.id);
     const lateFees = await readLeaseLateFees(this.tenantPrisma.client, lease, lease.unit.property.id);
-    return { ...withValidatedRentCharges(lease), lateFees };
+    return { ...withValidatedRentCharges(lease), bills: lease.bills.map(withPaidAmount), lateFees };
   }
 
   /** Turns automatic late fees on or off for the lease, locking the chosen policy on it. */

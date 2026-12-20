@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { ParkingTerminalsService } from './parking-terminals.service';
@@ -69,6 +69,45 @@ describe('ParkingTerminalsService', () => {
     expect(client.parkingTerminal.findMany).toHaveBeenCalledWith({
       where: { propertyId: 'prop-1' },
       include: expect.any(Object) as unknown,
+    });
+  });
+
+  describe('deleting a terminal', () => {
+    it('deletes one with no shifts or sessions', async () => {
+      client.parkingTerminal.findFirst
+        .mockResolvedValueOnce({ id: 'term-1', propertyId: 'prop-1' })
+        .mockResolvedValueOnce(null);
+      client.parkingTerminal.delete.mockResolvedValue(terminal);
+
+      const result = await service.deleteParkingTerminal('term-1');
+
+      expect(result.id).toBe('term-1');
+      expect(client.parkingTerminal.delete).toHaveBeenCalledWith({
+        where: { id: 'term-1' },
+        include: expect.any(Object) as unknown,
+      });
+    });
+
+    it('refuses one with recorded shifts or sessions and points to Disable', async () => {
+      client.parkingTerminal.findFirst
+        .mockResolvedValueOnce({ id: 'term-1', propertyId: 'prop-1' })
+        .mockResolvedValueOnce({ id: 'term-1' });
+
+      await expect(service.deleteParkingTerminal('term-1')).rejects.toThrow(
+        new ConflictException('This terminal has recorded shifts or sessions. Disable it instead.'),
+      );
+      expect(client.parkingTerminal.findFirst).toHaveBeenLastCalledWith({
+        where: { id: 'term-1', OR: [{ shifts: { some: {} } }, { sessions: { some: {} } }] },
+        select: { id: true },
+      });
+      expect(client.parkingTerminal.delete).not.toHaveBeenCalled();
+    });
+
+    it('answers 404 for an unknown terminal', async () => {
+      client.parkingTerminal.findFirst.mockResolvedValueOnce(null);
+
+      await expect(service.deleteParkingTerminal('missing')).rejects.toBeInstanceOf(NotFoundException);
+      expect(client.parkingTerminal.delete).not.toHaveBeenCalled();
     });
   });
 });

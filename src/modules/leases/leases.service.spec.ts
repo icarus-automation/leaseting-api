@@ -288,6 +288,33 @@ describe('LeasesService', () => {
 
       await expect(service.getLease('lease-1')).resolves.toMatchObject({ rentCharges: null });
     });
+
+    it('totals the confirmed payments on each bill, without listing them', async () => {
+      const bill = { type: BillType.ELECTRICITY, chargeName: null, dueDate: new Date('2026-12-30'), paidAt: null, isDeposit: false };
+      client.lease.findFirst.mockResolvedValue({
+        ...detail,
+        bills: [
+          {
+            ...bill,
+            id: 'partial',
+            amount: new Prisma.Decimal(16600),
+            status: 'UNPAID',
+            payments: [{ amount: new Prisma.Decimal(5000) }, { amount: new Prisma.Decimal('300.50') }],
+          },
+          { ...bill, id: 'unpaid', amount: new Prisma.Decimal(500), status: 'UNPAID', payments: [] },
+        ],
+      });
+
+      const lease = await service.getLease('lease-1');
+
+      expect(lease.bills.map((item) => [item.id, item.paidAmount.toFixed(2)])).toEqual([
+        ['partial', '5300.50'],
+        ['unpaid', '0.00'],
+      ]);
+      expect(lease.bills[0]).not.toHaveProperty('payments');
+      const [query] = client.lease.findFirst.mock.calls.at(-1) as [unknown];
+      expect(query).toHaveProperty('include.bills.select.payments', { where: { voidedAt: null }, select: { amount: true } });
+    });
   });
 
   describe('updateLease', () => {

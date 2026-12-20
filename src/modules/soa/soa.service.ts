@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { BILL_TYPE_LABELS } from '../bills/bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
+import { dateOnlyToday } from '../../common/utils/date.util';
 import { assertDateOrder, containsText, everyTerm, personNameTerm } from '../../common/utils/text-search.util';
 import { toRentCharges } from '../leases/lease-rent-charges.util';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
@@ -251,8 +252,9 @@ export class SoaService {
       select: { name: true },
     });
 
-    const statementDate = new Date();
-    const soaNo = await this.nextSoaNo(statementDate.getFullYear());
+    // UTC midnight of the Manila day, so its UTC parts are the Manila date whatever zone the server runs in.
+    const statementDate = dateOnlyToday();
+    const soaNo = await this.nextSoaNo(statementDate.getUTCFullYear());
 
     const workbook = await buildSoaWorkbook({
       organizationName: organization?.name ?? 'Property Management',
