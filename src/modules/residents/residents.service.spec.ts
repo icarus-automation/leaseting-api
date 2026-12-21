@@ -233,8 +233,8 @@ describe('ResidentsService', () => {
   it('sums every unpaid bill the resident owes, read by resident rather than through their leases', async () => {
     client.resident.findFirst.mockResolvedValue({ ...baseResident, documents: [], leases: [] });
     client.bill.findMany.mockResolvedValueOnce([
-      { amount: new Prisma.Decimal(4500), dueDate: new Date('2026-10-05') },
-      { amount: new Prisma.Decimal(820), dueDate: new Date('2026-09-28') },
+      { amount: new Prisma.Decimal(4500), dueDate: new Date('2026-10-05'), payments: [] },
+      { amount: new Prisma.Decimal(820), dueDate: new Date('2026-09-28'), payments: [] },
     ]);
 
     const resident = await service.getResident('resident-1');
@@ -245,5 +245,28 @@ describe('ResidentsService', () => {
     expect(resident.outstandingBalance.toNumber()).toBe(5320);
     expect(resident.unpaidBillCount).toBe(2);
     expect(resident.nextDueDate).toEqual(new Date('2026-09-28'));
+  });
+
+  it('takes confirmed partial payments off the outstanding balance, never below zero per bill', async () => {
+    client.resident.findFirst.mockResolvedValue({ ...baseResident, documents: [], leases: [] });
+    client.bill.findMany.mockResolvedValueOnce([
+      {
+        amount: new Prisma.Decimal(16600),
+        dueDate: new Date('2026-12-30'),
+        payments: [{ amount: new Prisma.Decimal(5000) }, { amount: new Prisma.Decimal(300) }],
+      },
+      { amount: new Prisma.Decimal(3500), dueDate: new Date('2026-12-15'), payments: [] },
+      {
+        amount: new Prisma.Decimal(1000),
+        dueDate: new Date('2026-12-01'),
+        payments: [{ amount: new Prisma.Decimal(1200) }],
+      },
+    ]);
+
+    const resident = await service.getResident('resident-1');
+
+    const [query] = client.bill.findMany.mock.calls.at(-1) as [unknown];
+    expect(query).toHaveProperty('select.payments', { where: { voidedAt: null }, select: { amount: true } });
+    expect(resident.outstandingBalance.toNumber()).toBe(14800);
   });
 });

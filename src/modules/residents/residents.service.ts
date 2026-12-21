@@ -310,10 +310,12 @@ export class ResidentsService {
     await this.propertyScope.assertResident(id);
 
     // Every bill the resident owes, whatever its source, not only their leases' bills.
-    const unpaidBills = await this.tenantPrisma.client.bill.findMany({
-      where: scope.billWhere({ residentId: id, status: BillStatus.UNPAID }),
-      select: { amount: true, dueDate: true },
-    });
+    const unpaidBills = (
+      await this.tenantPrisma.client.bill.findMany({
+        where: scope.billWhere({ residentId: id, status: BillStatus.UNPAID }),
+        select: { amount: true, dueDate: true, payments: CONFIRMED_PAYMENT_AMOUNT_SELECT },
+      })
+    ).map(withPaidAmount);
 
     const { leases, documents, ownerships, ...rest } = resident;
 
@@ -329,8 +331,9 @@ export class ResidentsService {
         bills: ownership.bills.map(withPaidAmount),
       })),
       documents: documents.map((document) => toResidentDocumentResponse(document)),
+      // What is left on each bill after its confirmed payments, never below zero.
       outstandingBalance: unpaidBills.reduce(
-        (sum, bill) => sum.plus(bill.amount),
+        (sum, bill) => sum.plus(Prisma.Decimal.max(bill.amount.minus(bill.paidAmount), 0)),
         new Prisma.Decimal(0),
       ),
       unpaidBillCount: unpaidBills.length,
