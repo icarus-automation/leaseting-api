@@ -19,6 +19,8 @@ const BRICKSTONE = { id: 'property-brickstone', name: 'Brickstone Boarding House
 const LAKEVIEW = { id: 'property-lakeview', name: 'Lakeview Residences' };
 
 const longAgo = new Date('2020-01-01');
+const movedOut = new Date('2021-06-30');
+const nextYear = new Date('2098-01-01');
 const later = new Date('2099-01-01');
 
 const IDS = {
@@ -28,13 +30,20 @@ const IDS = {
   formerPedro: '2b4d6f8a-1c3e-4a5b-9d7f-0e2c4a6b8d13',
   newcomer: 'e8f0a2c4-6b8d-4e1f-a3c5-7d9b1e3f5a68',
   foreignMaria: '4c6e8a0b-2d4f-4b6c-8e0a-3f5b7d9c1e25',
+  formerAna: '9d1f3b5c-7e9a-4c2d-8f4b-6a8c0e2d4f17',
+  upcomingBen: '1e3a5c7d-9f1b-4d3e-a5c7-8b0d2f4a6c39',
+  terminatedRosa: '6f8b0d2e-4a6c-4e8f-b0d2-5c7e9a1b3d52',
 } as const;
 
-function lease(unitNo: string, property: { id: string; name: string }, endDate = later): Row {
+function lease(
+  unitNo: string,
+  property: { id: string; name: string },
+  dates: { startDate?: Date; endDate?: Date; terminatedAt?: Date } = {},
+): Row {
   return {
-    startDate: longAgo,
-    endDate,
-    terminatedAt: null,
+    startDate: dates.startDate ?? longAgo,
+    endDate: dates.endDate ?? later,
+    terminatedAt: dates.terminatedAt ?? null,
     unit: { unitNo, propertyId: property.id, property },
   };
 }
@@ -60,10 +69,14 @@ function resident(
 }
 
 const residents: Row[] = [
+  // Lived in 102 before Maria Santos, so a search for the unit finds both.
+  resident(IDS.formerAna, 'Ana', 'Reyes', [lease('102', BRICKSTONE, { endDate: movedOut })]),
   resident(IDS.brickstoneMaria, 'Maria', 'Santos', [lease('102', BRICKSTONE)]),
   resident(IDS.lakeviewMaria, 'Maria', 'Santos', [lease('A1', LAKEVIEW)]),
   resident(IDS.joy, 'Joy', 'Mendoza', [lease('A2', LAKEVIEW)]),
-  resident(IDS.formerPedro, 'Pedro', 'Santos', [lease('101', BRICKSTONE, longAgo)], { isArchived: true }),
+  resident(IDS.formerPedro, 'Pedro', 'Santos', [lease('101', BRICKSTONE, { endDate: longAgo })], { isArchived: true }),
+  resident(IDS.upcomingBen, 'Ben', 'Cruz', [lease('A3', LAKEVIEW, { startDate: nextYear })]),
+  resident(IDS.terminatedRosa, 'Rosa', 'Diaz', [lease('A2', LAKEVIEW, { terminatedAt: movedOut })]),
   resident(IDS.newcomer, 'Cora', 'Lim', []),
   resident(IDS.foreignMaria, 'Maria', 'Santos', [lease('7', { id: 'property-elsewhere', name: 'Elsewhere' })], {
     organizationId: OTHER_ORG,
@@ -88,20 +101,28 @@ async function errorCode(work: Promise<unknown>): Promise<unknown> {
 }
 
 describe('KitResidentsService.searchMentionableResidents', () => {
-  it('lists active tenants of this organization only, each with their unit', async () => {
+  it('lists only active and upcoming tenants of this organization when nothing is typed', async () => {
     const found = await serviceFor().searchMentionableResidents('');
 
     expect(found.map((tenant) => tenant.id)).toEqual([
       IDS.brickstoneMaria,
       IDS.lakeviewMaria,
       IDS.joy,
-      IDS.newcomer,
+      IDS.upcomingBen,
     ]);
     expect(found).toContainEqual({
       id: IDS.joy,
       name: 'Joy Mendoza',
       unitNo: 'A2',
       propertyName: 'Lakeview Residences',
+      status: 'ACTIVE',
+    });
+    expect(found).toContainEqual({
+      id: IDS.upcomingBen,
+      name: 'Ben Cruz',
+      unitNo: 'A3',
+      propertyName: 'Lakeview Residences',
+      status: 'UPCOMING',
     });
   });
 
@@ -109,9 +130,39 @@ describe('KitResidentsService.searchMentionableResidents', () => {
     const found = await serviceFor().searchMentionableResidents('maria santos');
 
     expect(found).toEqual([
-      { id: IDS.brickstoneMaria, name: 'Maria Santos', unitNo: '102', propertyName: 'Brickstone Boarding House' },
-      { id: IDS.lakeviewMaria, name: 'Maria Santos', unitNo: 'A1', propertyName: 'Lakeview Residences' },
+      {
+        id: IDS.brickstoneMaria,
+        name: 'Maria Santos',
+        unitNo: '102',
+        propertyName: 'Brickstone Boarding House',
+        status: 'ACTIVE',
+      },
+      { id: IDS.lakeviewMaria, name: 'Maria Santos', unitNo: 'A1', propertyName: 'Lakeview Residences', status: 'ACTIVE' },
     ]);
+  });
+
+  it('lists the current tenant of a unit first, then the former one, labeled', async () => {
+    const found = await serviceFor().searchMentionableResidents('102');
+
+    expect(found.map((tenant) => [tenant.name, tenant.unitNo, tenant.status])).toEqual([
+      ['Maria Santos', '102', 'ACTIVE'],
+      ['Ana Reyes', '102', 'FORMER'],
+    ]);
+  });
+
+  it('counts a terminated lease as former, even before its end date', async () => {
+    const found = await serviceFor().searchMentionableResidents('a2');
+
+    expect(found.map((tenant) => [tenant.id, tenant.status])).toEqual([
+      [IDS.joy, 'ACTIVE'],
+      [IDS.terminatedRosa, 'FORMER'],
+    ]);
+  });
+
+  it('finds a newcomer with no unit yet only by searching', async () => {
+    const found = await serviceFor().searchMentionableResidents('cora');
+
+    expect(found).toEqual([{ id: IDS.newcomer, name: 'Cora Lim', unitNo: null, propertyName: null, status: 'NONE' }]);
   });
 
   it('matches the start of a unit number', async () => {
@@ -129,7 +180,11 @@ describe('KitResidentsService.searchMentionableResidents', () => {
     const service = serviceFor(limitedTo(BRICKSTONE.id));
 
     const everyone = await service.searchMentionableResidents(undefined);
-    expect(everyone.map((tenant) => tenant.id)).toEqual([IDS.brickstoneMaria, IDS.newcomer]);
+    expect(everyone.map((tenant) => tenant.id)).toEqual([IDS.brickstoneMaria]);
+    expect((await service.searchMentionableResidents('102')).map((tenant) => tenant.id)).toEqual([
+      IDS.brickstoneMaria,
+      IDS.formerAna,
+    ]);
     expect(await service.searchMentionableResidents('Joy')).toEqual([]);
     expect(await service.searchMentionableResidents('A2')).toEqual([]);
   });
@@ -150,6 +205,16 @@ describe('KitResidentsService.prepareAsk', () => {
     expect(ask.text).toBe('Create a notice of late payment for Maria Santos');
     expect(ask.residents).toEqual([
       { id: IDS.lakeviewMaria, name: 'Maria Santos', unitNo: 'A1', propertyName: 'Lakeview Residences' },
+    ]);
+  });
+
+  it('accepts a former tenant picked from a search', async () => {
+    const content = `Statement for ${mention(IDS.formerAna, 'Ana Reyes')}`;
+
+    const ask = await serviceFor().prepareAsk(content, [IDS.formerAna]);
+
+    expect(ask.residents).toEqual([
+      { id: IDS.formerAna, name: 'Ana Reyes', unitNo: '102', propertyName: 'Brickstone Boarding House' },
     ]);
   });
 

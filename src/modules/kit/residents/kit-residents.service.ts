@@ -4,6 +4,7 @@ import { PropertyScopeService } from '../../../core/auth/property-scope.service'
 import { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
 import {
   type KitResident,
+  type MentionableResident,
   type ResidentLookup,
   findMentionableResidents,
   searchMentionableResidents,
@@ -32,14 +33,14 @@ export class KitResidentsService {
     private readonly propertyScope: PropertyScopeService,
   ) {}
 
-  async searchMentionableResidents(search: string | undefined): Promise<KitResident[]> {
+  async searchMentionableResidents(search: string | undefined): Promise<MentionableResident[]> {
     return searchMentionableResidents(await this.lookup(), search?.trim());
   }
 
   /**
    * Checks a message before Kit reads it. The mention ids sent with it must be
-   * exactly the ones in its text, and every one must be an active tenant the
-   * asker can see. Any miss rejects the whole message, with one answer for
+   * exactly the ones in its text, and every one must be a tenant the asker can
+   * see who isn't archived. Former tenants pass: a search offers them too. Any miss rejects the whole message, with one answer for
    * archived, foreign and out-of-scope ids alike.
    */
   async prepareAsk(content: string, mentionIds: readonly string[] = []): Promise<KitAsk> {

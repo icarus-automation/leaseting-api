@@ -18,6 +18,17 @@ export interface NamedResident extends KitResident {
   isArchived: boolean;
 }
 
+/**
+ * Where a tenant stands, by their leases and ownerships: living in a unit now,
+ * moving in later, moved out, or never given a unit (a newcomer mid-onboarding).
+ */
+export type MentionStatus = 'ACTIVE' | 'UPCOMING' | 'FORMER' | 'NONE';
+
+/** A tenant the @ picker offers, with where they stand, so a former tenant is labeled. */
+export interface MentionableResident extends KitResident {
+  status: MentionStatus;
+}
+
 /** Where a lookup reads: one organization, within the asker's property limits. */
 export interface ResidentLookup {
   client: TenantClient;
@@ -41,27 +52,34 @@ const ORDER_BY_NAME: Prisma.ResidentOrderByWithRelationInput[] = [
 const UNIT_SELECT = { unitNo: true, property: { select: { name: true } } } as const;
 
 /**
- * Active tenants for the mention picker. Each search word must match the first
- * name, the last name, or the start of a unit number on one of their leases.
+ * Tenants for the mention picker. With nothing typed it lists active and
+ * upcoming tenants only. A search lists those first, then the rest it matches:
+ * former tenants and newcomers with no unit yet, each labeled by `status`.
+ * Archived tenants never appear. Each search word must match the first name,
+ * the last name, or the start of a unit number on one of their leases.
  */
 export async function searchMentionableResidents(
   lookup: ResidentLookup,
   search: string | undefined,
   limit = MENTION_SEARCH_LIMIT,
-): Promise<KitResident[]> {
+): Promise<MentionableResident[]> {
   const { client, organizationId, propertyScope } = lookup;
   const terms = nameTerms(search ?? '');
-  const residents = await client.resident.findMany({
-    where: propertyScope.residentWhere({
-      organizationId,
-      isArchived: false,
-      ...(terms.length > 0 ? { AND: terms.map((term) => pickerTermWhere(term, propertyScope)) } : {}),
-    }),
-    orderBy: ORDER_BY_NAME,
-    take: limit,
-    select: residentSelect(propertyScope),
-  });
-  return residents.map(toKitResident);
+  const today = dateOnlyToday();
+  const staying = stayingWhere(propertyScope, today);
+  const matching = terms.map((term) => pickerTermWhere(term, propertyScope));
+  const find = (standing: Prisma.ResidentWhereInput, take: number) =>
+    client.resident.findMany({
+      where: propertyScope.residentWhere({ organizationId, isArchived: false, AND: [standing, ...matching] }),
+      orderBy: ORDER_BY_NAME,
+      take,
+      select: residentSelect(propertyScope),
+    });
+
+  const current = (await find(staying, limit)).map((resident) => toMentionable(resident, true, today));
+  if (terms.length === 0 || current.length >= limit) return current;
+  const others = await find({ NOT: staying }, limit - current.length);
+  return [...current, ...others.map((resident) => toMentionable(resident, false, today))];
 }
 
 /**
@@ -92,6 +110,23 @@ export async function findResidentsNamed(lookup: ResidentLookup, search: string)
     select: residentSelect(propertyScope),
   });
   return residents.map((resident) => ({ ...toKitResident(resident), isArchived: resident.isArchived }));
+}
+
+/**
+ * In a unit now or later: a lease that is neither terminated nor over, or an
+ * ownership that has not ended. The client's lease badge reads leases the same way.
+ */
+function stayingWhere(propertyScope: PropertyScope, today: Date): Prisma.ResidentWhereInput {
+  return {
+    OR: [
+      { leases: { some: propertyScope.leaseWhere({ terminatedAt: null, endDate: { gte: today } }) } },
+      {
+        ownerships: {
+          some: propertyScope.ownershipWhere({ OR: [{ endDate: null }, { endDate: { gte: today } }] }),
+        },
+      },
+    ],
+  };
 }
 
 function pickerTermWhere(term: string, propertyScope: PropertyScope): Prisma.ResidentWhereInput {
@@ -137,20 +172,37 @@ function toKitResident(resident: SelectedResident): KitResident {
   };
 }
 
+/** `staying` says whether the resident matched `stayingWhere`; the rest is read from their rows. */
+function toMentionable(resident: SelectedResident, staying: boolean, today: Date): MentionableResident {
+  const hasHome = currentLease(resident, today) !== undefined || currentOwnership(resident, today) !== undefined;
+  const hadAny = resident.leases.length > 0 || resident.ownerships.length > 0;
+  const status: MentionStatus = staying ? (hasHome ? 'ACTIVE' : 'UPCOMING') : hadAny ? 'FORMER' : 'NONE';
+  return { ...toKitResident(resident), status };
+}
+
 /** The unit they live in now, else the one they had most recently. */
 function homeUnit(resident: SelectedResident): SelectedResident['leases'][number]['unit'] | null {
   const today = dateOnlyToday();
-  const currentLease = resident.leases.find(
-    (lease) => lease.terminatedAt === null && lease.startDate <= today && lease.endDate >= today,
-  );
-  const currentOwnership = resident.ownerships.find(
-    (ownership) => ownership.startDate <= today && (ownership.endDate === null || ownership.endDate >= today),
-  );
   return (
-    currentLease?.unit ??
-    currentOwnership?.unit ??
+    currentLease(resident, today)?.unit ??
+    currentOwnership(resident, today)?.unit ??
     resident.leases[0]?.unit ??
     resident.ownerships[0]?.unit ??
     null
+  );
+}
+
+function currentLease(resident: SelectedResident, today: Date): SelectedResident['leases'][number] | undefined {
+  return resident.leases.find(
+    (lease) => lease.terminatedAt === null && lease.startDate <= today && lease.endDate >= today,
+  );
+}
+
+function currentOwnership(
+  resident: SelectedResident,
+  today: Date,
+): SelectedResident['ownerships'][number] | undefined {
+  return resident.ownerships.find(
+    (ownership) => ownership.startDate <= today && (ownership.endDate === null || ownership.endDate >= today),
   );
 }
