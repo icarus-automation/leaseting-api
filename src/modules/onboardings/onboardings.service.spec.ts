@@ -23,8 +23,16 @@ describe('OnboardingsService', () => {
     resident: { findFirst: jest.fn() },
     unit: { findFirst: jest.fn() },
     lease: { findFirst: jest.fn(), create: jest.fn() },
-    bill: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() },
-    payment: { create: jest.fn() },
+    bill: {
+      create: jest.fn(),
+      findFirst: jest.fn(),
+      findFirstOrThrow: jest.fn(),
+      findMany: jest.fn(),
+      update: jest.fn(),
+      count: jest.fn(),
+    },
+    payment: { create: jest.fn(), aggregate: jest.fn() },
+    kitEvent: { updateMany: jest.fn() },
     acknowledgementCounter: { upsert: jest.fn().mockResolvedValue({ value: 1 }) },
     residentAccount: { findUnique: jest.fn() },
     organization: { findUnique: jest.fn() },
@@ -136,15 +144,10 @@ describe('OnboardingsService', () => {
       email: 'ada@example.com',
     });
     client.residentAccount.findUnique.mockResolvedValue({ id: 'account-1' });
-    client.payment.create.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
-      Promise.resolve({ id: 'pay-1', ...data }),
-    );
+    mockBillLedger();
     client.residentDocument.findFirst.mockResolvedValue({ id: 'gov-id-doc' });
     client.lease.findFirst.mockResolvedValue(null);
     client.lease.create.mockResolvedValue({ id: 'lease-1', residentId: RESIDENT_ID });
-    client.bill.create.mockImplementation(({ data }: { data: { notes: string } }) =>
-      Promise.resolve({ id: `bill-${data.notes}` }),
-    );
     client.residentOnboarding.update.mockResolvedValue({
       ...inProgressRow,
       status: OnboardingStatus.COMPLETED,
@@ -154,8 +157,57 @@ describe('OnboardingsService', () => {
     });
   };
 
+  /**
+   * Opening bills and their payments as completion writes them, so the reads that settle a
+   * bill under its lock see what was written, as they would in Postgres.
+   */
+  const mockBillLedger = (): void => {
+    const bills = new Map<string, Record<string, unknown>>();
+    const payments: { billId: string; amount: Prisma.Decimal }[] = [];
+    client.bill.create.mockImplementation(({ data }: { data: { notes: string } }) => {
+      const bill = { id: `bill-${data.notes}`, status: BillStatus.UNPAID, parkingPassId: null, ...data };
+      bills.set(bill.id, bill);
+      return Promise.resolve(bill);
+    });
+    client.bill.findFirstOrThrow.mockImplementation(({ where }: { where: { id: string } }) =>
+      Promise.resolve(bills.get(where.id)),
+    );
+    client.bill.update.mockImplementation(({ where, data }: { where: { id: string }; data: object }) =>
+      Promise.resolve(Object.assign(bills.get(where.id)!, data)),
+    );
+    client.bill.count.mockResolvedValue(0);
+    client.payment.create.mockImplementation(({ data }: { data: { billId: string; amount: Prisma.Decimal } }) => {
+      payments.push(data);
+      return Promise.resolve({ id: `pay-${payments.length}`, ...data });
+    });
+    client.payment.aggregate.mockImplementation(({ where }: { where: { billId: string } }) =>
+      Promise.resolve({
+        _sum: {
+          amount: payments
+            .filter((payment) => payment.billId === where.billId)
+            .reduce((total, payment) => total.plus(payment.amount), new Prisma.Decimal(0)),
+        },
+      }),
+    );
+    client.kitEvent.updateMany.mockResolvedValue({ count: 0 });
+  };
+
   const billData = (): { type: string; amount: unknown; notes: string; status?: BillStatus }[] =>
     client.bill.create.mock.calls.map(([{ data }]: [{ data: never }]) => data);
+
+  /** Each bill row locked, with when it was locked relative to the other mock calls. */
+  const billLocks = (): { billId: unknown; order: number }[] =>
+    (tx.$executeRaw.mock.calls as [TemplateStringsArray, ...unknown[]][]).flatMap(([sql, billId], index) =>
+      sql.join('?') === 'SELECT 1 FROM bills WHERE id = ? FOR UPDATE'
+        ? [{ billId, order: tx.$executeRaw.mock.invocationCallOrder[index] }]
+        : [],
+    );
+
+  /** The opening bills settlement marked PAID, in the order it did. */
+  const settledBillIds = (): string[] =>
+    (client.bill.update.mock.calls as [{ where: { id: string }; data: { status?: BillStatus } }][])
+      .filter(([{ data }]) => data.status === BillStatus.PAID)
+      .map(([{ where }]) => where.id);
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -779,7 +831,9 @@ describe('OnboardingsService', () => {
       expect(result.status).toBe(OnboardingStatus.COMPLETED);
       const bills = billData();
       expect(bills.map((bill) => Number(bill.amount))).toEqual([8000, 16000]);
-      expect(bills.every((bill) => bill.status === BillStatus.PAID)).toBe(true);
+      // Raised unpaid; the move-in payments cover both, so settlement marks each PAID.
+      expect(bills.every((bill) => bill.status === undefined)).toBe(true);
+      expect(settledBillIds()).toEqual(['bill-Move-in advance (1 month rent)', 'bill-Security deposit (2 months rent)']);
       expect(client.payment.create).toHaveBeenCalledTimes(2);
       expect(client.payment.create).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -857,8 +911,9 @@ describe('OnboardingsService', () => {
       const bills = client.bill.create.mock.calls.map(([{ data }]: [{ data: Record<string, unknown> }]) => data);
       expect(bills).toHaveLength(3);
       expect(bills[1]).toMatchObject({ chargeName: 'Security Deposit', notes: 'Security deposit (2 months rent)' });
-      expect(bills[2]).toMatchObject({ type: 'OTHER', chargeName: 'Key Deposit', notes: '2 keys', status: BillStatus.PAID });
+      expect(bills[2]).toMatchObject({ type: 'OTHER', chargeName: 'Key Deposit', notes: '2 keys' });
       expect(Number(bills[2].amount)).toBe(1000);
+      expect(settledBillIds()).toContain('bill-2 keys');
       expect(client.payment.create).toHaveBeenCalledTimes(3);
     });
 
@@ -878,6 +933,47 @@ describe('OnboardingsService', () => {
       expect(client.lease.create).not.toHaveBeenCalled();
     });
 
+    it('confirms each move-in payment like any other: bill locked first, receipt numbered, then settled', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue(inProgressRow);
+      mockCompletionLookups();
+
+      await service.completeOnboarding('ob-1');
+
+      const locks = billLocks();
+      expect(locks.map((lock) => lock.billId)).toEqual([
+        'bill-Move-in advance (1 month rent)',
+        'bill-Security deposit (2 months rent)',
+      ]);
+      const [{ order: lockOrder }] = locks;
+      const [insertOrder] = client.payment.create.mock.invocationCallOrder;
+      const [settleOrder] = client.bill.update.mock.invocationCallOrder;
+      expect(lockOrder).toBeLessThan(insertOrder);
+      expect(insertOrder).toBeLessThan(settleOrder);
+      expect(client.payment.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ billId: 'bill-Move-in advance (1 month rent)', acknowledgementNo: 'AR-2026-000001' }) as object,
+        }),
+      );
+    });
+
+    it('locks no bill and records no payment when nothing was collected at move-in', async () => {
+      client.residentOnboarding.findFirst.mockResolvedValue({
+        ...inProgressRow,
+        stepsState: {
+          ...completedState,
+          'move-in-payment': { completedAt: at, data: { ...moveInData, advanceAmount: 0, depositAmount: 0 } },
+        },
+      });
+      mockCompletionLookups();
+
+      await service.completeOnboarding('ob-1');
+
+      expect(billData()).toHaveLength(2);
+      expect(billLocks()).toEqual([]);
+      expect(client.payment.create).not.toHaveBeenCalled();
+      expect(settledBillIds()).toEqual([]);
+    });
+
     it('leaves a partially paid deposit bill UNPAID', async () => {
       client.residentOnboarding.findFirst.mockResolvedValue({
         ...inProgressRow,
@@ -890,7 +986,7 @@ describe('OnboardingsService', () => {
 
       await service.completeOnboarding('ob-1');
 
-      expect(billData().map((bill) => bill.status)).toEqual([BillStatus.PAID, undefined]);
+      expect(settledBillIds()).toEqual(['bill-Move-in advance (1 month rent)']);
     });
 
     it('skips the advance bill entirely when no advance is collected', async () => {

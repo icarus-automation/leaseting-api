@@ -10,11 +10,11 @@ import { validate } from 'class-validator';
 import {
   AuditAction,
   AuditTargetType,
-  BillStatus,
   BillType,
   ChargeItemSystemKey,
   OnboardingStatus,
   PaymentMethod,
+  PaymentSource,
   PricingBasis,
   Prisma,
   ResidentOnboarding,
@@ -48,9 +48,8 @@ import {
 } from './dto/onboarding-step.dto';
 import { normalizeLegacyStepsState } from './legacy-steps.util';
 import { priceOnboardingCharges, type UnitPricingInput } from '../properties/rent-pricing';
-import { allocateAcknowledgementNo } from '../bills/acknowledgement-number';
 import { leaseBillSource } from '../bills/bill-source';
-import { emailPaymentReceipt } from '../bills/payment-email';
+import { confirmPayment } from '../bills/payment-confirmation';
 import { PROPERTY_UTILITY_DEFAULTS_SELECT, resolveLeaseUtilityBilling } from '../leases/lease-utility-billing.util';
 import { assertLeaseAllowed } from '../properties/property-mode.util';
 import { ensureSystemChargeItem } from '../charge-items/charge-item.defaults';
@@ -60,7 +59,7 @@ import {
   resolveOneTimeChargeLines,
   type OneTimeChargeLine,
 } from '../charge-items/charge-item.rules';
-import { holdDepositPayment, toDepositActor } from '../deposits/deposit-ledger';
+import { toDepositActor } from '../deposits/deposit-ledger';
 import {
   defaultLateFeePolicy,
   leaseLateFeeColumns,
@@ -643,7 +642,6 @@ export class OnboardingsService {
   ): Promise<void> {
     if (posting.total.lte(0)) return;
 
-    const covered = posting.paidAmount.gte(posting.total);
     const bill = await tx.bill.create({
       data: {
         organizationId: this.tenantPrisma.organizationId,
@@ -654,31 +652,29 @@ export class OnboardingsService {
         amount: posting.total,
         dueDate: posting.startDate,
         notes: posting.label,
-        ...(covered && { status: BillStatus.PAID, paidAt: new Date() }),
       },
     });
 
-    if (posting.paidAmount.gt(0) && posting.collected) {
-      const payment = await tx.payment.create({
-        data: {
-          organizationId: this.tenantPrisma.organizationId,
-          billId: bill.id,
-          amount: posting.paidAmount,
-          paidOn: new Date(posting.moveIn.paidOn),
-          method: posting.collected.method,
-          destinationId: posting.collected.destination?.id ?? null,
-          checkNumber: posting.collected.checkNumber,
-          checkBank: posting.collected.checkBank,
-          checkDate: posting.collected.checkDate,
-          referenceNo: posting.moveIn.referenceNo?.trim() || null,
-          acknowledgementNo: await allocateAcknowledgementNo(tx, this.tenantPrisma.organizationId),
-          notes: posting.moveIn.notes?.trim() || null,
-          source: 'ONBOARDING',
-        },
-      });
-      await holdDepositPayment(tx, payment, toDepositActor(posting.actor));
-      await emailPaymentReceipt(tx, this.tenantPrisma.organizationId, payment);
-    }
+    const { collected, moveIn } = posting;
+    if (posting.paidAmount.lte(0) || !collected) return;
+    // Settles the bill when the move-in payment covers it, like any other payment.
+    await confirmPayment(tx, {
+      organizationId: this.tenantPrisma.organizationId,
+      billId: bill.id,
+      depositActor: toDepositActor(posting.actor),
+      prepare: () => ({
+        amount: posting.paidAmount,
+        paidOn: new Date(moveIn.paidOn),
+        method: collected.method,
+        destinationId: collected.destination?.id ?? null,
+        checkNumber: collected.checkNumber,
+        checkBank: collected.checkBank,
+        checkDate: collected.checkDate,
+        referenceNo: moveIn.referenceNo?.trim() || null,
+        notes: moveIn.notes?.trim() || null,
+        source: PaymentSource.ONBOARDING,
+      }),
+    });
   }
 
   /** A tenant with no login yet gets an account and a set-password email. */

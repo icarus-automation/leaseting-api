@@ -20,8 +20,8 @@ import {
 
 import { MAX_IDEMPOTENCY_KEY_LENGTH } from '../maintenance-requests/maintenance-request.constants';
 import { isoDay, money } from '../audit-events/audit-display';
-import { allocateAcknowledgementNo } from './acknowledgement-number';
-import { emailPaymentReceipt, emailPaymentVoided } from './payment-email';
+import { emailPaymentVoided } from './payment-email';
+import { confirmPayment, IDEMPOTENCY_KEY_ON_OTHER_BILL } from './payment-confirmation';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { overdueBillFilter } from '../leases/lease-filters.util';
@@ -39,7 +39,7 @@ import {
   PaymentDestinationsService,
   type PaymentDestinationSummary,
 } from '../payment-destinations/payment-destinations.service';
-import { holdDepositPayment, reverseDepositPayment, toDepositActor } from '../deposits/deposit-ledger';
+import { reverseDepositPayment, toDepositActor } from '../deposits/deposit-ledger';
 import { CANCELLED_BILL_REFUSAL } from './bill-cancellation';
 import { CreatePaymentDTO } from './dto/create-payment.dto';
 import { VoidPaymentDTO } from './dto/void-payment.dto';
@@ -90,9 +90,10 @@ export async function assertBillNotCancelled(tx: Prisma.TransactionClient, billI
 }
 
 /**
- * Every bill payment path (staff payment, approved submission, void) ends here, so a
- * PARKING_PASS bill extends its pass when it becomes paid and takes that month back when
- * a void reopens it.
+ * Run under the bill's lock whenever its confirmed payments or amount change: every new
+ * payment (through `confirmPayment` in payment-confirmation.ts), a void, and a bill amount
+ * edit. So a PARKING_PASS bill extends its pass when it becomes paid and takes that month
+ * back when a void reopens it.
  */
 export async function recomputeBillSettlement(
   tx: Prisma.TransactionClient,
@@ -220,48 +221,31 @@ export class PaymentsService {
     const receiptKey = receipt ? await this.storage.uploadObject(receipt, 'payment-receipts') : null;
     try {
       const payment = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
-        await lockBill(tx, billId);
-        const replay = await this.findIdempotentPayment(tx, replayKey);
-        if (replay) {
-          if (replay.billId !== billId) {
-            throw new ConflictException('This Idempotency-Key was already used on a different bill.');
-          }
-          return replay;
-        }
-        await assertBillNotCancelled(tx, billId);
-        await this.assertNoPendingProof(tx, billId, body.confirmPendingProof === true);
-        const paid = await sumConfirmedPayments(tx, billId);
-        const amount = new Prisma.Decimal(body.amount);
-        if (paid.plus(amount).greaterThan(bill.amount)) {
-          const balance = bill.amount.minus(paid);
-          throw new ConflictException(`Payment exceeds the remaining balance of ${balance.toFixed(2)}`);
-        }
-
-        const created = await tx.payment.create({
-          data: {
-            organizationId: this.tenantPrisma.organizationId,
-            billId,
-            amount,
-            paidOn: new Date(body.paidOn),
-            method: collected.method,
-            destinationId: collected.destination?.id ?? null,
-            checkNumber: collected.checkNumber,
-            checkBank: collected.checkBank,
-            checkDate: collected.checkDate,
-            referenceNo: body.referenceNo?.trim() || null,
-            acknowledgementNo: await allocateAcknowledgementNo(tx, this.tenantPrisma.organizationId),
-            idempotencyKey: replayKey,
-            notes: memo,
-            receiptKey,
-            source: PaymentSource.STAFF,
-            createdByUserId: actorUserId,
+        const { payment: created, replayed } = await confirmPayment(tx, {
+          organizationId: this.tenantPrisma.organizationId,
+          billId,
+          idempotencyKey: replayKey,
+          depositActor: toDepositActor(actor, actorUserId),
+          prepare: async () => {
+            await this.assertNoPendingProof(tx, billId, body.confirmPendingProof === true);
+            return {
+              amount: new Prisma.Decimal(body.amount),
+              paidOn: new Date(body.paidOn),
+              method: collected.method,
+              destinationId: collected.destination?.id ?? null,
+              checkNumber: collected.checkNumber,
+              checkBank: collected.checkBank,
+              checkDate: collected.checkDate,
+              referenceNo: body.referenceNo?.trim() || null,
+              notes: memo,
+              receiptKey,
+              source: PaymentSource.STAFF,
+              createdByUserId: actorUserId,
+            };
           },
-          include: PAYMENT_DESTINATION_INCLUDE,
         });
+        if (replayed) return created;
 
-        await recomputeBillSettlement(tx, billId);
-        await holdDepositPayment(tx, created, toDepositActor(actor, actorUserId));
-        await emailPaymentReceipt(tx, this.tenantPrisma.organizationId, created);
         await this.audit.record(tx, {
           organizationId: this.tenantPrisma.organizationId,
           action: AuditAction.PAYMENT_RECORDED,
@@ -286,7 +270,7 @@ export class PaymentsService {
           include: PAYMENT_DESTINATION_INCLUDE,
         });
         if (existing?.billId === billId) return toPaymentResponse(existing);
-        if (existing) throw new ConflictException('This Idempotency-Key was already used on a different bill.');
+        if (existing) throw new ConflictException(IDEMPOTENCY_KEY_ON_OTHER_BILL);
       }
       throw error;
     }
@@ -370,17 +354,6 @@ export class PaymentsService {
     });
 
     return toPaymentResponse(payment);
-  }
-
-  private async findIdempotentPayment(
-    tx: Prisma.TransactionClient,
-    idempotencyKey: string | null,
-  ): Promise<PaymentWithDestination | null> {
-    if (!idempotencyKey) return null;
-    return tx.payment.findFirst({
-      where: { organizationId: this.tenantPrisma.organizationId, idempotencyKey },
-      include: PAYMENT_DESTINATION_INCLUDE,
-    });
   }
 
   private async assertNoPendingProof(

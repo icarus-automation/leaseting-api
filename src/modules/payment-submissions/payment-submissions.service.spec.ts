@@ -336,6 +336,39 @@ describe('PaymentSubmissionsService', () => {
     expect(tx.paymentSubmission.update).not.toHaveBeenCalled();
   });
 
+  it('words an over-balance approval for the reviewer', async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.bill.findFirstOrThrow.mockResolvedValue({ id: 'bill-1', amount: new Prisma.Decimal(100), status: 'UNPAID' });
+    tx.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(80) } });
+
+    await expect(service.approveSubmission('sub-1', 'admin-1')).rejects.toThrow(
+      'Submitted amount exceeds the remaining balance of 20.00. Reject the submission or wait until the balance can cover it.',
+    );
+  });
+
+  it('checks the proof is still pending under the bill lock, before the balance', async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.paymentSubmission.findFirst.mockResolvedValue({ ...submission, status: PaymentSubmissionStatus.CANCELLED });
+
+    await expect(service.approveSubmission('sub-1', 'admin-1')).rejects.toThrow('Submission is not awaiting review');
+    expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(tx.paymentSubmission.findFirst.mock.invocationCallOrder[0]);
+    expect(tx.payment.aggregate).not.toHaveBeenCalled();
+    expect(tx.payment.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses to approve a proof on a bill cancelled since, leaving it pending', async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.paymentSubmission.findFirst.mockResolvedValue(submission);
+    tx.bill.findFirstOrThrow.mockResolvedValue({ id: 'bill-1', amount: new Prisma.Decimal(100), status: 'CANCELLED' });
+
+    await expect(service.approveSubmission('sub-1', 'admin-1')).rejects.toThrow(
+      'This bill is cancelled, so it can no longer be paid or changed.',
+    );
+    expect(tx.payment.create).not.toHaveBeenCalled();
+    expect(tx.paymentSubmission.update).not.toHaveBeenCalled();
+  });
+
   it('rejects a second approval of the same submission', async () => {
     client.paymentSubmission.findFirst.mockResolvedValue({
       ...submission,

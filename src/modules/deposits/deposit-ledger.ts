@@ -174,8 +174,9 @@ export interface ConfirmedPayment {
 }
 
 /**
- * Call after any payment is confirmed (staff payment, approved proof, move-in). A payment
- * on a lease's deposit bill is held on that lease's ledger; any other payment is left as is.
+ * Step 7 of `confirmPayment` (bills/payment-confirmation.ts), which every new payment goes
+ * through. A payment on a lease's deposit bill is held on that lease's ledger; any other
+ * payment is left as is.
  */
 export async function holdDepositPayment(
   tx: Prisma.TransactionClient,

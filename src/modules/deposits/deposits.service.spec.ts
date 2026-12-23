@@ -2,6 +2,7 @@ import { ConflictException, BadRequestException } from '@nestjs/common';
 import { AuditAction, BillStatus, BillType, DepositTransactionType, PaymentMethod, Prisma } from '@prisma/client';
 
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
+import { emailPaymentReceipt } from '../bills/payment-email';
 import { DepositsService } from './deposits.service';
 
 // The receipt email is its own concern; here it only must not break the transaction.
@@ -126,14 +127,16 @@ describe('DepositsService', () => {
     it('pays the bill with a DEPOSIT payment and takes it off the ledger', async () => {
       await service().apply('lease-1', { billId: 'rent-1', amount: 3000 }, staff);
 
-      expect(tx.payment.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          billId: 'rent-1',
-          amount: D(3000),
-          method: PaymentMethod.DEPOSIT,
-          acknowledgementNo: expect.stringMatching(/^AR-2026-000007$/) as unknown,
-        }) as unknown,
-      });
+      expect(tx.payment.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            billId: 'rent-1',
+            amount: D(3000),
+            method: PaymentMethod.DEPOSIT,
+            acknowledgementNo: expect.stringMatching(/^AR-2026-000007$/) as unknown,
+          }) as unknown,
+        }),
+      );
       expect(tx.depositTransaction.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           type: DepositTransactionType.APPLY_TO_BILL,
@@ -143,7 +146,14 @@ describe('DepositsService', () => {
         }) as unknown,
       });
       expect(tx.depositLedger.update).toHaveBeenCalledWith({ where: { id: 'ledger-1' }, data: { heldBalance: D(2000) } });
-      expect(audit.record).toHaveBeenCalledWith(tx, expect.objectContaining({ action: AuditAction.DEPOSIT_APPLIED }));
+      expect(audit.record).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({
+          action: AuditAction.DEPOSIT_APPLIED,
+          after: expect.objectContaining({ bill: 'Rent', acknowledgementNo: 'AR-2026-000007' }) as unknown,
+        }),
+      );
+      expect(emailPaymentReceipt).toHaveBeenCalledWith(tx, 'org-1', expect.objectContaining({ id: 'payment-1' }));
       // The bill is locked before the ledger, as every payment path does.
       const lockOrder = [tx.$executeRaw.mock.invocationCallOrder[0], tx.$queryRaw.mock.invocationCallOrder[0]];
       expect(lockOrder[0]).toBeLessThan(lockOrder[1]);
@@ -185,9 +195,11 @@ describe('DepositsService', () => {
         data: expect.objectContaining({ leaseId: 'lease-1', chargeName: 'Repairs', amount: D(2500), notes: 'Broken window' }) as unknown,
       });
       expect(audit.record).toHaveBeenCalledWith(tx, expect.objectContaining({ action: AuditAction.BILL_CREATED }));
-      expect(tx.payment.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({ billId: 'withheld-1', notes: 'Broken window' }) as unknown,
-      });
+      expect(tx.payment.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ billId: 'withheld-1', notes: 'Broken window' }) as unknown,
+        }),
+      );
       expect(tx.depositTransaction.create).toHaveBeenCalledWith({
         data: expect.objectContaining({ note: 'Broken window' }) as unknown,
       });
