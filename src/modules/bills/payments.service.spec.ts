@@ -113,10 +113,35 @@ describe('PaymentsService', () => {
 
     it('rejects overpayment beyond the open balance', async () => {
       client.bill.findFirst.mockResolvedValue(bill());
+      tx.bill.findFirstOrThrow.mockResolvedValue(bill());
       tx.payment.aggregate.mockResolvedValue(sumOf(50));
 
-      await expect(service.recordPayment('bill-1', body, 'user-1')).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.recordPayment('bill-1', body, 'user-1')).rejects.toThrow(
+        new ConflictException('Payment exceeds the remaining balance of 50.00'),
+      );
       expect(tx.payment.create).not.toHaveBeenCalled();
+    });
+
+    it('checks the balance against the bill as read under its lock', async () => {
+      client.bill.findFirst.mockResolvedValue(bill());
+      tx.bill.findFirstOrThrow.mockResolvedValue({ ...bill(), amount: new Prisma.Decimal(50) });
+      tx.payment.aggregate.mockResolvedValue(sumOf(0));
+
+      await expect(service.recordPayment('bill-1', body, 'user-1')).rejects.toThrow(
+        'Payment exceeds the remaining balance of 50.00',
+      );
+      expect(tx.payment.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a bill cancelled after it was first read', async () => {
+      client.bill.findFirst.mockResolvedValue(bill());
+      tx.bill.findFirstOrThrow.mockResolvedValue({ ...bill(), status: BillStatus.CANCELLED });
+
+      await expect(service.recordPayment('bill-1', body, 'user-1')).rejects.toThrow(
+        'This bill is cancelled, so it can no longer be paid or changed.',
+      );
+      expect(tx.payment.create).not.toHaveBeenCalled();
+      expect(audit.record).not.toHaveBeenCalled();
     });
 
     it('flips the bill to PAID when payments cover the amount', async () => {

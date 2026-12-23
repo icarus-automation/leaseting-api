@@ -17,13 +17,11 @@ import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { isoDay, money } from '../audit-events/audit-display';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
-import { allocateAcknowledgementNo } from '../bills/acknowledgement-number';
 import { leaseBillSource } from '../bills/bill-source';
 import { billLabel } from '../bills/bill-type-labels.const';
 import { resolveBillCharge } from '../bills/bills.service';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
-import { emailPaymentReceipt } from '../bills/payment-email';
-import { lockBill, recomputeBillSettlement, sumConfirmedPayments } from '../bills/payments.service';
+import { confirmPayment } from '../bills/payment-confirmation';
 import {
   type DepositLeaseStatus,
   DepositTotals,
@@ -259,30 +257,28 @@ export class DepositsService {
         ? await this.createWithholdingBill(tx, lease, body.newBill, newCharge, appliedOn, actor)
         : body.billId!;
 
-      // Bill first, then the ledger, as every payment path locks them.
-      await lockBill(tx, billId);
-      const bill = await this.loadTargetBill(tx, leaseId, billId);
-      const balance = bill.amount.minus(await sumConfirmedPayments(tx, billId));
-      if (amount.greaterThan(balance)) {
-        throw new ConflictException(`This bill owes only ${balance.toFixed(2)}. Apply that much or less.`);
-      }
-
       // A withholding bill already says what it is for, so its notes stand in for an empty note.
       const note = body.note?.trim() || body.newBill?.notes?.trim() || 'Paid from held deposit';
-      const payment = await tx.payment.create({
-        data: {
-          organizationId: this.tenantPrisma.organizationId,
-          billId,
-          amount,
-          paidOn: appliedOn,
-          method: PaymentMethod.DEPOSIT,
-          acknowledgementNo: await allocateAcknowledgementNo(tx, this.tenantPrisma.organizationId),
-          notes: note,
-          source: PaymentSource.STAFF,
-          createdByUserId: actor?.id ?? null,
+      // Read under the bill's lock in prepare, then named in the audit.
+      let paidBillLabel!: string;
+      // confirmPayment locks the bill; the posting after it locks the ledger. Bill, then ledger.
+      const { payment } = await confirmPayment(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        billId,
+        depositActor: toDepositActor(actor),
+        overBalanceMessage: (balance) => `This bill owes only ${balance.toFixed(2)}. Apply that much or less.`,
+        prepare: async () => {
+          paidBillLabel = billLabel(await this.loadTargetBill(tx, leaseId, billId));
+          return {
+            amount,
+            paidOn: appliedOn,
+            method: PaymentMethod.DEPOSIT,
+            notes: note,
+            source: PaymentSource.STAFF,
+            createdByUserId: actor?.id ?? null,
+          };
         },
       });
-      await recomputeBillSettlement(tx, billId);
       const { heldBalance } = await postDepositTransaction(
         tx,
         {
@@ -299,7 +295,6 @@ export class DepositsService {
         },
         (held) => `This lease holds only ${held.toFixed(2)} in deposits, so it can apply up to that.`,
       );
-      await emailPaymentReceipt(tx, this.tenantPrisma.organizationId, payment);
       await this.audit.record(tx, {
         organizationId: this.tenantPrisma.organizationId,
         action: AuditAction.DEPOSIT_APPLIED,
@@ -308,7 +303,7 @@ export class DepositsService {
         propertyId: lease.unit.propertyId,
         after: {
           amount: money(amount),
-          bill: billLabel(bill),
+          bill: paidBillLabel,
           appliedOn: isoDay(appliedOn),
           acknowledgementNo: payment.acknowledgementNo,
           note,

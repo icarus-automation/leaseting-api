@@ -24,22 +24,21 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
-import { allocateAcknowledgementNo } from '../bills/acknowledgement-number';
 import { NOT_CANCELLED } from '../bills/bill-cancellation';
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
-import { emailPaymentProofRejected, emailPaymentReceipt } from '../bills/payment-email';
+import { confirmPayment } from '../bills/payment-confirmation';
+import { emailPaymentProofRejected } from '../bills/payment-email';
 import {
   assertBillNotCancelled,
   lockBill,
   PAYMENT_DESTINATION_INCLUDE,
-  recomputeBillSettlement,
   sumConfirmedPayments,
   toPaymentResponse,
   type PaymentResponse,
   type PaymentWithDestination,
 } from '../bills/payments.service';
 import { destinationPayee } from '../payment-destinations/payment-destinations.service';
-import { holdDepositPayment, toDepositActor } from '../deposits/deposit-ledger';
+import { toDepositActor } from '../deposits/deposit-ledger';
 import { CreatePaymentSubmissionDTO } from './dto/create-payment-submission.dto';
 import { FilterPaymentSubmissionsDTO } from './dto/filter-payment-submissions.dto';
 
@@ -345,40 +344,32 @@ export class PaymentSubmissionsService {
     }
 
     const updated = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
-      await lockBill(tx, submission.billId);
-      const current = await tx.paymentSubmission.findFirst({ where: { id } });
-      if (!current || current.status !== PaymentSubmissionStatus.PENDING_REVIEW) {
-        throw new ConflictException('Submission is not awaiting review');
-      }
-
-      const bill = await tx.bill.findFirstOrThrow({ where: { id: submission.billId } });
-      const paid = await sumConfirmedPayments(tx, submission.billId);
-      if (paid.plus(current.amount).greaterThan(bill.amount)) {
-        const remaining = bill.amount.minus(paid);
-        throw new ConflictException(
+      const { payment } = await confirmPayment(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        billId: submission.billId,
+        depositActor: toDepositActor(actor, reviewerUserId),
+        overBalanceMessage: (remaining) =>
           `Submitted amount exceeds the remaining balance of ${remaining.toFixed(2)}. Reject the submission or wait until the balance can cover it.`,
-        );
-      }
-
-      const payment = await tx.payment.create({
-        data: {
-          organizationId: this.tenantPrisma.organizationId,
-          billId: current.billId,
-          amount: current.amount,
-          paidOn: current.paidOn,
-          // A resident paid online to the destination they chose; it stays linked even if
-          // staff disabled it since. Only a submission older than destination links has none.
-          method: PaymentMethod.ONLINE,
-          destinationId: current.destinationId,
-          referenceNo: current.referenceNo,
-          acknowledgementNo: await allocateAcknowledgementNo(tx, this.tenantPrisma.organizationId),
-          notes: current.residentNote,
-          receiptKey: current.proofKey,
-          source: PaymentSource.SUBMISSION,
-          createdByUserId: reviewerUserId,
-          submissionId: current.id,
+        prepare: async () => {
+          const current = await tx.paymentSubmission.findFirst({ where: { id } });
+          if (!current || current.status !== PaymentSubmissionStatus.PENDING_REVIEW) {
+            throw new ConflictException('Submission is not awaiting review');
+          }
+          return {
+            amount: current.amount,
+            paidOn: current.paidOn,
+            // A resident paid online to the destination they chose; it stays linked even if
+            // staff disabled it since. Only a submission older than destination links has none.
+            method: PaymentMethod.ONLINE,
+            destinationId: current.destinationId,
+            referenceNo: current.referenceNo,
+            notes: current.residentNote,
+            receiptKey: current.proofKey,
+            source: PaymentSource.SUBMISSION,
+            createdByUserId: reviewerUserId,
+            submissionId: current.id,
+          };
         },
-        include: PAYMENT_DESTINATION_INCLUDE,
       });
 
       const approved = await tx.paymentSubmission.update({
@@ -390,10 +381,6 @@ export class PaymentSubmissionsService {
         },
         include: reviewInclude,
       });
-
-      await recomputeBillSettlement(tx, submission.billId);
-      await holdDepositPayment(tx, payment, toDepositActor(actor, reviewerUserId));
-      await emailPaymentReceipt(tx, this.tenantPrisma.organizationId, payment);
       await this.audit.record(tx, {
         organizationId: this.tenantPrisma.organizationId,
         action: AuditAction.PAYMENT_SUBMISSION_APPROVED,
