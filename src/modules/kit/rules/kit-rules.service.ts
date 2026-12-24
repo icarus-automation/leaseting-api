@@ -1,8 +1,9 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { BillType, KitEventStatus, KitEventType, KitSeverity, Prisma } from '@prisma/client';
+import { BillType, KitEventStatus, KitEventType, KitSeverity } from '@prisma/client';
 
 import { activeLeaseFilter, overdueBillFilter } from '../../leases/lease-filters.util';
+import { billBalance } from '../../bills/bill-balance';
 import { billSourceUnit, billSourceUnitSelect } from '../../bills/bill-source';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../bills/confirmed-payment.const';
 import { AiService } from '../../../core/ai/ai.service';
@@ -174,9 +175,8 @@ export class KitRulesService implements OnApplicationBootstrap {
     });
 
     const facts: OverdueRentBill[] = bills.flatMap((bill) => {
-      const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-      const outstanding = bill.amount.minus(paid);
-      if (outstanding.lessThanOrEqualTo(0)) return [];
+      const outstanding = billBalance(bill).balance;
+      if (outstanding.isZero()) return [];
 
       const unit = billSourceUnit(bill);
       return [{

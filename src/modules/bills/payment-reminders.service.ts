@@ -8,6 +8,7 @@ import {
 import { Cron } from '@nestjs/schedule';
 import { BillStatus, BillType, Prisma, SmsLogOrigin, SmsLogStatus } from '@prisma/client';
 
+import { billBalance } from './bill-balance';
 import { billSourceUnit, billSourceUnitSelect } from './bill-source';
 import { billLabel } from './bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from './confirmed-payment.const';
@@ -116,8 +117,7 @@ export class PaymentRemindersService {
       throw new BadRequestException('Late fees are not chased by SMS.');
     }
 
-    const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-    if (bill.amount.minus(paid).lessThanOrEqualTo(0)) {
+    if (billBalance(bill).balance.isZero()) {
       throw new BadRequestException('This bill is already settled, so there is nothing to chase.');
     }
     if (!normalizePhMobile(bill.resident.contactNo)) {
@@ -211,9 +211,7 @@ export class PaymentRemindersService {
 
 export function buildReminderBody(bill: ReminderBill, organizationName: string, today: Date): string {
   const orgTag = organizationName.slice(0, 24);
-  const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-  const outstanding = bill.amount.minus(paid);
-  const amount = formatMoney(outstanding.lessThan(0) ? new Prisma.Decimal(0) : outstanding);
+  const amount = formatMoney(billBalance(bill).balance);
   const label = billLabel(bill);
   const unit = billSourceUnit(bill).unitNo;
   const name = bill.resident.firstName;

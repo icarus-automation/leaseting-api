@@ -16,7 +16,7 @@ describe('confirmed payment aggregates', () => {
     'soa/soa.service.ts',
     'kit/rules/kit-rules.service.ts',
     'kit/data/payments.dataset.ts',
-    'bills/payments.service.ts',
+    'bills/bill-settlement.ts',
   ])('excludes voided payments in %s', (relative) => {
     const source = readFileSync(join(__dirname, '../../modules', relative), 'utf8');
     expect(

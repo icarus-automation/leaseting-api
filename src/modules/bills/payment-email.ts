@@ -2,7 +2,8 @@ import { Logger } from '@nestjs/common';
 import { BillStatus, PaymentMethod, PaymentSource, Prisma } from '@prisma/client';
 
 import { emailService } from '../../core/email/email.service';
-import { CONFIRMED_PAYMENT_WHERE } from './confirmed-payment.const';
+import { totalBalance } from './bill-balance';
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from './confirmed-payment.const';
 
 const logger = new Logger('PaymentEmail');
 
@@ -38,16 +39,9 @@ type ReceiptPayment = {
 export async function residentOpenBalance(tx: Prisma.TransactionClient, residentId: string): Promise<Prisma.Decimal> {
   const bills = await tx.bill.findMany({
     where: { residentId, status: BillStatus.UNPAID },
-    select: {
-      amount: true,
-      payments: { where: CONFIRMED_PAYMENT_WHERE, select: { amount: true } },
-    },
+    select: { amount: true, payments: CONFIRMED_PAYMENT_AMOUNT_SELECT },
   });
-  return bills.reduce((total, bill) => {
-    const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-    const remaining = bill.amount.minus(paid);
-    return total.plus(remaining.gt(0) ? remaining : 0);
-  }, new Prisma.Decimal(0));
+  return totalBalance(bills);
 }
 
 /** One acknowledgement receipt. Skips a resident who has no email. */

@@ -17,6 +17,7 @@ import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { isoDay, money } from '../audit-events/audit-display';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
+import { billBalance } from '../bills/bill-balance';
 import { leaseBillSource } from '../bills/bill-source';
 import { billLabel } from '../bills/bill-type-labels.const';
 import { resolveBillCharge } from '../bills/bills.service';
@@ -459,13 +460,13 @@ function formatTotals(totals: DepositTotals): Pick<LeaseDepositResponse, 'heldBa
 }
 
 function toPendingCharge(bill: Prisma.BillGetPayload<{ select: typeof PENDING_DEPOSIT_BILL_SELECT }>): PendingDepositCharge {
-  const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
+  const { paid, balance } = billBalance(bill);
   return {
     billId: bill.id,
     label: billLabel(bill),
     amount: bill.amount.toFixed(2),
     paid: paid.toFixed(2),
-    balance: bill.amount.minus(paid).toFixed(2),
+    balance: balance.toFixed(2),
     dueDate: toDay(bill.dueDate),
   };
 }

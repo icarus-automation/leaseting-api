@@ -1,5 +1,6 @@
-import { BillStatus, Prisma } from '@prisma/client';
+import { BillStatus } from '@prisma/client';
 
+import { billBalance } from '../bills/bill-balance';
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
 import { CONFIRMED_PAYMENT_WHERE } from '../bills/confirmed-payment.const';
 
@@ -50,10 +51,13 @@ export async function fetchOutstandingBills(
     },
   });
 
-  return bills
-    .map((bill) => {
-      const unit = billSourceUnit(bill);
-      return {
+  // The payments were read as of `asOf` above, so the balance is what was owed that day.
+  return bills.flatMap((bill) => {
+    const { paid, balance } = billBalance(bill);
+    if (balance.isZero()) return [];
+    const unit = billSourceUnit(bill);
+    return [
+      {
         billId: bill.id,
         residentId: bill.resident.id,
         residentName: fullName(bill.resident),
@@ -69,12 +73,12 @@ export async function fetchOutstandingBills(
         isDeposit: bill.isDeposit,
         dueDate: bill.dueDate,
         amount: bill.amount,
-        paid: bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0)),
+        paid,
         billingPeriod: bill.billingPeriod,
         notes: bill.notes,
-      };
-    })
-    .filter((bill) => bill.amount.minus(bill.paid).greaterThan(0));
+      },
+    ];
+  });
 }
 
 function nextDay(date: Date): Date {

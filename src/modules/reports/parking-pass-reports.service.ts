@@ -5,6 +5,7 @@ import { dateOnlyToday, manilaDay, manilaDayRange } from '../../common/utils/dat
 import { PropertyScope } from '../../core/auth/property-scope';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { billBalance } from '../bills/bill-balance';
 import { billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
 import { passBillReviewReason, passCovers } from '../parking-passes/parking-pass.util';
 import { ActivePassesQueryDTO, UnpaidPassBillsQueryDTO } from './dto/parking-pass-report-query.dto';
@@ -24,8 +25,6 @@ import {
 } from './parking-pass-reports.util';
 import { resolveParkingReportWindow } from './parking-report-window';
 import { fullName } from './report-format.util';
-
-const ZERO = new Prisma.Decimal(0);
 
 const residentSourceSelect = {
   lease: { select: { resident: { select: { id: true, firstName: true, lastName: true } }, unit: { select: { unitNo: true } } } },
@@ -216,12 +215,16 @@ export class ParkingPassReportsService {
       const pass = bill.parkingPass;
       if (!pass) return [];
       const unit = bill.lease?.unit ?? bill.ownership?.unit;
-      const confirmed = bill.payments.filter((payment) => payment.voidedAt === null);
+      const { paid, balance } = billBalance({
+        amount: bill.amount,
+        payments: bill.payments.filter((payment) => payment.voidedAt === null),
+      });
       return [
         {
           id: bill.id,
           amount: bill.amount,
-          paidAmount: confirmed.reduce((sum, payment) => sum.plus(payment.amount), ZERO),
+          paidAmount: paid,
+          balance,
           dueDate: bill.dueDate,
           billingPeriod: bill.billingPeriod,
           leaseId: bill.leaseId,

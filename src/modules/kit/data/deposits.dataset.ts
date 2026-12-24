@@ -2,6 +2,7 @@ import { BillStatus, DepositTransactionType, Prisma } from '@prisma/client';
 import { z } from 'zod';
 
 import { dateOnlyToday } from '../../../common/utils/date.util';
+import { totalBalance } from '../../bills/bill-balance';
 import { billLabel } from '../../bills/bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../bills/confirmed-payment.const';
 import { type DepositLeaseStatus, depositTotals, leaseStatusOn } from '../../deposits/deposit-ledger';
@@ -186,11 +187,7 @@ function depositRow(lease: DepositLease, today: Date): DatasetRow {
   const totals = depositTotals(
     movements.map((row) => ({ type: row.type, amount: row.amount, reversedType: row.reversedTransaction?.type ?? null })),
   );
-  const pending = lease.bills.reduce((total, bill) => {
-    const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-    const balance = bill.amount.minus(paid);
-    return balance.greaterThan(0) ? total.plus(balance) : total;
-  }, new Prisma.Decimal(0));
+  const pending = totalBalance(lease.bills);
   const residentName = fullName(lease.resident);
 
   return withEntities(

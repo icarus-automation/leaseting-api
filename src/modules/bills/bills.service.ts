@@ -36,16 +36,15 @@ import {
 import { MANUAL_BILL_TYPE_MESSAGE, MANUAL_BILL_TYPES, billLabel, billTypesLabelled } from './bill-type-labels.const';
 import { OWNERSHIP_DEPOSIT_REFUSAL, manualBillChargeRefusal } from '../charge-items/charge-item.rules';
 import { PostDepositChargeDTO } from '../deposits/dto/post-deposit-charge.dto';
+import { billBalance } from './bill-balance';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from './confirmed-payment.const';
 import {
   PAYMENT_DESTINATION_INCLUDE,
-  PaymentResponse,
-  assertBillNotCancelled,
   lockBill,
   recomputeBillSettlement,
   sumConfirmedPayments,
-  toPaymentResponse,
-} from './payments.service';
+} from './bill-settlement';
+import { PaymentResponse, assertBillNotCancelled, toPaymentResponse } from './payments.service';
 import {
   UTILITY_BILL_TYPES,
   assertUtilityBillType,
@@ -168,11 +167,17 @@ type BillWithPaymentAmounts = Prisma.BillGetPayload<{ include: typeof billListIn
  * summary instead of duplicating it at the top level.
  */
 function withPaymentTotals(bill: BillWithPaymentAmounts): BillListItem {
-  const { payments, residentId: _residentId, cancelledByUserId: _cancelledBy, ownership, ownershipId, ...rest } = bill;
-  const paidAmount = payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-  const openBalance = bill.amount.minus(paidAmount);
-  const balance =
-    bill.status !== BillStatus.UNPAID || openBalance.lessThan(0) ? new Prisma.Decimal(0) : openBalance;
+  const {
+    payments: _payments,
+    residentId: _residentId,
+    cancelledByUserId: _cancelledBy,
+    ownership,
+    ownershipId,
+    ...rest
+  } = bill;
+  const { paid: paidAmount, balance: openBalance } = billBalance(bill);
+  // A paid or cancelled bill owes nothing on the Bills page, whatever its payments add up to.
+  const balance = bill.status === BillStatus.UNPAID ? openBalance : new Prisma.Decimal(0);
   return {
     ...rest,
     ...(ownership && ownershipId ? { ownership, ownershipId } : {}),
@@ -437,9 +442,7 @@ export class BillsService {
     };
 
     for (const bill of bills) {
-      const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-      const openBalance = bill.amount.minus(paid);
-      const outstanding = openBalance.lessThan(0) ? new Prisma.Decimal(0) : openBalance;
+      const outstanding = billBalance(bill).balance;
       add(summary.unpaid, outstanding);
       if (bill.dueDate < today) add(summary.overdue, outstanding);
       else if (bill.dueDate.getTime() === today.getTime()) add(summary.dueToday, outstanding);

@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { BillStatus, BillType, Prisma, SmsLogStatus, SoaSmsStatus, SoaStatement } from '@prisma/client';
 import { Readable } from 'node:stream';
 
+import { billBalance, totalBalance } from '../bills/bill-balance';
 import { BILL_TYPE_LABELS } from '../bills/bill-type-labels.const';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
@@ -203,8 +204,7 @@ export class SoaService {
     const rentCharges = toRentCharges(source.rentCharges);
 
     const lines: SoaLine[] = bills.map((bill) => {
-      const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-      const balance = bill.amount.minus(paid);
+      const { paid, balance } = billBalance(bill);
       const label = BILL_TYPE_LABELS[bill.type] ?? bill.type;
       const dueDate = formatDate(bill.dueDate);
       const detail = bill.utilityDetail as StoredUtilityDetail | null;
@@ -242,10 +242,7 @@ export class SoaService {
       };
     });
 
-    const totalDue = bills.reduce((sum, bill) => {
-      const paid = bill.payments.reduce((acc, payment) => acc.plus(payment.amount), new Prisma.Decimal(0));
-      return sum.plus(bill.amount.minus(paid));
-    }, new Prisma.Decimal(0));
+    const totalDue = totalBalance(bills);
 
     const organization = await this.tenantPrisma.client.organization.findUnique({
       where: { id: this.tenantPrisma.organizationId },

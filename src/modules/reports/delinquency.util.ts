@@ -1,6 +1,7 @@
 import { Prisma, SmsLogOrigin, SmsLogStatus } from '@prisma/client';
 
 import { daysBetweenUtc } from '../../common/utils/date.util';
+import { billBalance } from '../bills/bill-balance';
 import { toDateOnly } from './report-format.util';
 
 const CHRONIC_LATE_THRESHOLD = 3;
@@ -149,8 +150,7 @@ function profileOf(
 
   for (const bill of bills) {
     units.add(bill.unitLabel);
-    const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-    const balance = bill.amount.minus(paid);
+    const { balance } = billBalance(bill);
 
     if (balance.greaterThan(0)) {
       const daysOverdue = daysBetweenUtc(bill.dueDate, asOf);

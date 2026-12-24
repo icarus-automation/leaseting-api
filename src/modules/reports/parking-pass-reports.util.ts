@@ -315,6 +315,8 @@ export interface OpenPassBill {
   id: string;
   amount: Prisma.Decimal;
   paidAmount: Prisma.Decimal;
+  /** From `billBalance`: never below zero. */
+  balance: Prisma.Decimal;
   dueDate: Date;
   billingPeriod: Date | null;
   leaseId: string | null;
@@ -391,7 +393,6 @@ export function buildUnpaidPassBillsReport(bills: OpenPassBill[], today: Date): 
 }
 
 function toUnpaidPassBillRow(bill: OpenPassBill, today: Date): UnpaidPassBillRow {
-  const balance = bill.amount.minus(bill.paidAmount);
   return {
     billId: bill.id,
     passId: bill.passId,
@@ -405,7 +406,7 @@ function toUnpaidPassBillRow(bill: OpenPassBill, today: Date): UnpaidPassBillRow
     propertyName: bill.propertyName,
     amount: bill.amount.toFixed(2),
     paidAmount: bill.paidAmount.toFixed(2),
-    balance: (balance.isNegative() ? ZERO : balance).toFixed(2),
+    balance: bill.balance.toFixed(2),
     dueDate: toDay(bill.dueDate),
     daysOverdue: Math.max(0, Math.round((today.getTime() - bill.dueDate.getTime()) / DAY_MS)),
     paidUntil: toDay(bill.paidUntil),

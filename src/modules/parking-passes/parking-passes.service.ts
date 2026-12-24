@@ -17,6 +17,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
+import { billBalance } from '../bills/bill-balance';
 import { PaymentDestinationChoice, PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
 import { inferPassPaymentMethod } from '../payment-destinations/payment-method.rules';
 import { ChangeParkingPassPlateDTO } from './dto/change-parking-pass-plate.dto';
@@ -937,10 +938,10 @@ function toPassResponse(row: PassRow, today: Date): ParkingPassResponse {
 }
 
 function toPassBillResponse(bill: PassRow['bills'][number], pass: PassRow, today: Date): ParkingPassBillResponse {
-  const paid = bill.payments
-    .filter((payment) => payment.voidedAt === null)
-    .reduce((sum, payment) => sum.add(payment.amount), ZERO);
-  const balance = bill.amount.minus(paid);
+  const { paid, balance } = billBalance({
+    amount: bill.amount,
+    payments: bill.payments.filter((payment) => payment.voidedAt === null),
+  });
   const reviewReason = passBillReviewReason(
     {
       id: bill.id,
@@ -955,7 +956,7 @@ function toPassBillResponse(bill: PassRow['bills'][number], pass: PassRow, today
     id: bill.id,
     amount: bill.amount.toFixed(2),
     paidAmount: paid.toFixed(2),
-    balance: (balance.isNegative() ? ZERO : balance).toFixed(2),
+    balance: balance.toFixed(2),
     dueDate: dayIso(bill.dueDate),
     billingPeriod: bill.billingPeriod ? dayIso(bill.billingPeriod) : null,
     needsReview: reviewReason !== null,

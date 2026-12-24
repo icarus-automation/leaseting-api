@@ -2,6 +2,7 @@ import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { BillStatus, BillType, ChargeItemSystemKey, Prisma } from '@prisma/client';
 
+import { remainingBalance } from '../bills/bill-balance';
 import { billSourceOf } from '../bills/bill-source';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { dateOnlyToday } from '../../common/utils/date.util';
@@ -11,7 +12,7 @@ import { TenantClient, withTenantContext } from '../../core/database/tenant-cont
 import { addDaysUtc } from '../bills/billing-period.util';
 import { ensureSystemChargeItem } from '../charge-items/charge-item.defaults';
 import { LateFeePolicy, leaseLateFeePolicy } from './late-fee-policy';
-import { lateFeeFor, remainingBalance } from './late-fee.util';
+import { lateFeeFor } from './late-fee.util';
 
 export interface LateFeeRunResult {
   posted: number;

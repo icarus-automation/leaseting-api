@@ -19,6 +19,12 @@ interface Conversation {
   messages: Message[];
 }
 
+/** The `done` event of a streamed turn: the new conversation when it started one, else the first reply. */
+interface TurnDone {
+  conversation?: Conversation;
+  message?: Message;
+}
+
 /** Runs `work` over `items`, `concurrency` at a time, keeping their order. */
 export async function inBatches<T, R>(items: readonly T[], concurrency: number, work: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = [];
@@ -47,11 +53,13 @@ export async function runChatCase(client: EvalClient, testCase: ChatCase, truth:
     for (const [index, content] of turns.entries()) {
       const startedAt = Date.now();
       if (index === 0) {
-        const conversation = await client.post<Conversation>('/kit/conversations', { content }, CHAT_TIMEOUT_MS);
+        const { conversation } = await client.stream<TurnDone>('/kit/conversations/stream', { content }, CHAT_TIMEOUT_MS);
+        if (!conversation) throw new Error('the started stream carried no conversation');
         conversationId = conversation.id;
         last = conversation.messages.at(-1);
       } else {
-        last = await client.post<Message>(`/kit/conversations/${conversationId}/messages`, { content }, CHAT_TIMEOUT_MS);
+        const path = `/kit/conversations/${conversationId}/messages/stream`;
+        ({ message: last } = await client.stream<TurnDone>(path, { content }, CHAT_TIMEOUT_MS));
       }
       ms = Date.now() - startedAt;
       if (last?.document) last.document = await settleDocument(client, last.document.id);

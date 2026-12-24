@@ -1,24 +1,6 @@
 import { LateFeeBasis, Prisma } from '@prisma/client';
 
-import { lateFeeFor, remainingBalance } from './late-fee.util';
-
-describe('remainingBalance', () => {
-  it('subtracts confirmed payments from face value', () => {
-    const balance = remainingBalance({
-      amount: new Prisma.Decimal('12000.00'),
-      payments: [{ amount: new Prisma.Decimal('4000.00') }, { amount: new Prisma.Decimal('500.50') }],
-    });
-    expect(balance.toFixed(2)).toBe('7499.50');
-  });
-
-  it('floors an overpayment at zero', () => {
-    const balance = remainingBalance({
-      amount: new Prisma.Decimal('100.00'),
-      payments: [{ amount: new Prisma.Decimal('150.00') }],
-    });
-    expect(balance.toFixed(2)).toBe('0.00');
-  });
-});
+import { lateFeeFor } from './late-fee.util';
 
 describe('lateFeeFor', () => {
   const fixed = {

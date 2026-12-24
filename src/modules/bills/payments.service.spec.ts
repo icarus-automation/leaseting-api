@@ -84,7 +84,7 @@ describe('PaymentsService', () => {
   });
 
   it('locks bills by text id, not uuid', () => {
-    const source = readFileSync(join(__dirname, 'payments.service.ts'), 'utf8');
+    const source = readFileSync(join(__dirname, 'bill-settlement.ts'), 'utf8');
     expect(source).toContain('WHERE id = ${billId} FOR UPDATE');
     expect(source).not.toMatch(/::uuid/);
   });
