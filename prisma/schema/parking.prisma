@@ -410,6 +410,9 @@ model ParkingPassPayment {
   checkBank       String?       @map("check_bank")
   checkDate       DateTime?     @map("check_date") @db.Date
 
+  // When the money was taken, which reports date the payment by. A backdated payment holds
+  // UTC midnight of its Manila day. createdAt is when it was entered and never changes.
+  paidAt    DateTime @default(now()) @map("paid_at")
   createdAt DateTime @default(now()) @map("created_at")
 
   organizationId String              @map("organization_id")

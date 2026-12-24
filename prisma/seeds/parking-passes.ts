@@ -212,6 +212,7 @@ async function seedPass(tx: Tx, context: PassSeedContext, planned: PlannedPass):
           destinationName: destination?.displayName ?? null,
           takenById: onShift?.attendantId ?? context.adminId,
           shiftId: onShift?.id ?? null,
+          paidAt: soldAt,
           createdAt: soldAt,
         },
       },
@@ -281,7 +282,7 @@ async function payFirstBill(tx: Tx, context: PassSeedContext, passId: string, pa
     },
   });
   await recomputeBillSettlement(tx, bill.id);
-  await tx.parkingPassPayment.updateMany({ where: { billId: bill.id }, data: { createdAt: paidAt } });
+  await tx.parkingPassPayment.updateMany({ where: { billId: bill.id }, data: { paidAt, createdAt: paidAt } });
 }
 
 function requireVehicleType(context: PassSeedContext, name: string): string {

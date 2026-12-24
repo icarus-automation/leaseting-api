@@ -99,6 +99,7 @@ export interface LedgerPassPayment {
   checkDate: Date | null;
   takenById: string;
   shiftId: string | null;
+  paidAt: Date;
   createdAt: Date;
 }
 
@@ -602,6 +603,7 @@ export class ParkingPassLedger {
   };
 
   private insertPassPayment(data: Record<string, unknown>): LedgerPassPayment {
+    const createdAt = this.now();
     const row = {
       billId: null,
       destinationId: null,
@@ -612,7 +614,9 @@ export class ParkingPassLedger {
       shiftId: null,
       ...data,
       id: this.id('pass-payment'),
-      createdAt: this.now(),
+      // The column defaults to now, as created_at does.
+      paidAt: data.paidAt ?? createdAt,
+      createdAt,
     } as LedgerPassPayment;
     if (typeof row.anchorDay !== 'number') throw new Error('null value in column "anchor_day" violates not-null constraint');
     // parking_pass_payments_method_details in prisma/rls/tenant-policies.sql.

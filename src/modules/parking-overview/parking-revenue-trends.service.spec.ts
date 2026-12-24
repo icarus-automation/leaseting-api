@@ -67,8 +67,9 @@ describe('ParkingOverviewService revenue trends', () => {
       },
     ]);
     client.parkingPassPayment.findMany.mockResolvedValue([
-      { createdAt: manila('2026-11-20', 15), amount: pesos('800.00') },
-      { createdAt: manila('2026-12-02', 11), amount: pesos('1500.00') },
+      // Entered on Dec 5 for a payment taken on Nov 20: its revenue belongs to November.
+      { paidAt: new Date('2026-11-20'), createdAt: manila('2026-12-05', 15), amount: pesos('800.00') },
+      { paidAt: manila('2026-12-02', 11), createdAt: manila('2026-12-02', 11), amount: pesos('1500.00') },
     ]);
     client.parkingPassRefund.findMany.mockResolvedValue([
       { createdAt: manila('2026-12-03', 9), amount: pesos('200.00') },
@@ -88,8 +89,8 @@ describe('ParkingOverviewService revenue trends', () => {
       select: { status: true, exitAt: true, feeAmount: true },
     });
     expect(client.parkingPassPayment.findMany).toHaveBeenCalledWith({
-      where: { AND: [{ pass: {} }, { createdAt: { gte: start, lt: end } }] },
-      select: { createdAt: true, amount: true },
+      where: { AND: [{ pass: {} }, { paidAt: { gte: start, lt: end } }] },
+      select: { paidAt: true, amount: true },
     });
     expect(client.parkingPassRefund.findMany).toHaveBeenCalledWith({
       where: { createdAt: { gte: start, lt: end }, payment: { pass: {} } },
@@ -187,7 +188,7 @@ describe('ParkingOverviewService revenue trends', () => {
     );
     expect(client.parkingPassPayment.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { AND: [passAtTerminal, { createdAt: { gte: start, lt: end } }] },
+        where: { AND: [passAtTerminal, { paidAt: { gte: start, lt: end } }] },
       }),
     );
     expect(client.parkingPassRefund.findMany).toHaveBeenCalledWith(
@@ -236,7 +237,7 @@ describe('ParkingOverviewService revenue trends', () => {
         where: {
           AND: [
             { pass: { AND: [{}, { propertyId: { in: ['prop-1'] } }] } },
-            expect.objectContaining({ createdAt: expect.any(Object) as object }) as object,
+            expect.objectContaining({ paidAt: expect.any(Object) as object }) as object,
           ],
         },
       }),

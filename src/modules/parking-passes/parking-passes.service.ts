@@ -101,8 +101,13 @@ export interface ParkingPassPaymentResponse {
   shiftId: string | null;
   /** The PARKING_PASS bill this month was paid through, or null for a terminal or office sale. */
   billId: string | null;
+  /** The day of the month this run of months ends on, so a client can preview the next renewal. */
+  anchorDay: number;
   refundedAmount: string;
   refunds: ParkingPassRefundResponse[];
+  /** When the money was taken. On a backdated payment, only its day is known. */
+  paidAt: Date;
+  /** When the payment was entered. */
   createdAt: Date;
 }
 
@@ -382,16 +387,20 @@ export class ParkingPassesService {
     return { cardUid, plateDisplay: pass?.plateDisplay ?? null, ...toPassCheck(pass, today) };
   }
 
-  /** A linked pass starts with auto-renew on, and its next month's bill is raised in the same transaction. */
+  /**
+   * A linked pass starts with auto-renew on, and its next month's bill is raised in the same
+   * transaction. One sold with a past start date gets every month due since then.
+   */
   async sellParkingPass(actor: PassActor, body: SellParkingPassDTO, today = dateOnlyToday()): Promise<ParkingPassResponse> {
     this.assertCanSell(actor);
+    const startDay = resolvePaymentDay(actor, body.startDate, body.shiftId, today);
     await this.requireProperty(body.propertyId);
     const plateKey = this.requirePlateKey(body.plate);
     const holder = await this.resolveHolder(body);
     await this.requireLiveVehicleType(body.vehicleTypeId);
     const amount = await this.requirePrice(body.propertyId, body.vehicleTypeId);
     const collected = await this.collectPayment(actor, body.propertyId, body);
-    const period = firstPassPeriod(today);
+    const period = firstPassPeriod(startDay);
 
     try {
       const created = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
@@ -421,6 +430,7 @@ export class ParkingPassesService {
                 periodEnd: period.periodEnd,
                 anchorDay: period.anchorDay,
                 ...collected,
+                paidAt: backdatedPaidAt(startDay, today),
                 takenById: actor.id,
               },
             },
@@ -440,6 +450,8 @@ export class ParkingPassesService {
    * Adds a month from the paid-through date read under the pass lock. Only the bill for
    * the month this pays is cancelled (or kept for review when it has payments); earlier
    * unpaid months stay owed. The following month is billed when auto-renew is on.
+   *
+   * A past payment date decides, as of that day, whether the pass continues or starts over.
    */
   async renewParkingPass(
     actor: PassActor,
@@ -448,6 +460,7 @@ export class ParkingPassesService {
     today = dateOnlyToday(),
   ): Promise<ParkingPassResponse> {
     this.assertCanSell(actor);
+    const paymentDay = resolvePaymentDay(actor, body.paymentDate, body.shiftId, today);
     const pass = await this.requirePass(id);
     if (pass.endedAt) throw new ConflictException(PASS_ENDED);
     const amount = await this.requirePrice(pass.propertyId, pass.vehicleTypeId);
@@ -459,9 +472,9 @@ export class ParkingPassesService {
       const current = await findBillingPass(tx, pass.id);
       if (current.endedAt) throw new ConflictException(PASS_ENDED);
       // Months that came due before this payment are billed first, so they stay owed.
-      await syncParkingPassBills(tx, pass.id, today);
+      await syncParkingPassBills(tx, pass.id, paymentDay);
       const anchorDay = await findPassAnchorDay(tx, pass.id, current.paidUntil);
-      const period = renewedPassPeriod({ paidUntil: current.paidUntil, anchorDay }, today, graceDays);
+      const period = renewedPassPeriod({ paidUntil: current.paidUntil, anchorDay }, paymentDay, graceDays);
       await tx.parkingPassPayment.create({
         data: {
           organizationId: this.tenantPrisma.organizationId,
@@ -471,10 +484,14 @@ export class ParkingPassesService {
           periodEnd: period.periodEnd,
           anchorDay: period.anchorDay,
           ...collected,
+          paidAt: backdatedPaidAt(paymentDay, today),
           takenById: actor.id,
         },
       });
       await tx.parkingPass.update({ where: { id: pass.id }, data: { paidUntil: period.periodEnd } });
+      if (paymentDay < today && !passCovers(current.paidUntil, graceDays, paymentDay)) {
+        await syncParkingPassBills(tx, pass.id, today, { kind: 'started-over', periodStart: period.periodStart });
+      }
       await syncParkingPassBills(tx, pass.id, today, { kind: 'paid-at-counter', periodStart: period.periodStart });
       return tx.parkingPass.findUniqueOrThrow({ where: { id: pass.id }, include: passInclude });
     });
@@ -872,6 +889,34 @@ export class ParkingPassesService {
   }
 }
 
+/**
+ * The Manila day a sale or renewal was paid: today, or the earlier day an admin named. A
+ * shift's cash is counted live, so a payment on a shift never carries a date.
+ */
+function resolvePaymentDay(
+  actor: PassActor,
+  requested: string | undefined,
+  shiftId: string | undefined,
+  today: Date,
+): Date {
+  if (!requested) return today;
+  if (shiftId) throw new BadRequestException('A payment on a shift is dated today. Leave the date out.');
+  const day = new Date(requested);
+  if (day > today) throw new BadRequestException("The date can't be after today.");
+  if (day < today && !actor.permissions.includes('parking_passes:administer')) {
+    throw new ForbiddenException({
+      code: 'FORBIDDEN',
+      message: 'Your role can only record a pass payment for today. Ask an admin to enter an earlier date.',
+    });
+  }
+  return day;
+}
+
+/** What `paidAt` stores for a past day. Undefined for today, which leaves the column its default of now. */
+function backdatedPaidAt(paymentDay: Date, today: Date): Date | undefined {
+  return paymentDay < today ? paymentDay : undefined;
+}
+
 function toPassCheck(pass: PassCheckRow | null, today: Date): PassCheck {
   const reason = plateCheckReason(pass, pass?.property.parkingPassSettings?.graceDays ?? 0, today);
   return {
@@ -922,7 +967,9 @@ function toPassResponse(row: PassRow, today: Date): ParkingPassResponse {
         takenById: payment.takenById,
         shiftId: payment.shiftId,
         billId: payment.billId,
+        anchorDay: payment.anchorDay,
         refundedAmount: refunded.toFixed(2),
+        paidAt: payment.paidAt,
         createdAt: payment.createdAt,
         refunds: payment.refunds.map((refund) => ({
           id: refund.id,

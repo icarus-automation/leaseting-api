@@ -24,7 +24,7 @@ const params = z.object(parkingWindowParams);
  * One row of parking money and activity for a date range, counted the way
  * Parking Overview counts it: `collected` is the paid exit fees, cash and
  * non-cash, so for today it is the overview's "Collected today". Pass payments
- * and refunds are dated when recorded, as the revenue chart dates them.
+ * are dated when paid and refunds when recorded, as the revenue chart dates them.
  */
 export const parkingSummaryDataset = defineDataset({
   id: 'parking_summary',
@@ -50,7 +50,7 @@ export const parkingSummaryDataset = defineDataset({
     { id: 'collectedCash', header: 'Cash', kind: 'money', hint: 'the part of Collected paid in cash' },
     { id: 'collectedNonCash', header: 'Non-cash', kind: 'money', hint: 'the part of Collected paid online' },
     { id: 'voidedStays', header: 'Voided Stays', kind: 'number' },
-    { id: 'passPayments', header: 'Pass Payments', kind: 'money', hint: 'monthly pass payments recorded' },
+    { id: 'passPayments', header: 'Pass Payments', kind: 'money', hint: 'monthly pass payments, by the day paid' },
     { id: 'passPaymentCount', header: 'Pass Payment Count', kind: 'number' },
     { id: 'passRefunds', header: 'Pass Refunds', kind: 'money' },
     {
@@ -100,7 +100,7 @@ export const parkingSummaryDataset = defineDataset({
         }),
         client.parkingSession.count({ where: voidedStaysWhere(propertyScope, window.range, stays) }),
         client.parkingPassPayment.aggregate({
-          where: { AND: [passes, { createdAt: window.range }] },
+          where: { AND: [passes, { paidAt: window.range }] },
           _count: { _all: true },
           _sum: { amount: true },
         }),

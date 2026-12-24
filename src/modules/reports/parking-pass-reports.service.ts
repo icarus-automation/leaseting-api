@@ -42,6 +42,7 @@ const passPaymentSelect = {
   shiftId: true,
   periodStart: true,
   periodEnd: true,
+  paidAt: true,
   createdAt: true,
   takenBy: { select: { id: true, name: true } },
   pass: {
@@ -119,7 +120,8 @@ export class ParkingPassReportsService {
   }
 
   /**
-   * Pass payments and refunds made in `[start, end)`. A terminal filter keeps the
+   * Pass payments and refunds made in `[start, end)`, a payment by the day it was paid,
+   * as the parking revenue trends date it. A terminal filter keeps the
    * payments taken on that terminal's shifts, so office and bill payments drop out.
    */
   async getPassMoney(
@@ -134,7 +136,7 @@ export class ParkingPassReportsService {
     };
     const [payments, refunds] = await Promise.all([
       this.tenantPrisma.client.parkingPassPayment.findMany({
-        where: { AND: [paymentWhere, { createdAt: { gte: start, lt: end } }] },
+        where: { AND: [paymentWhere, { paidAt: { gte: start, lt: end } }] },
         select: passPaymentSelect,
       }),
       this.tenantPrisma.client.parkingPassRefund.findMany({
@@ -155,7 +157,8 @@ export class ParkingPassReportsService {
         ...passMoneyBase(payment),
         id: payment.id,
         kind: 'payment' as const,
-        at: payment.createdAt,
+        at: payment.paidAt,
+        recordedAt: payment.createdAt,
         amount: payment.amount,
         takerId: payment.takenBy.id,
         takerName: payment.takenBy.name,
@@ -166,6 +169,7 @@ export class ParkingPassReportsService {
         id: refund.id,
         kind: 'refund' as const,
         at: refund.createdAt,
+        recordedAt: refund.createdAt,
         amount: refund.amount,
         takerId: refund.refundedBy.id,
         takerName: refund.refundedBy.name,

@@ -76,6 +76,11 @@ export type PassBillEvent =
   | { kind: 'paid-at-counter'; periodStart: Date }
   /** A bill whose own month the counter had sold was paid, so its money bought this later month. */
   | { kind: 'paid-by-other-bill'; periodStart: Date }
+  /**
+   * A backdated renewal started a lapsed pass over on `periodStart`: the months the daily run
+   * had billed after it, on the old anchor day, are cancelled. The new run bills its own.
+   */
+  | { kind: 'started-over'; periodStart: Date }
   /** Auto-renew went off: a month not yet due is cancelled, months already due stay. */
   | { kind: 'auto-renew-off' }
   /** Auto-renew came back on: billing starts at the current month, not the ones it was off for. */
@@ -231,6 +236,11 @@ function unwantedBills(
         }
       );
     }
+    case 'started-over':
+      return {
+        bills: open.filter((bill) => utcDay(bill.billingPeriod).getTime() > utcDay(event.periodStart).getTime()),
+        reason: PASS_BILL_CANCEL_REASONS.passStartedOver,
+      };
     case 'auto-renew-off':
       return {
         bills: open.filter((bill) => utcDay(bill.dueDate).getTime() > day),

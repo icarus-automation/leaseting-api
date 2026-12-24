@@ -19,6 +19,7 @@ export const PASS_BILL_CANCEL_REASONS = {
   passEnded: 'The parking pass ended before this month started.',
   monthPaidAtCounter: 'This month was paid at the counter.',
   monthPaidByOtherBill: 'This month was paid through another parking pass bill.',
+  passStartedOver: 'The pass started over on an earlier payment date, so its later months are billed on new dates.',
   autoRenewOff: 'Auto-renew was turned off before this month was due.',
   paymentVoided: 'The payment for an earlier month was voided before this month was due.',
 } as const;

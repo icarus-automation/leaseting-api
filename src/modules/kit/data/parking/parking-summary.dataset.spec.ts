@@ -80,5 +80,7 @@ describe('parkingSummaryDataset', () => {
     expect(JSON.stringify(where)).toContain(`"terminal":{"propertyId":"${PROPERTY_1}"}`);
     const [[{ where: passWhere }]] = client.parkingPassPayment.aggregate.mock.calls as [{ where: unknown }][];
     expect(JSON.stringify(passWhere)).toContain(PROPERTY_2);
+    // By the day paid, as the revenue chart counts pass money.
+    expect(JSON.stringify(passWhere)).toContain('{"paidAt":{"gte":');
   });
 });

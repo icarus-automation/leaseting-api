@@ -37,7 +37,7 @@ export function voidedStaysWhere(
 
 /**
  * Pass payments the parking revenue counts: passes in scope, on one property,
- * or taken on one terminal's shifts. Date them by `createdAt`.
+ * or taken on one terminal's shifts. Date them by `paidAt`.
  */
 export function passPaymentsWhere(
   scope: PropertyScope,

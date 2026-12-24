@@ -14,6 +14,8 @@ import { AuditEventsService } from '../audit-events/audit-events.service';
 import { destinationResponse, paymentDestinationsServiceFor } from '../payment-destinations/payment-destinations.fixture';
 import { PAYMENT_METHOD_ERRORS } from '../payment-destinations/payment-method.rules';
 import { CheckParkingPassCardDTO, LinkParkingPassCardDTO } from './dto/parking-pass-card.dto';
+import { RenewParkingPassDTO } from './dto/renew-parking-pass.dto';
+import { SellParkingPassDTO } from './dto/sell-parking-pass.dto';
 import { ParkingPassPaymentsController, ParkingPassPricesController, ParkingPassesController } from './parking-passes.controller';
 import { ParkingPassesService, PassActor } from './parking-passes.service';
 
@@ -477,6 +479,8 @@ describe('ParkingPassesService', () => {
               takenById: admin.id,
               shiftId: null,
               billId: null,
+              anchorDay: 10,
+              paidAt: today,
               createdAt: today,
               refunds: [],
             },
@@ -636,6 +640,78 @@ describe('ParkingPassesService', () => {
       await expect(
         service.sellParkingPass(member, { propertyId, vehicleTypeId: carId, plate: 'XYZ-1', holderName: 'Bea' }, today),
       ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    describe('payment dates', () => {
+      const yesterday = '2026-02-09';
+      const sale = { propertyId, vehicleTypeId: carId, plate: 'ABC-123', holderName: 'Ada' };
+      /** The same date rules hold for the start date of a sale and the payment date of a renewal. */
+      const attempts = (actor: PassActor, date: string, shiftId?: string) => [
+        () => service.sellParkingPass(actor, { ...sale, startDate: date, shiftId }, today),
+        () => {
+          db.parkingPass.findFirst.mockResolvedValue(passRow());
+          return service.renewParkingPass(actor, 'pass-1', { paymentDate: date, shiftId }, today);
+        },
+      ];
+      const expectNothingSaved = () => {
+        expect(db.parkingPass.create).not.toHaveBeenCalled();
+        expect(db.parkingPassPayment.create).not.toHaveBeenCalled();
+      };
+
+      it('refuses a date after today, even from an admin', async () => {
+        for (const attempt of attempts(admin, '2026-02-11')) {
+          await expect(attempt()).rejects.toThrow(new BadRequestException("The date can't be after today."));
+        }
+        expectNothingSaved();
+      });
+
+      it('refuses an earlier date without parking_passes:administer', async () => {
+        for (const attempt of attempts(seller, yesterday)) {
+          await expect(attempt()).rejects.toBeInstanceOf(ForbiddenException);
+        }
+        expectNothingSaved();
+      });
+
+      it('refuses any date on a shift payment, also from an attendant who administers passes', async () => {
+        const lead: PassActor = { ...attendant, permissions: ['parking_passes:administer'] };
+        for (const actor of [admin, attendant, lead]) {
+          for (const date of [yesterday, '2026-02-10']) {
+            for (const attempt of attempts(actor, date, 'shift-1')) {
+              await expect(attempt()).rejects.toThrow('A payment on a shift is dated today. Leave the date out.');
+            }
+          }
+        }
+        // Leaving the shift out does not open it either: an attendant always pays into one.
+        for (const attempt of attempts(lead, yesterday)) {
+          await expect(attempt()).rejects.toThrow('An attendant payment needs the open shift.');
+        }
+        expectNothingSaved();
+      });
+
+      it('lets a seller name today, which stores no date of its own', async () => {
+        db.parkingPass.create.mockResolvedValue(passRow());
+
+        await service.sellParkingPass(seller, { ...sale, startDate: '2026-02-10' }, today);
+
+        const { data } = asRecord(callArg(db.parkingPass.create, 0)) as {
+          data: { payments: { create: Record<string, unknown> } };
+        };
+        expect(data.payments.create).toMatchObject({ periodStart: today, paidAt: undefined });
+      });
+
+      it('takes a real calendar day only', async () => {
+        const errorsFor = async (value: unknown) => {
+          const sell = plainToInstance(SellParkingPassDTO, { ...sale, propertyId: carId, startDate: value });
+          const renew = plainToInstance(RenewParkingPassDTO, { paymentDate: value });
+          return [...(await validate(sell)), ...(await validate(renew))].map((error) => error.property);
+        };
+
+        await expect(errorsFor('2026-02-09')).resolves.toEqual([]);
+        await expect(errorsFor(undefined)).resolves.toEqual([]);
+        for (const bad of ['2026-02-31', '2026-02-09T00:00:00.000Z', 'Feb 9, 2026', '']) {
+          await expect(errorsFor(bad)).resolves.toEqual(['startDate', 'paymentDate']);
+        }
+      });
     });
 
     it('sells with parking_passes:sell alone, online to a destination the property offers', async () => {

@@ -1,7 +1,7 @@
 import { BillStatus, Prisma } from '@prisma/client';
 import { z } from 'zod';
 
-import { dateOnlyToday } from '../../../../common/utils/date.util';
+import { dateOnlyToday, manilaDay } from '../../../../common/utils/date.util';
 import { passPaymentsWhere } from '../../../parking-overview/parking-collections.util';
 import { fullName, paymentMethodWithDestination } from '../../../reports/report-format.util';
 import { formatValue, toNumber } from '../dataset-format.util';
@@ -14,19 +14,20 @@ const ZERO = new Prisma.Decimal(0);
 
 const params = z.object(parkingWindowParams);
 
-/** Monthly pass payments recorded in the window, newest first, with what was refunded on each. */
+/** Monthly pass payments paid in the window, newest first, with what was refunded on each. */
 export const parkingPassPaymentsDataset = defineDataset({
   id: 'parking_pass_payments',
   permission: 'parking:view',
   title: 'Parking Pass Payments',
   summary:
-    'Monthly parking pass payments, one row each: when it was recorded, the pass holder and ' +
+    'Monthly parking pass payments, one row each: when it was paid, the pass holder and ' +
     'plate, the property, the months it covers, the amount, how it was paid, and any refund. ' +
     'Use for pass sales and renewals, "who paid for a parking pass", pass refunds.',
   paramsDoc: PARKING_WINDOW_DOC,
   params,
   columns: [
-    { id: 'recordedAt', header: 'Recorded', kind: 'text' },
+    { id: 'paidOn', header: 'Paid', kind: 'date' },
+    { id: 'recordedAt', header: 'Recorded', kind: 'text', hint: 'when it was entered, later than Paid if backdated' },
     { id: 'holderName', header: 'Pass Holder', kind: 'text' },
     { id: 'plate', header: 'Plate', kind: 'text' },
     { id: 'propertyName', header: 'Property', kind: 'text' },
@@ -36,7 +37,7 @@ export const parkingPassPaymentsDataset = defineDataset({
     { id: 'refunded', header: 'Refunded', kind: 'money' },
     { id: 'takenBy', header: 'Taken By', kind: 'text' },
   ],
-  defaultColumns: ['recordedAt', 'holderName', 'plate', 'covers', 'amount', 'method', 'refunded'],
+  defaultColumns: ['paidOn', 'holderName', 'plate', 'covers', 'amount', 'method', 'refunded'],
 
   describe: (filters) => [
     'parking pass payments',
@@ -47,10 +48,11 @@ export const parkingPassPaymentsDataset = defineDataset({
     const window = resolveParkingWindow(filters);
     const asOf = dateOnlyToday();
     const payments = await client.parkingPassPayment.findMany({
-      where: { AND: [passPaymentsWhere(propertyScope, { propertyId: filters.propertyId }), { createdAt: window.range }] },
-      orderBy: { createdAt: 'desc' },
+      where: { AND: [passPaymentsWhere(propertyScope, { propertyId: filters.propertyId }), { paidAt: window.range }] },
+      orderBy: { paidAt: 'desc' },
       take: limit,
       select: {
+        paidAt: true,
         createdAt: true,
         amount: true,
         periodStart: true,
@@ -81,6 +83,7 @@ export const parkingPassPaymentsDataset = defineDataset({
       const refunded = payment.refunds.reduce((total, refund) => total.plus(refund.amount), ZERO);
       return withEntities(
         {
+          paidOn: manilaDay(payment.paidAt),
           recordedAt: manilaDateTime(payment.createdAt),
           holderName: pass.holderName,
           plate: pass.plateDisplay,

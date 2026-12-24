@@ -326,7 +326,8 @@ export class ParkingOverviewService {
   /**
    * Paid exit fees plus pass sales, less pass refunds, per Manila day, week, or month.
    * Open and voided stays are not revenue. A pass-covered exit contributes its gate
-   * fee only; the sale is the pass payment, dated when it was recorded.
+   * fee only; the sale is the pass payment, dated when it was paid, so one entered
+   * late counts on its own day. A refund is dated when it was made.
    */
   async getRevenueTrends(query: FilterParkingRevenueTrendsDTO): Promise<ParkingRevenueTrends> {
     const window = resolveParkingRevenueTrendWindow(query, manilaDateOnly(new Date()));
@@ -344,8 +345,8 @@ export class ParkingOverviewService {
         select: { status: true, exitAt: true, feeAmount: true },
       }),
       this.tenantPrisma.client.parkingPassPayment.findMany({
-        where: { AND: [paymentWhere, { createdAt: { gte: start, lt: end } }] },
-        select: { createdAt: true, amount: true },
+        where: { AND: [paymentWhere, { paidAt: { gte: start, lt: end } }] },
+        select: { paidAt: true, amount: true },
       }),
       this.tenantPrisma.client.parkingPassRefund.findMany({
         where: { createdAt: { gte: start, lt: end }, payment: paymentWhere },
@@ -360,7 +361,7 @@ export class ParkingOverviewService {
       events.push({ at: stay.exitAt, amount, source: 'session' });
     }
     for (const payment of payments) {
-      events.push({ at: payment.createdAt, amount: payment.amount, source: 'pass' });
+      events.push({ at: payment.paidAt, amount: payment.amount, source: 'pass' });
     }
     for (const refund of refunds) {
       events.push({ at: refund.createdAt, amount: refund.amount.negated(), source: 'pass' });

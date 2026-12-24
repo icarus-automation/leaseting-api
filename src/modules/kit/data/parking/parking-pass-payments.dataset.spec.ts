@@ -7,11 +7,12 @@ import { parkingPassPaymentsDataset } from './parking-pass-payments.dataset';
 const PROPERTY_ID = '0b7a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a5b';
 
 describe('parkingPassPaymentsDataset', () => {
-  it('scopes payments by property and recording date, and includes their coverage and refunds', async () => {
+  it('scopes payments by property and payment date, and includes their coverage and refunds', async () => {
     const propertyScope = limitedTo(PROPERTY_ID);
     const findMany = jest.fn().mockResolvedValue([
       {
-        createdAt: new Date('2026-12-02T01:30:00Z'),
+        paidAt: new Date('2026-12-02'),
+        createdAt: new Date('2026-12-05T01:30:00Z'),
         amount: new Prisma.Decimal(3_000),
         periodStart: new Date('2027-01-01'),
         periodEnd: new Date('2027-02-28'),
@@ -34,14 +35,15 @@ describe('parkingPassPaymentsDataset', () => {
       where: {
         AND: [
           passPaymentsWhere(propertyScope, { propertyId: PROPERTY_ID }),
-          { createdAt: { gte: new Date('2026-12-01T16:00:00Z'), lt: new Date('2026-12-02T16:00:00Z') } },
+          { paidAt: { gte: new Date('2026-12-01T16:00:00Z'), lt: new Date('2026-12-02T16:00:00Z') } },
         ],
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { paidAt: 'desc' },
       take: 5,
     }));
     expect(read.rows).toEqual([expect.objectContaining({
-      recordedAt: 'Dec 2, 2026 9:30 AM',
+      paidOn: new Date('2026-12-02'),
+      recordedAt: 'Dec 5, 2026 9:30 AM',
       holderName: 'Ari Santos',
       plate: 'ABC 1234',
       propertyName: 'Richmond Square',

@@ -111,6 +111,8 @@ export interface PassMoneyEntry {
   id: string;
   kind: 'payment' | 'refund';
   at: Date;
+  /** When it was entered. On a later day than `at` for a backdated payment. */
+  recordedAt: Date;
   /** Positive for a payment, the refunded amount (positive) for a refund. */
   amount: Prisma.Decimal;
   method: PaymentMethod;
@@ -149,6 +151,7 @@ export interface PassPaymentRow {
   kind: 'payment' | 'refund';
   at: Date;
   day: string;
+  recordedAt: Date;
   /** Signed: a refund is negative. */
   amount: string;
   method: PaymentMethod;
@@ -257,6 +260,7 @@ function toPassPaymentRow(entry: PassMoneyEntry): PassPaymentRow {
     kind: entry.kind,
     at: entry.at,
     day: manilaDateOnly(entry.at),
+    recordedAt: entry.recordedAt,
     amount: (entry.kind === 'refund' ? entry.amount.negated() : entry.amount).toFixed(2),
     method: entry.method,
     methodLabel: paymentMethodLabel(entry.method),

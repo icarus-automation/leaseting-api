@@ -1,5 +1,6 @@
-import { IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
+import { IsDateString, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 
+import { IsDateOnly } from '../../../common/dto/date-only.decorator';
 import { PassPaymentFieldsDTO } from './pass-payment-fields.dto';
 
 export class SellParkingPassDTO extends PassPaymentFieldsDTO {
@@ -32,4 +33,10 @@ export class SellParkingPassDTO extends PassPaymentFieldsDTO {
   @IsOptional()
   @IsUUID()
   ownershipId?: string;
+
+  /** The Manila day the pass was bought, which starts its first month. Left out, today. */
+  @IsOptional()
+  @IsDateOnly()
+  @IsDateString({ strict: true })
+  startDate?: string;
 }

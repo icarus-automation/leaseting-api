@@ -38,6 +38,7 @@ const entry = (overrides: Partial<PassMoneyEntry>): PassMoneyEntry => ({
   id: 'entry-1',
   kind: 'payment',
   at: new Date('2026-03-02T02:00:00.000Z'),
+  recordedAt: new Date('2026-03-02T02:00:00.000Z'),
   amount: money('1500.00'),
   method: PaymentMethod.CASH,
   destinationName: null,
