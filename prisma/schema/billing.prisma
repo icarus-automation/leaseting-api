@@ -194,6 +194,8 @@ model Bill {
   submissions         PaymentSubmission[]
   passPayment         ParkingPassPayment?
   depositTransactions DepositTransaction[]
+  // The Kit proposal whose confirmation created this bill, if any.
+  kitActionProposal   KitActionProposal?
 
   @@index([parkingPassId])
   @@index([organizationId])

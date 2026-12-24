@@ -48,6 +48,7 @@ model Organization {
   kitConversations            KitConversation[]
   kitMessages                 KitMessage[]
   kitDocuments                KitDocument[]
+  kitActionProposals          KitActionProposal[]
   kitAiCalls                  KitAiCall[]
   morningBriefSettings        MorningBriefSettings?
   morningBriefs               MorningBrief[]

@@ -10,6 +10,7 @@ const REVIEWING_LABEL = 'Going over what I found…';
 const WRITING_LABEL = 'Writing the answer…';
 const LOOKING_LABEL = 'Looking that up…';
 const GUIDES_LABEL = 'Checking the Leaseting guides…';
+const BILL_LABEL = 'Preparing the bill…';
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** "101", "4B", "A-12" or "unit 3C": a unit number rather than a name. */
@@ -76,6 +77,10 @@ function toolLabel(toolName: string, input: Record<string, unknown>): string {
       return readLabel(input);
     case 'help_guides':
       return GUIDES_LABEL;
+    case 'propose_bill': {
+      const tenant = cleanText(input.tenant);
+      return tenant ? `Preparing a bill for ${tenant}…` : BILL_LABEL;
+    }
     default:
       return LOOKING_LABEL;
   }

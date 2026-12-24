@@ -245,6 +245,23 @@ CREATE POLICY "tenant_isolation" ON "kit_ai_calls"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
+ALTER TABLE "kit_action_proposals" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "kit_action_proposals" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "kit_action_proposals";
+CREATE POLICY "tenant_isolation" ON "kit_action_proposals"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+-- A proposal is settled once: CONFIRMED carries its confirmation time, CANCELLED its
+-- cancellation time, and PENDING neither.
+ALTER TABLE "kit_action_proposals" DROP CONSTRAINT IF EXISTS "kit_action_proposals_settled_once";
+ALTER TABLE "kit_action_proposals" ADD CONSTRAINT "kit_action_proposals_settled_once" CHECK (
+  ("status" = 'PENDING' AND "confirmed_at" IS NULL AND "cancelled_at" IS NULL)
+  OR ("status" = 'CONFIRMED' AND "confirmed_at" IS NOT NULL AND "cancelled_at" IS NULL)
+  OR ("status" = 'CANCELLED' AND "cancelled_at" IS NOT NULL AND "confirmed_at" IS NULL)
+);
+
 ALTER TABLE "resident_accounts" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "resident_accounts" FORCE ROW LEVEL SECURITY;
 

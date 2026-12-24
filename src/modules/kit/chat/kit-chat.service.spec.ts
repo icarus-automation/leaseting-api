@@ -1,5 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
-import { KitChatRole, KitDocumentFormat, KitDocumentStatus } from '@prisma/client';
+import { BillType, KitActionStatus, KitActionType, KitChatRole, KitDocumentFormat, KitDocumentStatus } from '@prisma/client';
 
 import type { AiLoopStatus, AiService } from '../../../core/ai/ai.service';
 import type { PrismaService } from '../../../core/database/prisma.service';
@@ -10,6 +10,9 @@ import type { KitDataService } from '../data/kit-data.service';
 import type { KitDocumentService } from '../documents/kit-document.service';
 import type { KitDocsService } from '../docs/kit-docs.service';
 import type { KitResidentsService } from '../residents/kit-residents.service';
+import type { KitBillDraftService } from '../actions/bill-draft.service';
+import type { BillProposal } from '../actions/bill-proposal';
+import { BILLS_MANAGE_DENIED, type StoredProposal } from '../actions/kit-action-proposal';
 import type { KitResident } from '../residents/resident-lookup';
 import { mentionsAsText, writeMention } from '../residents/resident-mention.util';
 import type { ResidentTarget, ResidentTargetRequest } from '../data/kit-data.service';
@@ -229,6 +232,7 @@ function build() {
   const docs = {
     sectionsFor: jest.fn().mockResolvedValue([]),
   };
+  const billDrafts = { draftBill: jest.fn() };
 
   runInTenantTransactionMock.mockImplementation((_prisma, _organizationId, work) =>
     work(tx as never),
@@ -243,9 +247,10 @@ function build() {
     propertyScopeServiceFor(),
     residents as unknown as KitResidentsService,
     docs as unknown as KitDocsService,
+    billDrafts as unknown as KitBillDraftService,
   );
 
-  return { service, tx, ai, data, docs, documents, document, savedMessages, residents, tenantPrisma };
+  return { service, tx, ai, data, docs, documents, document, savedMessages, residents, tenantPrisma, billDrafts };
 }
 
 beforeEach(() => jest.clearAllMocks());
@@ -355,7 +360,7 @@ describe('KitChatService document routing', () => {
     );
   });
 
-  it('answers an ordinary question with the read-only tools, no output cap and the step limit', async () => {
+  it('answers an ordinary question with its tools, no output cap and the step limit', async () => {
     const { service, ai, data, documents } = build();
 
     const conversation = await startTurn(service, AUTHOR, { content: 'How do I record a partial payment?' });
@@ -365,7 +370,13 @@ describe('KitChatService document routing', () => {
     const request = loopRequest(ai);
     expect(request).toMatchObject({ role: 'chat', maxSteps: KIT_MAX_STEPS, timeoutMs: 180_000 });
     expect(request).not.toHaveProperty('maxOutputTokens');
-    expect(Object.keys(request.tools).sort()).toEqual(['find', 'help_guides', 'read_records', 'unit_history']);
+    expect(Object.keys(request.tools).sort()).toEqual([
+      'find',
+      'help_guides',
+      'propose_bill',
+      'read_records',
+      'unit_history',
+    ]);
     expect(request.messages).toEqual([{ role: 'user', content: 'How do I record a partial payment?' }]);
     expect(request.instructions()).toContain('LOOKING THINGS UP');
     expect(request.instructions()).toContain('The latest message is in English. Reply in English');
@@ -1381,6 +1392,7 @@ describe('KitChatService lookups by unit, property and past lease', () => {
       propertyScopeServiceFor(limited),
       built.residents as unknown as KitResidentsService,
       built.docs as unknown as KitDocsService,
+      built.billDrafts as unknown as KitBillDraftService,
     );
     built.data.find.mockResolvedValue({ kind: 'found', query: '101', results: [], properties: [], notes: ['Nothing matches "101".'] });
     const toolTexts = kitAnswers(built.ai, 'No unit 101 in your properties.', [{ tool: 'find', input: { query: '101' } }]);
@@ -1459,5 +1471,191 @@ describe('KitChatService lookups by unit, property and past lease', () => {
       expect.objectContaining({ plan: { topic: 'in_scope', shape: null, dataset: 'unpaid_bills', params: { property: 'Sunrse' } } }),
     );
     expect(toolTexts[0]).toContain('None of their properties matches "Sunrse". Their properties include: Sunrise Residences; Palm Court.');
+  });
+});
+
+describe('KitChatService bill proposals', () => {
+  const MANAGER = { ...AUTHOR, permissions: ['kit:use', 'bills:manage', 'residents:view'] as Permission[] };
+  const RENT: BillProposal = {
+    kind: 'LEASE',
+    leaseId: 'lease-1',
+    chargeItemId: null,
+    type: BillType.RENT,
+    label: 'Rent',
+    amount: 18000,
+    dueDate: '2027-01-05',
+    notes: null,
+    tenant: { id: 'resident-maria', name: 'Maria Santos' },
+    unit: { id: 'unit-4b', unitNo: '4B' },
+    property: { id: 'property-mabini', name: 'Mabini Residences' },
+  };
+  const PROPOSE = { tool: 'propose_bill', input: { tenant: 'Maria Santos', charge: 'rent', amount: 18000, dueDate: '2027-01-05' } };
+  const REPLY = 'I prepared the rent bill for Maria Santos. Confirm it on the card when it looks right.';
+
+  function storedProposal(overrides: Partial<StoredProposal> = {}): StoredProposal {
+    return {
+      id: 'proposal-1',
+      type: KitActionType.CREATE_BILL,
+      status: KitActionStatus.PENDING,
+      payload: RENT,
+      billId: null,
+      createdAt: NOW,
+      confirmedAt: null,
+      cancelledAt: null,
+      ...overrides,
+    };
+  }
+
+  /** The chat build, with a transaction that can save proposals and a draft that proposes rent. */
+  function buildWithProposals() {
+    const built = build();
+    const proposals = {
+      createManyAndReturn: jest.fn().mockResolvedValue([storedProposal()]),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    };
+    Object.assign(built.tx, { kitActionProposal: proposals });
+    built.billDrafts.draftBill.mockResolvedValue({ kind: 'proposal', proposal: RENT });
+    kitAnswers(built.ai, REPLY, [PROPOSE]);
+    return { ...built, proposals };
+  }
+
+  it('saves the proposal with the reply that opens a conversation, and sends it in done', async () => {
+    const built = buildWithProposals();
+    built.tx.kitMessage.findMany.mockResolvedValue([
+      { id: 'message-user', role: KitChatRole.USER, content: 'Bill Maria rent', createdAt: NOW },
+      { id: 'message-assistant', role: KitChatRole.ASSISTANT, content: REPLY, createdAt: NOW, actionProposals: [storedProposal()] },
+    ]);
+
+    const done = await streamDone((emit) =>
+      built.service.startConversationStream(MANAGER, { content: 'Bill Maria Santos ₱18,000 rent due Jan 5' }, emit),
+    );
+
+    const [{ data }] = built.tx.kitMessage.createMany.mock.calls[0] as [{ data: { id?: string; role: KitChatRole }[] }];
+    const replyId = data.find((row) => row.role === KitChatRole.ASSISTANT)?.id;
+    expect(replyId).toEqual(expect.any(String));
+    expect(built.proposals.createManyAndReturn).toHaveBeenCalledWith({
+      data: [
+        {
+          organizationId: 'organization-1',
+          conversationId: 'conversation-1',
+          messageId: replyId,
+          requestedById: 'user-1',
+          type: KitActionType.CREATE_BILL,
+          payload: RENT,
+          createdAt: expect.any(Date) as Date,
+        },
+      ],
+      select: expect.objectContaining({ id: true, status: true, billId: true }) as unknown,
+    });
+    expect(done.conversation?.messages.at(-1)?.actionProposals).toEqual([
+      {
+        id: 'proposal-1',
+        type: KitActionType.CREATE_BILL,
+        status: KitActionStatus.PENDING,
+        billId: null,
+        createdAt: NOW,
+        confirmedAt: null,
+        cancelledAt: null,
+        bill: expect.objectContaining({ kind: 'LEASE', leaseId: 'lease-1', label: 'Rent', amount: '18000.00', dueDate: '2027-01-05' }) as unknown,
+      },
+    ]);
+  });
+
+  it('saves the proposal with a reply in an open conversation, and sends it in done', async () => {
+    const built = buildWithProposals();
+
+    const done = await streamDone((emit) =>
+      built.service.sendMessageStream('conversation-1', MANAGER, { content: 'Bill Maria Santos rent' }, emit),
+    );
+
+    // The user's message is created first, then the reply that carries the card.
+    const reply = (await built.tx.kitMessage.create.mock.results[1].value) as { id: string };
+    expect(built.proposals.createManyAndReturn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [expect.objectContaining({ conversationId: 'conversation-1', messageId: reply.id, requestedById: 'user-1' })],
+      }),
+    );
+    expect(done.message?.actionProposals).toEqual([expect.objectContaining({ id: 'proposal-1', status: KitActionStatus.PENDING })]);
+    expect(done.messages?.[0].actionProposals).toHaveLength(1);
+  });
+
+  it('saves nothing when the asker may not create bills, and tells them why', async () => {
+    const built = buildWithProposals();
+    built.billDrafts.draftBill.mockResolvedValue({ kind: 'forbidden' });
+    const results = kitAnswers(built.ai, BILLS_MANAGE_DENIED, [PROPOSE]);
+
+    const message = await sendTurn(built.service, 'conversation-1', { ...AUTHOR, permissions: ['kit:use'] }, { content: 'Bill Maria rent' });
+
+    expect(results[0]).toContain(BILLS_MANAGE_DENIED);
+    expect(built.proposals.createManyAndReturn).not.toHaveBeenCalled();
+    expect(message.actionProposals).toEqual([]);
+  });
+
+  it('proposes nothing when a lookup in the turn failed', async () => {
+    const built = buildWithProposals();
+    built.data.read.mockResolvedValue({ kind: 'unavailable', reason: 'down', dataset: 'Unpaid bills' });
+    kitAnswers(built.ai, REPLY, [PROPOSE, { tool: 'read_records', input: { dataset: 'unpaid_bills' } }]);
+
+    const message = await sendTurn(built.service, 'conversation-1', MANAGER, { content: 'Bill Maria rent and show unpaid' });
+
+    expect(built.proposals.createManyAndReturn).not.toHaveBeenCalled();
+    expect(message.actionProposals).toEqual([]);
+  });
+
+  it('reads the open proposals back to Kit, and cancels the one a correction replaces', async () => {
+    const built = buildWithProposals();
+    built.tenantPrisma.client.kitConversation.findFirst.mockResolvedValue({
+      messages: [],
+      _count: { messages: 0 },
+      actionProposals: [storedProposal({ id: 'proposal-old' })],
+    });
+    const corrected = { ...RENT, amount: 17500 };
+    built.billDrafts.draftBill.mockResolvedValue({ kind: 'proposal', proposal: corrected });
+    kitAnswers(built.ai, REPLY, [{ tool: 'propose_bill', input: { ...PROPOSE.input, amount: 17500, replaces: 'P1' } }]);
+
+    await sendTurn(built.service, 'conversation-1', MANAGER, { content: 'Make that 17,500 instead' });
+
+    expect(systemOf(built.ai)).toContain('OPEN BILL PROPOSALS');
+    expect(systemOf(built.ai)).toContain(
+      '- P1: Rent, ₱18,000.00, due 2027-01-05, for Maria Santos, unit 4B at Mabini Residences',
+    );
+    expect(built.proposals.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['proposal-old'] }, conversationId: 'conversation-1', status: KitActionStatus.PENDING },
+      data: { status: KitActionStatus.CANCELLED, cancelledAt: expect.any(Date) as Date },
+    });
+    expect(built.proposals.createManyAndReturn).toHaveBeenCalledWith(
+      expect.objectContaining({ data: [expect.objectContaining({ payload: corrected })] }),
+    );
+  });
+
+  it('shows each proposal’s current status and bill when the conversation reloads', async () => {
+    const built = build();
+    const confirmed = storedProposal({ status: KitActionStatus.CONFIRMED, billId: 'bill-1', confirmedAt: NOW });
+    built.tenantPrisma.client.kitConversation.findFirst.mockResolvedValue({
+      id: 'conversation-1',
+      title: 'Bill Maria rent',
+      updatedAt: NOW,
+      messages: [
+        { id: 'message-assistant', role: KitChatRole.ASSISTANT, content: REPLY, createdAt: NOW, actionProposals: [confirmed] },
+      ],
+    });
+
+    const detail = await built.service.getConversation('conversation-1', 'user-1');
+
+    expect(built.tenantPrisma.client.kitConversation.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'conversation-1', userId: 'user-1' },
+        select: expect.objectContaining({
+          messages: expect.objectContaining({
+            select: expect.objectContaining({
+              actionProposals: expect.objectContaining({ orderBy: { createdAt: 'asc' } }) as unknown,
+            }) as unknown,
+          }) as unknown,
+        }) as unknown,
+      }),
+    );
+    expect(detail.messages[0].actionProposals).toEqual([
+      expect.objectContaining({ id: 'proposal-1', status: KitActionStatus.CONFIRMED, billId: 'bill-1', confirmedAt: NOW }),
+    ]);
   });
 });

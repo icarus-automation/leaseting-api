@@ -74,6 +74,7 @@ describe('KitChatController streaming transport', () => {
                     content: 'How do I record a partial payment?',
                     sources: [],
                     entities: [],
+                    actionProposals: [],
                     createdAt: new Date('2026-09-19T19:12:03.080Z'),
                   },
                   {
@@ -82,6 +83,7 @@ describe('KitChatController streaming transport', () => {
                     content: 'Partial payments go on the bill itself.',
                     sources: [],
                     entities: [],
+                    actionProposals: [],
                     createdAt: new Date('2026-09-19T19:12:03.095Z'),
                   },
                 ],

@@ -41,10 +41,11 @@ function section(ref: string): DocsSection {
 function setup(context: KitToolContext = CONTEXT) {
   const data = { read: jest.fn(), find: jest.fn(), unitHistory: jest.fn() };
   const docs = { sectionsFor: jest.fn().mockResolvedValue([]) };
+  const bills = { draftBill: jest.fn() };
   const log = newToolLog();
-  const tools = kitTools({ data, docs }, context, log) as unknown as Record<string, TestTool>;
+  const tools = kitTools({ data, docs, bills }, context, log) as unknown as Record<string, TestTool>;
   const call = (name: string, input: unknown) => tools[name].execute(input, { toolCallId: name, messages: [] });
-  return { data, docs, log, tools, call };
+  return { data, docs, bills, log, tools, call };
 }
 
 function records(result: DatasetResult, residents: KitResident[] = []): KitReadOutcome {
@@ -52,8 +53,14 @@ function records(result: DatasetResult, residents: KitResident[] = []): KitReadO
 }
 
 describe('kitTools', () => {
-  it('offers only the four read-only tools', () => {
-    expect(Object.keys(setup().tools).sort()).toEqual(['find', 'help_guides', 'read_records', 'unit_history']);
+  it('offers the four read tools and propose_bill, which only stages a bill', () => {
+    expect(Object.keys(setup().tools).sort()).toEqual([
+      'find',
+      'help_guides',
+      'propose_bill',
+      'read_records',
+      'unit_history',
+    ]);
   });
 
   it('checks tool input before anything runs', () => {

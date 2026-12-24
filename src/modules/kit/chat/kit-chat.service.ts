@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
+
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { KitChatRole, KitDocumentFormat, Prisma } from '@prisma/client';
+import { KitActionStatus, KitChatRole, KitDocumentFormat, Prisma } from '@prisma/client';
 
 import { manilaDateOnly } from '../../../common/utils/date.util';
 import { type AiLoopStatus, AiService } from '../../../core/ai/ai.service';
@@ -9,6 +11,16 @@ import { PropertyScopeService } from '../../../core/auth/property-scope.service'
 import { PrismaService } from '../../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../../core/database/tenant-context';
 import { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
+import { KitBillDraftService } from '../actions/bill-draft.service';
+import {
+  type KitActionProposalResponse,
+  OPEN_PROPOSALS_LIMIT,
+  PROPOSAL_SELECT,
+  type StagedProposal,
+  type StoredProposal,
+  readProposals,
+  saveStagedProposals,
+} from '../actions/kit-action-proposal';
 import { canReadDataset } from '../data/dataset-catalog';
 import type { DataPlan } from '../data/data-plan';
 import type { KitEntity } from '../data/kit-entity';
@@ -37,6 +49,7 @@ import {
   CHAT_SYSTEM_PROMPT,
   guideContext,
   lookupContext,
+  openProposalsContext,
   replyLanguageContext,
   residentsContext,
   sourcesContext,
@@ -127,6 +140,8 @@ interface TurnReply extends TurnSupport {
   guide?: DocsSection[];
   /** What this turn's reads returned. Chips come only from these. */
   reads: readonly KitReadOutcome[];
+  /** Bills Kit proposed this turn, saved with the reply for the user to confirm. */
+  proposals: readonly StagedProposal[];
 }
 
 /** One file to build: what to write and the tenants it is about. */
@@ -143,6 +158,8 @@ interface KitHistory {
   residentIds: string[];
   /** Replies in this conversation that told the user a lookup failed. */
   lookupFailures: number;
+  /** Proposals still awaiting the user, oldest first, for Kit to correct when asked. */
+  openProposals: KitActionProposalResponse[];
 }
 
 /** One chat turn for Kit to answer with its tools. */
@@ -154,7 +171,7 @@ interface ChatTurn {
   language: ReplyLanguage;
 }
 
-const NO_HISTORY: KitHistory = { messages: [], residentIds: [], lookupFailures: 0 };
+const NO_HISTORY: KitHistory = { messages: [], residentIds: [], lookupFailures: 0, openProposals: [] };
 
 export interface KitConversationSummary {
   id: string;
@@ -172,6 +189,8 @@ export interface KitChatMessageResponse {
   entities: KitEntity[];
   createdAt: Date;
   document?: KitDocumentResponse | null;
+  /** Actions Kit proposed in this reply, each with where it stands. Empty for none. */
+  actionProposals: KitActionProposalResponse[];
 }
 
 export interface KitConversationDetail extends KitConversationSummary {
@@ -193,15 +212,24 @@ const MESSAGE_SELECT = {
   entities: true,
   createdAt: true,
   document: { select: DOCUMENT_SELECT },
+  actionProposals: { orderBy: { createdAt: 'asc' }, select: PROPOSAL_SELECT },
 } as const;
 
-type StoredMessage = Omit<KitChatMessageResponse, 'sources' | 'entities'> & {
+type StoredMessage = Omit<KitChatMessageResponse, 'sources' | 'entities' | 'actionProposals'> & {
   sources?: Prisma.JsonValue;
   entities?: Prisma.JsonValue;
+  actionProposals?: StoredProposal[];
 };
 
-/** A reply ready to save: its settled text and sources, and the records its reads returned. */
-type SettledReply = KitReply & { entities: KitEntity[]; lookupFailed: boolean };
+/**
+ * A reply ready to save: its settled text and sources, the records its reads
+ * returned, and the bills it proposed.
+ */
+type SettledReply = KitReply & {
+  entities: KitEntity[];
+  lookupFailed: boolean;
+  proposals: readonly StagedProposal[];
+};
 
 @Injectable()
 export class KitChatService {
@@ -214,6 +242,7 @@ export class KitChatService {
     private readonly propertyScope: PropertyScopeService,
     private readonly residents: KitResidentsService,
     private readonly docs: KitDocsService,
+    private readonly billDrafts: KitBillDraftService,
   ) {}
 
   async listConversations(userId: string): Promise<KitConversationSummary[]> {
@@ -314,7 +343,7 @@ export class KitChatService {
             abortSignal,
           );
     if (reply === null || abortSignal?.aborted) return;
-    const message = await this.saveSentMessage(conversationId, ask, settle(reply, author));
+    const message = await this.saveSentMessage(conversationId, author, ask, settle(reply, author));
     emit({ event: 'done', data: { status: 'complete', message, messages: [message] } });
   }
 
@@ -339,7 +368,7 @@ export class KitChatService {
     const history = await this.historyFor(source.conversationId, author.id);
     const plan = await this.planDocument(organizationId, ask, history, command, author.permissions);
     if (plan.mode === 'reply') {
-      return this.saveSentMessage(source.conversationId, ask, settle(fixedReply(plan), author));
+      return this.saveSentMessage(source.conversationId, author, ask, settle(fixedReply(plan), author));
     }
 
     const [first] = await this.sendWithDocument(source.conversationId, author, ask, plan, history);
@@ -490,10 +519,11 @@ export class KitChatService {
   }
 
   /**
-   * Kit answers with its read-only tools: it looks up what the turn needs,
-   * step by step, then writes from what came back. Every read goes through
-   * KitDataService within the asker's permissions and property limits. A read
-   * that fails ends the turn on the plain failure line, never on a guess.
+   * Kit answers with its tools: it looks up what the turn needs, step by step,
+   * then writes from what came back. Every read goes through KitDataService
+   * within the asker's permissions and property limits. A bill Kit proposes is
+   * only staged, for the user to confirm. A read that fails ends the turn on
+   * the plain failure line, never on a guess, and proposes nothing.
    */
   private async answerWithTools(
     turn: ChatTurn,
@@ -505,7 +535,7 @@ export class KitChatService {
     const log = newToolLog();
     const support = asksForSupport(ask.text);
     const tools = kitTools(
-      { data: this.data, docs: this.docs },
+      { data: this.data, docs: this.docs, bills: this.billDrafts },
       {
         organizationId,
         history: history.messages,
@@ -514,10 +544,12 @@ export class KitChatService {
         residents: ask.residents,
         recentResidentIds: history.residentIds,
         language,
+        openProposals: history.openProposals,
       },
       log,
     );
-    const instructions = (): string => chatInstructions(ask, language, log, pagesOf(author), support);
+    const instructions = (): string =>
+      chatInstructions(ask, language, log, pagesOf(author), support, history.openProposals);
 
     const { text } = await this.ai.streamToolLoop(
       {
@@ -541,9 +573,15 @@ export class KitChatService {
       const failures = history.lookupFailures + 1;
       const reply = unavailableReply(language, { failures, dataset: log.failure.dataset });
       onDelta(reply);
-      return { text: reply, reads: [], lookupFailed: true, support: failures >= SUPPORT_AFTER_FAILURES };
+      return {
+        text: reply,
+        reads: [],
+        proposals: [],
+        lookupFailed: true,
+        support: failures >= SUPPORT_AFTER_FAILURES,
+      };
     }
-    return { text, guide: log.guide, reads: log.reads, lookupFailed: false, support };
+    return { text, guide: log.guide, reads: log.reads, proposals: log.proposals, lookupFailed: false, support };
   }
 
   private emitReply(plan: ReplyAskPlan, emit: KitStreamEmit): TurnReply {
@@ -554,6 +592,8 @@ export class KitChatService {
   private saveStartedChat(author: KitChatAuthor, ask: KitAsk, reply: SettledReply): Promise<KitConversationDetail> {
     const organizationId = this.tenantPrisma.organizationId;
     const [askedAt, answeredAt] = turnTimes(1);
+    // Set here, so the reply's proposals can point at it without reading it back.
+    const replyId = randomUUID();
     return runInTenantTransaction(this.prisma, organizationId, async (tx) => {
       const conversation = await this.createConversation(tx, organizationId, author.id, ask.text);
       await tx.kitMessage.createMany({
@@ -566,6 +606,7 @@ export class KitChatService {
             createdAt: askedAt,
           },
           {
+            id: replyId,
             organizationId,
             conversationId: conversation.id,
             role: KitChatRole.ASSISTANT,
@@ -577,6 +618,11 @@ export class KitChatService {
           },
         ],
       });
+      await saveStagedProposals(
+        tx,
+        { organizationId, conversationId: conversation.id, messageId: replyId, requestedById: author.id },
+        reply.proposals,
+      );
       const messages = await tx.kitMessage.findMany({
         where: { conversationId: conversation.id },
         orderBy: { createdAt: 'asc' },
@@ -586,7 +632,12 @@ export class KitChatService {
     });
   }
 
-  private saveSentMessage(conversationId: string, ask: KitAsk, reply: SettledReply): Promise<KitChatMessageResponse> {
+  private saveSentMessage(
+    conversationId: string,
+    author: KitChatAuthor,
+    ask: KitAsk,
+    reply: SettledReply,
+  ): Promise<KitChatMessageResponse> {
     const organizationId = this.tenantPrisma.organizationId;
     const [askedAt, answeredAt] = turnTimes(1);
     return runInTenantTransaction(this.prisma, organizationId, async (tx) => {
@@ -606,8 +657,13 @@ export class KitChatService {
         },
         select: MESSAGE_SELECT,
       });
+      const proposals = await saveStagedProposals(
+        tx,
+        { organizationId, conversationId, messageId: assistant.id, requestedById: author.id },
+        reply.proposals,
+      );
       await this.touch(tx, conversationId);
-      return toMessageResponse(assistant);
+      return toMessageResponse({ ...assistant, actionProposals: proposals });
     });
   }
 
@@ -710,7 +766,7 @@ export class KitChatService {
       messageId: message.id,
       instruction: command.instruction,
     });
-    return { ...message, sources: [], entities: [], document };
+    return { ...message, sources: [], entities: [], document, actionProposals: [] };
   }
 
   private startGenerations(
@@ -774,6 +830,12 @@ export class KitChatService {
           take: HISTORY_LIMIT,
           select: { role: true, content: true },
         },
+        actionProposals: {
+          where: { status: KitActionStatus.PENDING },
+          orderBy: { createdAt: 'asc' },
+          take: OPEN_PROPOSALS_LIMIT,
+          select: PROPOSAL_SELECT,
+        },
         _count: { select: { messages: { where: { lookupFailed: true } } } },
       },
     });
@@ -793,6 +855,7 @@ export class KitChatService {
       })),
       residentIds: [...new Set(mentioned)],
       lookupFailures: conversation._count.messages,
+      openProposals: readProposals(conversation.actionProposals),
     };
   }
 
@@ -838,12 +901,14 @@ function chatInstructions(
   log: KitToolLog,
   pages: readonly KitAppPage[],
   support: boolean,
+  openProposals: readonly KitActionProposalResponse[],
 ): string {
   return [
     CHAT_SYSTEM_PROMPT,
     lookupContext(manilaDateOnly(new Date())),
     replyLanguageContext(language),
     ask.residents.length > 0 ? residentsContext(ask.residents) : null,
+    openProposals.length > 0 ? openProposalsContext(openProposals) : null,
     log.guide ? guideContext(log.guide) : null,
     sourcesContext(citableSources(log.guide, pages, { support })),
   ]
@@ -851,9 +916,9 @@ function chatInstructions(
     .join('\n\n');
 }
 
-/** A fixed reply: it reads nothing and cites only the fixed sources. */
+/** A fixed reply: it reads nothing, proposes nothing and cites only the fixed sources. */
 function fixedReply(plan: ReplyAskPlan): TurnReply {
-  return { text: plan.reply, reads: [], lookupFailed: plan.lookupFailed, support: plan.support };
+  return { text: plan.reply, reads: [], proposals: [], lookupFailed: plan.lookupFailed, support: plan.support };
 }
 
 /**
@@ -867,6 +932,7 @@ function settle(reply: TurnReply, author: KitChatAuthor): SettledReply {
     ...cited,
     entities: turnEntities(reply.reads, author.permissions, withoutCitations(cited.content)),
     lookupFailed: reply.lookupFailed,
+    proposals: reply.proposals,
   };
 }
 
@@ -889,11 +955,20 @@ function toEntitiesJson(entities: readonly KitEntity[]): Prisma.InputJsonValue {
   );
 }
 
-/** A saved message for the client, its sources and entities checked on the way out. */
+/** A saved message for the client, its sources, entities and proposals checked on the way out. */
 function toMessageResponse<T extends StoredMessage>(
   message: T,
-): T & { sources: KitSource[]; entities: KitEntity[] } {
-  return { ...message, sources: readSources(message.sources), entities: readEntities(message.entities) };
+): Omit<T, 'actionProposals'> & {
+  sources: KitSource[];
+  entities: KitEntity[];
+  actionProposals: KitActionProposalResponse[];
+} {
+  return {
+    ...message,
+    sources: readSources(message.sources),
+    entities: readEntities(message.entities),
+    actionProposals: readProposals(message.actionProposals),
+  };
 }
 
 function assertInstruction(command: DocumentCommand): void {

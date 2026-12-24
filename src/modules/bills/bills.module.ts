@@ -26,5 +26,6 @@ import { AssociationDuesBillingService } from './association-dues-billing.servic
     PaymentRemindersService,
     UtilityRunsService,
   ],
+  exports: [BillsService],
 })
 export class BillsModule {}

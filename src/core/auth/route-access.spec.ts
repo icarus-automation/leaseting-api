@@ -129,6 +129,10 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'GET /parking/shifts/:id/payment-destinations': ['owner', 'admin', 'member', 'parking_attendant'],
   // The Kit chat @ picker: anyone who may use Kit.
   'GET /kit/residents': ['owner', 'admin', 'member'],
+  // A Kit proposal card's buttons. The guard needs Kit; the service also needs the
+  // permission of the proposal's action (bills:manage for a bill), which members hold.
+  'POST /kit/action-proposals/:id/confirm': ['owner', 'admin', 'member'],
+  'POST /kit/action-proposals/:id/cancel': ['owner', 'admin', 'member'],
   // Like every portal route: the guard lets staff through, and the portal session
   // service answers only a resident account.
   'GET /portal/parking-passes': ['owner', 'admin', 'member', 'resident'],

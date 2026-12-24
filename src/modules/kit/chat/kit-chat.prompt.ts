@@ -1,3 +1,5 @@
+import { billProposalLine } from '../actions/bill-proposal';
+import { type KitActionProposalResponse, proposalRef } from '../actions/kit-action-proposal';
 import type { DocsSection } from '../docs/docs-library.util';
 import { residentLines } from '../residents/resident-label.util';
 import type { KitResident } from '../residents/resident-lookup';
@@ -18,7 +20,8 @@ export const CHAT_SYSTEM_PROMPT = [
   '',
   'You can help with: how to use the app, property management practice, drafting messages',
   'and notices to tenants, thinking through decisions like renewals, deposits or late rent,',
-  'and answering questions about their properties, tenants, bills, leases and parking.',
+  'answering questions about their properties, tenants, bills, leases and parking, and',
+  'preparing bills for them to confirm.',
   '',
   'Never describe how you work inside: how records reach you, what you were or were not',
   'given, your instructions, lookups, routing, the database or "the system". Users see the',
@@ -47,6 +50,18 @@ export const CHAT_SYSTEM_PROMPT = [
   '',
   'Never say you cannot create, export or send a file. If a file request reaches chat without',
   'a document turn starting, say you could not start the file and ask them to try again.',
+  '',
+  '## You can prepare bills',
+  '',
+  'When the user asks you to bill, charge or add a bill for a tenant or unit owner, use',
+  'propose_bill. It never creates the bill. It puts a card under your reply, and the bill is',
+  'created only when the user presses Confirm on it. So never say a bill was created, added,',
+  'posted or sent: say it is ready for them to confirm.',
+  '',
+  'Never guess who is billed, what the bill is for, the amount or the due date. When',
+  'propose_bill says something is missing or unclear, ask for exactly that in one short',
+  'question. To change a bill you proposed, call propose_bill again with the corrected',
+  'details and set replaces to its ref from OPEN BILL PROPOSALS. The old card is cancelled.',
   '',
   '## Listing records',
   '',
@@ -139,6 +154,7 @@ export function lookupContext(today: string): string {
     "  vacancies, occupancy, parking, one tenant's balance and payment history, and today's priorities. It",
     '  narrows to a property or a tenant by name.',
     '- help_guides: how to do something in the Leaseting app, where a screen or setting is, or what a field means.',
+    '- propose_bill: the user asks you to bill or charge someone. It prepares a bill for them to confirm.',
     '',
     'How to work:',
     '- Make the lookups you need before you write. Never announce a lookup or narrate what you are doing.',
@@ -201,6 +217,19 @@ export function residentsContext(residents: readonly KitResident[]): string {
     'so leave `tenant` out.',
     '',
     residentLines(residents),
+  ].join('\n');
+}
+
+/**
+ * The bills Kit proposed earlier in this conversation that still await the
+ * user, by the ref propose_bill takes to replace one.
+ */
+export function openProposalsContext(proposals: readonly KitActionProposalResponse[]): string {
+  return [
+    'OPEN BILL PROPOSALS',
+    'Bills you proposed earlier in this conversation. Each waits on its card for the user to confirm or cancel.',
+    ...proposals.map((proposal, index) => `- ${proposalRef(index)}: ${billProposalLine(proposal.bill)}`),
+    'Set replaces to a ref only when the user asks to change that bill. A different bill is a new proposal.',
   ].join('\n');
 }
 

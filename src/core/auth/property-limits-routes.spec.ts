@@ -186,6 +186,10 @@ const SCOPABLE_ROUTES: Record<string, Handling> = {
   'POST /kit/grid-query': 'filtered',
   'POST /kit/sweep': 'every-property',
   'GET /kit/usage': 'not-bound',
+  // Confirming creates the bill through BillsService, which checks the lease's or ownership's property.
+  'POST /kit/action-proposals/:id/confirm': 'checked',
+  // Cancelling changes only the caller's own Kit proposal.
+  'POST /kit/action-proposals/:id/cancel': 'not-bound',
   // Morning briefs: one per property, so each caller sees only their properties' briefs.
   'GET /morning-briefs': 'filtered',
   'POST /morning-briefs/refresh': 'checked',

@@ -15,6 +15,8 @@ import type { DocsSection } from '../docs/docs-library.util';
 import type { KitDocsService } from '../docs/kit-docs.service';
 import { residentLines } from '../residents/resident-label.util';
 import type { KitResident } from '../residents/resident-lookup';
+import type { KitActionProposalResponse, StagedProposal } from '../actions/kit-action-proposal';
+import { type ProposeBillServices, proposeBillTool } from '../actions/propose-bill.tool';
 import { type ReplyLanguage, attentionReply } from './kit-known-ask';
 
 /** The most model calls one chat turn makes: lookups, then the reply. */
@@ -37,10 +39,12 @@ export interface KitToolLog {
   failure: { dataset?: string } | null;
   /** The calls made, in order, for the usage log. */
   calls: string[];
+  /** Bills proposed this turn. They are saved with the reply, for the user to confirm. */
+  proposals: StagedProposal[];
 }
 
 export function newToolLog(): KitToolLog {
-  return { reads: [], failure: null, calls: [] };
+  return { reads: [], failure: null, calls: [], proposals: [] };
 }
 
 /** Who is asking, and where they may look. Every tool reads within it. */
@@ -53,9 +57,11 @@ export interface KitToolContext {
   residents: readonly KitResident[];
   recentResidentIds: readonly string[];
   language: ReplyLanguage;
+  /** This conversation's proposals still awaiting the user, oldest first: P1, P2 and so on. */
+  openProposals?: readonly KitActionProposalResponse[];
 }
 
-export interface KitToolServices {
+export interface KitToolServices extends ProposeBillServices {
   data: Pick<KitDataService, 'read' | 'find' | 'unitHistory'>;
   docs: Pick<KitDocsService, 'sectionsFor'>;
 }
@@ -145,10 +151,11 @@ const READ_DESCRIPTION = [
 ].join('\n');
 
 /**
- * Kit's read-only tools for one chat turn. Each reads through KitDataService,
- * so dataset permissions, the asker's property limits and the tenant
- * isolation of every query apply exactly as they do anywhere else in Kit.
- * What each read returns is written to `log`.
+ * Kit's tools for one chat turn. The reads go through KitDataService, so
+ * dataset permissions, the asker's property limits and the tenant isolation of
+ * every query apply exactly as they do anywhere else in Kit. propose_bill
+ * changes no record: it stages a bill for the user to confirm. What each tool
+ * returns is written to `log`.
  */
 export function kitTools(services: KitToolServices, context: KitToolContext, log: KitToolLog): ToolSet {
   const lookup = {
@@ -230,6 +237,8 @@ export function kitTools(services: KitToolServices, context: KitToolContext, log
           : 'No Leaseting guide covers this yet. Follow the LEASETING GUIDES note in your instructions.';
       },
     }),
+
+    propose_bill: proposeBillTool(services, context, log),
   };
 }
 

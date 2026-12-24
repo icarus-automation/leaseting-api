@@ -32,6 +32,19 @@ enum KitDocumentStatus {
   FAILED
 }
 
+// What a proposal does once the user confirms it. Each type has its own payload
+// shape, checked in src/modules/kit/actions.
+enum KitActionType {
+  CREATE_BILL
+}
+
+// PENDING waits on the user. CONFIRMED ran the action; CANCELLED never will.
+enum KitActionStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+}
+
 model KitEvent {
   id          String         @id @default(uuid())
   type        KitEventType
@@ -74,7 +87,8 @@ model KitConversation {
   userId         String       @map("user_id")
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  messages KitMessage[]
+  messages        KitMessage[]
+  actionProposals KitActionProposal[]
 
   @@index([organizationId, userId, updatedAt])
   @@map("kit_conversations")
@@ -105,7 +119,8 @@ model KitMessage {
   conversationId String          @map("conversation_id")
   conversation   KitConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
 
-  document KitDocument?
+  document        KitDocument?
+  actionProposals KitActionProposal[]
 
   @@index([conversationId, createdAt])
   @@map("kit_messages")
@@ -137,6 +152,46 @@ model KitDocument {
 
   @@index([organizationId, createdAt])
   @@map("kit_documents")
+}
+
+// An action Kit proposed in a reply. Kit never changes records during a chat
+// turn: the user confirms or cancels the proposal, and confirming runs the action
+// as that user, exactly as they would by hand. A proposal does not expire.
+model KitActionProposal {
+  id     String          @id @default(uuid())
+  type   KitActionType
+  status KitActionStatus @default(PENDING)
+
+  // What confirming does and what the card shows, in the type's own shape. For
+  // CREATE_BILL: the lease or ownership billed, the charge, amount, due date and
+  // notes, and the tenant, unit and property names.
+  payload Json
+
+  // Set with CONFIRMED or CANCELLED, never both (prisma/rls/tenant-policies.sql).
+  confirmedAt DateTime? @map("confirmed_at")
+  cancelledAt DateTime? @map("cancelled_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String          @map("organization_id")
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  conversationId String          @map("conversation_id")
+  conversation   KitConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  // The assistant reply that carries the proposal's card.
+  messageId      String          @map("message_id")
+  message        KitMessage      @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  requestedById  String          @map("requested_by_id")
+  requestedBy    User            @relation(fields: [requestedById], references: [id], onDelete: Cascade)
+
+  // The bill a confirmed CREATE_BILL proposal created, set in the bill's own transaction.
+  billId String? @unique @map("bill_id")
+  bill   Bill?   @relation(fields: [billId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+  @@index([conversationId, status])
+  @@index([messageId])
+  @@map("kit_action_proposals")
 }
 
 model KitAiCall {
