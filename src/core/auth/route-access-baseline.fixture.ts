@@ -140,8 +140,6 @@ export const ROUTE_ACCESS_BASELINE: Readonly<Record<string, readonly Organizatio
   'POST /floors/:floorId/units': ['owner', 'admin', 'member'],
   'POST /internal/organizations': [],
   'POST /internal/organizations/:organizationId/users': [],
-  'POST /kit/conversations': ['owner', 'admin', 'member'],
-  'POST /kit/conversations/:id/messages': ['owner', 'admin', 'member'],
   'POST /kit/conversations/:id/messages/stream': ['owner', 'admin', 'member'],
   'POST /kit/conversations/stream': ['owner', 'admin', 'member'],
   'POST /kit/documents/:id/refine': ['owner', 'admin', 'member'],

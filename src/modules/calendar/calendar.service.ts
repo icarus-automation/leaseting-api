@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { BillStatus, Prisma } from '@prisma/client';
 
+import { billBalance } from '../bills/bill-balance';
 import { NOT_CANCELLED } from '../bills/bill-cancellation';
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
 import { billLabel } from '../bills/bill-type-labels.const';
@@ -165,9 +166,7 @@ export class CalendarService {
     }
 
     for (const bill of bills) {
-      const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-      const balance = bill.status === BillStatus.PAID ? new Prisma.Decimal(0)
-        : Prisma.Decimal.max(0, bill.amount.minus(paid));
+      const balance = bill.status === BillStatus.PAID ? new Prisma.Decimal(0) : billBalance(bill).balance;
       const day = dateOnly(bill.dueDate);
       const status: CalendarEventStatus = balance.isZero() ? 'PAID' : day < today ? 'OVERDUE'
         : day === today ? 'TODAY' : 'DUE';

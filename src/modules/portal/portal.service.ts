@@ -7,6 +7,7 @@ import { BillStatus, PaymentSubmissionStatus, Prisma } from '@prisma/client';
 import { hashPassword, verifyPassword } from 'better-auth/crypto';
 
 import { NOT_CANCELLED } from '../bills/bill-cancellation';
+import { billBalance } from '../bills/bill-balance';
 import { billSourceUnit, billSourceUnitSelect } from '../bills/bill-source';
 import { billDisplay } from '../bills/bill-type-labels.const';
 import {
@@ -19,7 +20,8 @@ import { dateOnlyToday } from '../../common/utils/date.util';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
-import { PAYMENT_DESTINATION_INCLUDE, toPaymentResponse, type PaymentResponse } from '../bills/payments.service';
+import { PAYMENT_DESTINATION_INCLUDE } from '../bills/bill-settlement';
+import { toPaymentResponse, type PaymentResponse } from '../bills/payments.service';
 import {
   PaymentDestinationsService,
   ResidentDestinationResponse,
@@ -220,9 +222,8 @@ export class PortalService {
     let nextDue: PortalDashboardResponse['nextDue'] = null;
 
     for (const bill of bills) {
-      const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-      const balance = bill.amount.minus(paid);
-      if (balance.lte(0)) continue;
+      const { balance } = billBalance(bill);
+      if (balance.isZero()) continue;
       total = total.plus(balance);
       if (bill.dueDate < today) overdueCount += 1;
       if (!nextDue) {
@@ -277,16 +278,12 @@ export class PortalService {
         valid: pass.endedAt === null && passCovers(pass.paidUntil, graceDays, today),
         autoRenew: pass.endedAt === null && pass.autoRenew,
         endedAt: pass.endedAt,
-        openBills: pass.bills.map((bill) => {
-          const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-          const balance = bill.amount.minus(paid);
-          return {
-            id: bill.id,
-            amount: bill.amount.toFixed(2),
-            balance: (balance.lessThan(0) ? new Prisma.Decimal(0) : balance).toFixed(2),
-            dueDate: bill.dueDate.toISOString().slice(0, 10),
-          };
-        }),
+        openBills: pass.bills.map((bill) => ({
+          id: bill.id,
+          amount: bill.amount.toFixed(2),
+          balance: billBalance(bill).balance.toFixed(2),
+          dueDate: bill.dueDate.toISOString().slice(0, 10),
+        })),
       };
     });
   }
@@ -319,8 +316,7 @@ export class PortalService {
 
     return toPaginated(
       bills.map((bill) => {
-        const paidAmount = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-        const remaining = bill.amount.minus(paidAmount);
+        const { paid: paidAmount, balance } = billBalance(bill);
         const latestSubmission = bill.submissions[0] ?? null;
         return {
           id: bill.id,
@@ -328,7 +324,7 @@ export class PortalService {
           ...billDisplay(bill),
           amount: bill.amount,
           paidAmount,
-          balance: remaining.lessThan(0) ? new Prisma.Decimal(0) : remaining,
+          balance,
           dueDate: bill.dueDate,
           status: bill.status,
           paidAt: bill.paidAt,
@@ -373,8 +369,7 @@ export class PortalService {
     if (!bill) throw new NotFoundException('Bill not found');
 
     const confirmed = bill.payments.filter((payment) => payment.voidedAt === null);
-    const paidAmount = confirmed.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-    const remaining = bill.amount.minus(paidAmount);
+    const { paid: paidAmount, balance } = billBalance({ amount: bill.amount, payments: confirmed });
 
     return {
       id: bill.id,
@@ -382,7 +377,7 @@ export class PortalService {
       ...billDisplay(bill),
       amount: bill.amount,
       paidAmount,
-      balance: remaining.lessThan(0) ? new Prisma.Decimal(0) : remaining,
+      balance,
       dueDate: bill.dueDate,
       status: bill.status,
       paidAt: bill.paidAt,
@@ -390,7 +385,7 @@ export class PortalService {
       notes: bill.notes,
       utilityDetail: bill.utilityDetail,
       ...(bill.lease ? { lease: bill.lease } : { ownership: bill.ownership }),
-      payments: bill.payments.filter((payment) => payment.voidedAt === null).map(toPaymentResponse),
+      payments: confirmed.map(toPaymentResponse),
       submissions: bill.submissions.map((row) => toSubmissionResponse(row)),
     };
   }

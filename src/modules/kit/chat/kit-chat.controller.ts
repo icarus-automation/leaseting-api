@@ -8,13 +8,7 @@ import { AccessContextService, type RequestWithSession } from '../../../core/aut
 import { RequirePermission } from '../../../core/auth/require-permission.decorator';
 import { KitMessageDTO } from './kit-chat.dto';
 import type { KitStreamEvent } from './kit-chat-stream';
-import {
-  KitChatAuthor,
-  KitChatMessageResponse,
-  KitChatService,
-  KitConversationDetail,
-  KitConversationSummary,
-} from './kit-chat.service';
+import { KitChatAuthor, KitChatService, KitConversationDetail, KitConversationSummary } from './kit-chat.service';
 
 @Controller()
 export class KitChatController {
@@ -27,16 +21,6 @@ export class KitChatController {
   @RequirePermission('kit:use')
   async listConversations(@Session() session: UserSession): Promise<KitConversationSummary[]> {
     return this.kitChat.listConversations(session.user.id);
-  }
-
-  @Post('kit/conversations')
-  @RequirePermission('kit:use')
-  async startConversation(
-    @Body() body: KitMessageDTO,
-    @Session() session: UserSession,
-    @Req() request: Request,
-  ): Promise<KitConversationDetail> {
-    return this.kitChat.startConversation(await this.authorOf(session, request), body);
   }
 
   @Post('kit/conversations/stream')
@@ -63,17 +47,6 @@ export class KitChatController {
     @Session() session: UserSession,
   ): Promise<KitConversationDetail> {
     return this.kitChat.getConversation(id, session.user.id);
-  }
-
-  @Post('kit/conversations/:id/messages')
-  @RequirePermission('kit:use')
-  async sendMessage(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: KitMessageDTO,
-    @Session() session: UserSession,
-    @Req() request: Request,
-  ): Promise<KitChatMessageResponse> {
-    return this.kitChat.sendMessage(id, await this.authorOf(session, request), body);
   }
 
   @Post('kit/conversations/:id/messages/stream')

@@ -13,10 +13,16 @@ import type { KitResidentsService } from '../residents/kit-residents.service';
 import type { KitResident } from '../residents/resident-lookup';
 import { mentionsAsText, writeMention } from '../residents/resident-mention.util';
 import type { ResidentTarget, ResidentTargetRequest } from '../data/kit-data.service';
-import { KitChatService } from './kit-chat.service';
+import {
+  type KitChatAuthor,
+  type KitChatMessageResponse,
+  KitChatService,
+  type KitConversationDetail,
+} from './kit-chat.service';
+import type { KitMessageDTO } from './kit-chat.dto';
 import { unavailableReply } from './kit-known-ask';
 import { KIT_MAX_STEPS } from './kit-tools';
-import type { KitStreamEvent } from './kit-chat-stream';
+import type { KitStreamDone, KitStreamEmit, KitStreamEvent } from './kit-chat-stream';
 import { propertyScopeServiceFor } from '../../../core/auth/property-scope.fixture';
 import { PropertyScope } from '../../../core/auth/property-scope';
 import { fixtureResult, fixtureRow } from '../data/dataset-fixture';
@@ -99,6 +105,38 @@ function loopRequest(ai: { streamToolLoop: jest.Mock }): LoopRequest {
 /** The system prompt as the last step saw it, after the tools ran. */
 function systemOf(ai: { streamToolLoop: jest.Mock }): string {
   return loopRequest(ai).instructions();
+}
+
+/** Runs a streamed turn and returns its `done` event. A stream that ends without one fails the test. */
+async function streamDone(run: (emit: KitStreamEmit) => Promise<void>): Promise<KitStreamDone> {
+  const events: KitStreamEvent[] = [];
+  await run((event) => events.push(event));
+  const done = events.find((event) => event.event === 'done');
+  if (done?.event !== 'done') throw new Error('the stream ended without a done event');
+  return done.data;
+}
+
+/** Starts a conversation through the stream, as the web client does: the conversation `done` carries. */
+async function startTurn(
+  service: KitChatService,
+  author: KitChatAuthor,
+  body: KitMessageDTO,
+): Promise<KitConversationDetail> {
+  const { conversation } = await streamDone((emit) => service.startConversationStream(author, body, emit));
+  if (!conversation) throw new Error('the done event carried no conversation');
+  return conversation;
+}
+
+/** Sends a message through the stream, as the web client does: the first reply `done` carries. */
+async function sendTurn(
+  service: KitChatService,
+  conversationId: string,
+  author: KitChatAuthor,
+  body: KitMessageDTO,
+): Promise<KitChatMessageResponse> {
+  const { message } = await streamDone((emit) => service.sendMessageStream(conversationId, author, body, emit));
+  if (!message) throw new Error('the done event carried no message');
+  return message;
 }
 
 function build() {
@@ -216,7 +254,7 @@ describe('KitChatService document routing', () => {
   it('writes a notice in chat, without routing it as a file', async () => {
     const { service, data, ai, documents } = build();
 
-    await service.startConversation(AUTHOR, { content: 'Write a notice to tenants about water interruption' });
+    await startTurn(service, AUTHOR, { content: 'Write a notice to tenants about water interruption' });
 
     expect(data.plan).not.toHaveBeenCalled();
     expect(ai.streamToolLoop).toHaveBeenCalledTimes(1);
@@ -232,7 +270,7 @@ describe('KitChatService document routing', () => {
     });
     data.plan.mockResolvedValue({ ok: true, plan: { topic: 'in_scope', shape: null } });
 
-    await service.sendMessage('conversation-1', AUTHOR, { content: 'Make that a PDF' });
+    await sendTurn(service, 'conversation-1', AUTHOR, { content: 'Make that a PDF' });
 
     expect(documents.generateDocument).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -246,7 +284,8 @@ describe('KitChatService document routing', () => {
     const { service, data, documents, savedMessages } = build();
     data.plan.mockResolvedValue({ ok: true, plan: { topic: 'in_scope', shape: 'list', dataset: 'parking_sessions' } });
 
-    await service.startConversation(
+    await startTurn(
+      service,
       { ...AUTHOR, permissions: ['kit:use'] },
       { content: 'Make a PDF of parking stays today' },
     );
@@ -259,7 +298,8 @@ describe('KitChatService document routing', () => {
     const { service, ai, data, documents, document } = build();
     data.plan.mockResolvedValue({ ok: true, plan: EXPORT_PLAN });
 
-    const conversation = await service.startConversation(
+    const conversation = await startTurn(
+      service,
       AUTHOR,
       { content: 'Export unpaid tenants to Excel' },
     );
@@ -280,7 +320,8 @@ describe('KitChatService document routing', () => {
     const { service, data, documents, document } = build();
     data.plan.mockResolvedValue({ ok: true, plan: EXPORT_PLAN });
 
-    const reply = await service.sendMessage(
+    const reply = await sendTurn(
+      service,
       'conversation-1',
       AUTHOR,
       { content: 'Export unpaid tenants to Excel' },
@@ -295,7 +336,8 @@ describe('KitChatService document routing', () => {
   it('keeps /document as a shortcut that forces document mode', async () => {
     const { service, data, documents, document } = build();
 
-    const conversation = await service.startConversation(
+    const conversation = await startTurn(
+      service,
       AUTHOR,
       { content: '/document Export unpaid tenants to Excel' },
     );
@@ -316,7 +358,7 @@ describe('KitChatService document routing', () => {
   it('answers an ordinary question with the read-only tools, no output cap and the step limit', async () => {
     const { service, ai, data, documents } = build();
 
-    const conversation = await service.startConversation(AUTHOR, { content: 'How do I record a partial payment?' });
+    const conversation = await startTurn(service, AUTHOR, { content: 'How do I record a partial payment?' });
 
     expect(conversation.messages.at(-1)).not.toHaveProperty('document');
     expect(data.plan).not.toHaveBeenCalled();
@@ -336,8 +378,8 @@ describe('KitChatService document routing', () => {
     const { service, ai, data, documents } = build();
     data.plan.mockResolvedValueOnce({ ok: true, plan: { topic: 'app_help', shape: null, dataset: null, params: null } });
 
-    await service.startConversation(AUTHOR, { content: 'How do I export bills to Excel?' });
-    await service.startConversation(AUTHOR, { content: 'Export unpaid tenants to Excel' });
+    await startTurn(service, AUTHOR, { content: 'How do I export bills to Excel?' });
+    await startTurn(service, AUTHOR, { content: 'Export unpaid tenants to Excel' });
 
     expect(data.plan).toHaveBeenCalledTimes(2);
     expect(ai.streamToolLoop).toHaveBeenCalledTimes(2);
@@ -348,7 +390,7 @@ describe('KitChatService document routing', () => {
     const { service, ai, data, savedMessages } = build();
     data.plan.mockResolvedValue({ ok: true, plan: { topic: 'off_topic', shape: null, dataset: null, params: null } });
 
-    await service.startConversation(AUTHOR, { content: 'Export my Spotify playlist to Excel' });
+    await startTurn(service, AUTHOR, { content: 'Export my Spotify playlist to Excel' });
 
     expect(ai.streamToolLoop).not.toHaveBeenCalled();
     expect(savedMessages.at(-1)?.content).toContain("That isn't part of the property work I cover");
@@ -357,7 +399,7 @@ describe('KitChatService document routing', () => {
   it('answers identity questions directly and keeps the opening greeting', async () => {
     const { service, ai, data, savedMessages } = build();
 
-    await service.startConversation(AUTHOR, { content: 'Who created you?' });
+    await startTurn(service, AUTHOR, { content: 'Who created you?' });
 
     expect(data.plan).not.toHaveBeenCalled();
     expect(ai.streamToolLoop).not.toHaveBeenCalled();
@@ -647,7 +689,7 @@ describe('KitChatService tenant mentions', () => {
     data.plan.mockResolvedValue({ ok: true, plan: { ...EXPORT_PLAN, dataset: 'payments' } });
     const body = pickedAsk(built, (maria, ace) => `Export payments from ${maria} and ${ace}`, [LAKEVIEW_MARIA, ACE]);
 
-    await service.sendMessage('conversation-1', AUTHOR, body);
+    await sendTurn(service, 'conversation-1', AUTHOR, body);
     await flushPromises();
 
     expect(documents.createPendingDocument).toHaveBeenCalledTimes(1);
@@ -665,7 +707,7 @@ describe('KitChatService tenant mentions', () => {
       candidates: [BRICKSTONE_MARIA, LAKEVIEW_MARIA],
     });
 
-    await service.startConversation(AUTHOR, { content: 'Create a PDF notice of late payment for Maria Santos' });
+    await startTurn(service, AUTHOR, { content: 'Create a PDF notice of late payment for Maria Santos' });
 
     const reply = savedMessages.find((message) => message.role === KitChatRole.ASSISTANT)?.content ?? '';
     expect(reply).toContain('2 tenants match “Maria Santos”');
@@ -681,7 +723,7 @@ describe('KitChatService tenant mentions', () => {
     residents.prepareAsk.mockRejectedValueOnce(new ForbiddenException('out of scope'));
 
     await expect(
-      service.sendMessage('conversation-1', AUTHOR, {
+      sendTurn(service, 'conversation-1', AUTHOR, {
         content: `Notice for ${writeMention('Joy Mendoza', ACE.id)}`,
         mentions: [ACE.id],
       }),
@@ -705,7 +747,7 @@ describe('KitChatService tenant mentions', () => {
     kitAnswers(ai, 'Maria Santos is 42 days late.', [{ tool: 'read_records', input: { dataset: 'unpaid_bills' } }]);
     const body = pickedAsk(built, (maria) => `How late is ${maria} on rent?`, [LAKEVIEW_MARIA]);
 
-    await service.sendMessage('conversation-1', AUTHOR, body);
+    await sendTurn(service, 'conversation-1', AUTHOR, body);
 
     expect(data.read).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -737,7 +779,7 @@ describe('KitChatService tenant mentions', () => {
       { tool: 'read_records', input: { dataset: 'resident_account', tenant: 'Maria Santos' } },
     ]);
 
-    await service.sendMessage('conversation-1', AUTHOR, { content: 'How much does Maria Santos owe?' });
+    await sendTurn(service, 'conversation-1', AUTHOR, { content: 'How much does Maria Santos owe?' });
 
     const history = [
       { role: 'user', content: 'Notice for Maria Santos' },
@@ -801,7 +843,7 @@ describe('KitChatService app help', () => {
       [{ tool: 'help_guides', input: { question: 'How do I bill utilities this month?' } }],
     );
 
-    await service.startConversation(AUTHOR, { content: 'How do I bill utilities this month?' });
+    await startTurn(service, AUTHOR, { content: 'How do I bill utilities this month?' });
 
     expect(docs.sectionsFor).toHaveBeenCalledWith(
       expect.objectContaining({ question: 'How do I bill utilities this month?', history: [] }),
@@ -847,7 +889,7 @@ describe('KitChatService app help', () => {
       { tool: 'help_guides', input: { question: 'How do I sell a parking pass?' } },
     ]);
 
-    await service.startConversation(AUTHOR, { content: 'How do I sell a parking pass?' });
+    await startTurn(service, AUTHOR, { content: 'How do I sell a parking pass?' });
 
     const system = systemOf(ai);
     expect(system).toContain('No Leaseting guide covers this question yet.');
@@ -865,7 +907,7 @@ describe('KitChatService app help', () => {
     data.read.mockResolvedValue({ kind: 'records', result: fixtureResult([]), shape: null, residents: [] });
     kitAnswers(ai, 'Nobody is overdue.', [{ tool: 'read_records', input: { dataset: 'unpaid_bills', filters: { overdueOnly: true } } }]);
 
-    await service.startConversation(AUTHOR, { content: "Who's overdue?" });
+    await startTurn(service, AUTHOR, { content: "Who's overdue?" });
 
     const [read] = data.read.mock.calls.at(-1) as [{ plan: DataPlan }];
     expect(read.plan).toMatchObject({ dataset: 'unpaid_bills', params: { overdueOnly: true } });
@@ -940,7 +982,7 @@ describe('KitChatService app help', () => {
     });
     kitAnswers(ai, 'The same, for water.', [{ tool: 'help_guides', input: { question: 'And for water?' } }]);
 
-    await service.sendMessage('conversation-1', AUTHOR, { content: 'And for water?' });
+    await sendTurn(service, 'conversation-1', AUTHOR, { content: 'And for water?' });
 
     expect(docs.sectionsFor).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -964,7 +1006,7 @@ describe('KitChatService app page links', () => {
     // [1] Residence Care, [2] Dashboard, [3] Properties, [4] Settings. No support website: nothing failed.
     kitAnswers(ai, 'Go to Properties and click New property.[3]');
 
-    await service.startConversation(PROPERTY_MANAGER, { content: 'How do I add a property?' });
+    await startTurn(service, PROPERTY_MANAGER, { content: 'How do I add a property?' });
 
     const system = systemOf(ai);
     expect(system).toContain('[3] App page › Properties: cite it when you tell the user to open Properties.');
@@ -982,7 +1024,7 @@ describe('KitChatService app page links', () => {
     const { service, ai, savedMessages } = build();
     kitAnswers(ai, 'Go to Properties.[3]');
 
-    await service.startConversation(AUTHOR, { content: 'How do I add a property?' });
+    await startTurn(service, AUTHOR, { content: 'How do I add a property?' });
 
     expect(systemOf(ai)).not.toMatch(/\[\d+\] App page ›/);
     const saved = savedMessages.find((message) => message.role === KitChatRole.ASSISTANT) as
@@ -994,7 +1036,7 @@ describe('KitChatService app page links', () => {
   it('keeps the website as [1] in canned replies while app pages are on offer', async () => {
     const { service, savedMessages } = build();
 
-    await service.startConversation(PROPERTY_MANAGER, { content: 'Who made you?' });
+    await startTurn(service, PROPERTY_MANAGER, { content: 'Who made you?' });
 
     const saved = savedMessages.find((message) => message.role === KitChatRole.ASSISTANT) as
       | { sources: unknown }
@@ -1029,7 +1071,7 @@ describe('KitChatService entities', () => {
     const built = build();
     recordsTurn(built);
 
-    await built.service.sendMessage('conversation-1', STAFF, { content: 'How late is Maria on rent?' });
+    await sendTurn(built.service, 'conversation-1', STAFF, { content: 'How late is Maria on rent?' });
 
     expect(savedAssistant(built)?.entities).toEqual([
       { type: 'tenant', id: LAKEVIEW_MARIA.id, label: 'Maria Santos', sublabel: 'Unit A1' },
@@ -1041,7 +1083,7 @@ describe('KitChatService entities', () => {
     const built = build();
     recordsTurn(built, 'Here is a reminder you can send: Hi [Tenant name], your rent is overdue.');
 
-    await built.service.sendMessage('conversation-1', STAFF, { content: 'How late is Maria on rent?' });
+    await sendTurn(built.service, 'conversation-1', STAFF, { content: 'How late is Maria on rent?' });
 
     expect(savedAssistant(built)?.entities).toEqual([]);
   });
@@ -1050,7 +1092,7 @@ describe('KitChatService entities', () => {
     const built = build();
     recordsTurn(built);
 
-    await built.service.sendMessage('conversation-1', AUTHOR, { content: 'How late is Maria on rent?' });
+    await sendTurn(built.service, 'conversation-1', AUTHOR, { content: 'How late is Maria on rent?' });
 
     expect(savedAssistant(built)?.entities).toEqual([]);
   });
@@ -1059,7 +1101,7 @@ describe('KitChatService entities', () => {
     const built = build();
     kitAnswers(built.ai, 'I help with tenants, bills and leases.');
 
-    await built.service.sendMessage('conversation-1', STAFF, { content: 'What does Kit do?' });
+    await sendTurn(built.service, 'conversation-1', STAFF, { content: 'What does Kit do?' });
 
     expect(built.data.read).not.toHaveBeenCalled();
     expect(savedAssistant(built)?.entities).toEqual([]);
@@ -1087,7 +1129,7 @@ describe('KitChatService entities', () => {
       { tool: 'read_records', input: { dataset: 'leases', tenant: 'Ana Cruz' } },
     ]);
 
-    await built.service.sendMessage('conversation-1', STAFF, { content: 'Who is in 101 and when does the lease end?' });
+    await sendTurn(built.service, 'conversation-1', STAFF, { content: 'Who is in 101 and when does the lease end?' });
 
     expect(loopRequest(built.ai).describe()).toBe('tools: find, read_records(leases)');
     expect(savedAssistant(built)?.entities).toEqual([UNIT, LEASE]);
@@ -1142,7 +1184,7 @@ describe('KitChatService drafts and honest gaps', () => {
     const { service, ai, data, savedMessages } = build();
     kitAnswers(ai, DRAFT);
 
-    await service.startConversation(AUTHOR, {
+    await startTurn(service, AUTHOR, {
       content: 'Draft a polite reminder for a tenant who is two weeks late on rent.',
     });
 
@@ -1156,7 +1198,7 @@ describe('KitChatService drafts and honest gaps', () => {
     const { service, ai, savedMessages } = build();
     kitAnswers(ai, "I can't see the full work order list here. Open Work Orders to check them.");
 
-    await service.startConversation(AUTHOR, { content: 'Which work orders are still open?' });
+    await startTurn(service, AUTHOR, { content: 'Which work orders are still open?' });
 
     const system = systemOf(ai);
     expect(system).toContain(
@@ -1176,7 +1218,7 @@ describe('KitChatService drafts and honest gaps', () => {
       { tool: 'find', input: { query: 'Lakeview' } },
     ]);
 
-    await service.startConversation(AUTHOR, { content: 'Which bills are unpaid at Lakeview?' });
+    await startTurn(service, AUTHOR, { content: 'Which bills are unpaid at Lakeview?' });
 
     expect(data.find).not.toHaveBeenCalled();
     expect(assistantRow(savedMessages)).toMatchObject({ content: `Hey, Pat.\n\n${LOAD_FAILURE}`, lookupFailed: true });
@@ -1187,7 +1229,7 @@ describe('KitChatService drafts and honest gaps', () => {
     built.data.unitHistory.mockResolvedValue({ kind: 'unavailable', reason: 'timeout' });
     kitAnswers(built.ai, 'Should never be written.', [{ tool: 'unit_history', input: { unit: '204' } }]);
 
-    await built.service.startConversation(AUTHOR, { content: 'Who lived in 204 before?' });
+    await startTurn(built.service, AUTHOR, { content: 'Who lived in 204 before?' });
 
     expect(assistantRow(built.savedMessages)?.content).toBe(
       "Hey, Pat.\n\nI couldn't load your leases just now, so I won't guess at names or amounts. Try asking again in a minute.",
@@ -1258,7 +1300,7 @@ describe('KitChatService urgent questions and failed lookups', () => {
     built.data.read.mockResolvedValue({ kind: 'records', result: ATTENTION_RESULT, shape: null, residents: [] });
     const toolTexts = kitAnswers(built.ai, ATTENTION_LIST, READ_ATTENTION);
 
-    await built.service.startConversation(ADMIN, { content: SCREENSHOT_QUESTION });
+    await startTurn(built.service, ADMIN, { content: SCREENSHOT_QUESTION });
 
     const [read] = built.data.read.mock.calls.at(-1) as [{ plan: DataPlan }];
     expect(read.plan).toMatchObject({ dataset: 'attention' });
@@ -1273,7 +1315,7 @@ describe('KitChatService urgent questions and failed lookups', () => {
     built.data.read.mockResolvedValue({ kind: 'forbidden', dataset: 'attention' });
     const toolTexts = kitAnswers(built.ai, 'irrelevant', READ_ATTENTION);
 
-    await built.service.startConversation(AUTHOR, { content: SCREENSHOT_QUESTION });
+    await startTurn(built.service, AUTHOR, { content: SCREENSHOT_QUESTION });
 
     expect(toolTexts[0]).toContain(
       "You don't have access to the morning brief, so I can't list what needs attention today. An admin can add View morning brief to your role.",
@@ -1286,7 +1328,7 @@ describe('KitChatService urgent questions and failed lookups', () => {
     built.data.read.mockResolvedValue({ kind: 'unavailable', reason: 'timeout', dataset: 'Needs Attention Today' });
     kitAnswers(built.ai, 'irrelevant', READ_ATTENTION);
 
-    await built.service.startConversation(ADMIN, { content: SCREENSHOT_QUESTION });
+    await startTurn(built.service, ADMIN, { content: SCREENSHOT_QUESTION });
 
     expect(savedReply(built)).toMatchObject({
       content:
@@ -1305,7 +1347,7 @@ describe('KitChatService urgent questions and failed lookups', () => {
     built.data.read.mockResolvedValue({ kind: 'unavailable', reason: 'timeout', dataset: 'Needs Attention Today' });
     kitAnswers(built.ai, 'irrelevant', READ_ATTENTION);
 
-    await built.service.sendMessage('conversation-1', ADMIN, { content: SCREENSHOT_QUESTION });
+    await sendTurn(built.service, 'conversation-1', ADMIN, { content: SCREENSHOT_QUESTION });
 
     const saved = savedReply(built);
     expect(saved?.content).toBe(
@@ -1318,7 +1360,7 @@ describe('KitChatService urgent questions and failed lookups', () => {
   it('offers the support website when the user asks for support, without a failure', async () => {
     const built = build();
 
-    await built.service.startConversation(ADMIN, { content: 'How do I contact support?' });
+    await startTurn(built.service, ADMIN, { content: 'How do I contact support?' });
 
     expect(systemOf(built.ai)).toContain('Icarus.Automation › Website');
   });
@@ -1343,7 +1385,7 @@ describe('KitChatService lookups by unit, property and past lease', () => {
     built.data.find.mockResolvedValue({ kind: 'found', query: '101', results: [], properties: [], notes: ['Nothing matches "101".'] });
     const toolTexts = kitAnswers(built.ai, 'No unit 101 in your properties.', [{ tool: 'find', input: { query: '101' } }]);
 
-    await service.sendMessage('conversation-1', MANAGER, { content: 'Who is the tenant of 101?' });
+    await sendTurn(service, 'conversation-1', MANAGER, { content: 'Who is the tenant of 101?' });
 
     expect(built.data.find).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: 'organization-1', propertyScope: limited, residents: [], recentResidentIds: [] }),
@@ -1364,7 +1406,7 @@ describe('KitChatService lookups by unit, property and past lease', () => {
       { tool: 'unit_history', input: { unit: '204', property: 'Sunrise' } },
     ]);
 
-    await built.service.sendMessage('conversation-1', MANAGER, { content: 'Sino ang dating tenant sa 204 sa Sunrise?' });
+    await sendTurn(built.service, 'conversation-1', MANAGER, { content: 'Sino ang dating tenant sa 204 sa Sunrise?' });
 
     expect(built.data.unitHistory).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: 'organization-1' }),
@@ -1394,7 +1436,7 @@ describe('KitChatService lookups by unit, property and past lease', () => {
       { tool: 'unit_history', input: { unit: '101' } },
     ]);
 
-    await built.service.sendMessage('conversation-1', MANAGER, { content: 'Who lived in 101 before?' });
+    await sendTurn(built.service, 'conversation-1', MANAGER, { content: 'Who lived in 101 before?' });
 
     expect(toolTexts[0]).toContain('- Unit 101 at Sunrise Residences');
     expect(toolTexts[0]).toContain('- Unit 101 at Palm Court');
@@ -1411,7 +1453,7 @@ describe('KitChatService lookups by unit, property and past lease', () => {
       { tool: 'read_records', input: { dataset: 'unpaid_bills', property: 'Sunrse' } },
     ]);
 
-    await built.service.sendMessage('conversation-1', MANAGER, { content: 'Who owes at Sunrse?' });
+    await sendTurn(built.service, 'conversation-1', MANAGER, { content: 'Who owes at Sunrse?' });
 
     expect(built.data.read).toHaveBeenCalledWith(
       expect.objectContaining({ plan: { topic: 'in_scope', shape: null, dataset: 'unpaid_bills', params: { property: 'Sunrse' } } }),

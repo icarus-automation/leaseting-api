@@ -238,20 +238,11 @@ export class KitChatService {
     return { ...conversation, messages: conversation.messages.map(toMessageResponse) };
   }
 
-  async startConversation(author: KitChatAuthor, body: KitMessageDTO): Promise<KitConversationDetail> {
-    const ask = await this.prepareUserAsk(body);
-    const organizationId = this.tenantPrisma.organizationId;
-    const plan = await this.planAsk(organizationId, ask, NO_HISTORY, author.permissions);
-    const greeting = openingGreeting(author.name);
-    if (plan.mode === 'document') return this.startWithDocument(author, ask, plan, NO_HISTORY, greeting);
-
-    const reply =
-      plan.mode === 'reply'
-        ? fixedReply(plan)
-        : await this.answer({ organizationId, ask, history: NO_HISTORY, author, language: plan.language });
-    return this.saveStartedChat(author, ask, settle({ ...reply, text: `${greeting}${reply.text}` }, author));
-  }
-
+  /**
+   * Starts a conversation, streaming the turn as it runs: `started`, then for a chat turn the
+   * greeting and the reply as `delta`s with `status` updates, then `done` with the saved
+   * conversation. A turn the user stops saves nothing and sends no `done`.
+   */
   async startConversationStream(
     author: KitChatAuthor,
     body: KitMessageDTO,
@@ -288,27 +279,10 @@ export class KitChatService {
     emit({ event: 'done', data: { status: 'complete', conversation } });
   }
 
-  async sendMessage(
-    conversationId: string,
-    author: KitChatAuthor,
-    body: KitMessageDTO,
-  ): Promise<KitChatMessageResponse> {
-    const ask = await this.prepareUserAsk(body);
-    const history = await this.historyFor(conversationId, author.id);
-    const organizationId = this.tenantPrisma.organizationId;
-    const plan = await this.planAsk(organizationId, ask, history, author.permissions);
-    if (plan.mode === 'document') {
-      const [first] = await this.sendWithDocument(conversationId, author, ask, plan, history);
-      return first;
-    }
-
-    const reply =
-      plan.mode === 'reply'
-        ? fixedReply(plan)
-        : await this.answer({ organizationId, ask, history, author, language: plan.language });
-    return this.saveSentMessage(conversationId, ask, settle(reply, author));
-  }
-
+  /**
+   * Sends a message in a conversation, streamed as `startConversationStream` is. `done` carries
+   * every reply of the turn in `messages`, and the first in `message`.
+   */
   async sendMessageStream(
     conversationId: string,
     author: KitChatAuthor,
@@ -494,10 +468,6 @@ export class KitChatService {
       residents: ask.residents,
     });
     return routed.ok ? routed.plan : undefined;
-  }
-
-  private answer(turn: ChatTurn): Promise<TurnReply> {
-    return this.answerWithTools(turn, () => undefined);
   }
 
   private async streamReply(

@@ -5,6 +5,12 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 
 type Query = Record<string, string | number | boolean | undefined>;
 
+/** One server-sent event: its `event:` name and its parsed `data:` line. */
+interface SseEvent {
+  event: string;
+  data: unknown;
+}
+
 /** A signed-in caller of the API under test. JSON replies are unwrapped from `{ statusCode, message, data }`. */
 export class EvalClient {
   private constructor(
@@ -40,8 +46,31 @@ export class EvalClient {
     return this.request<T>('POST', path, body, timeoutMs);
   }
 
+  /**
+   * POSTs to a server-sent events route, as the web client does, and returns the data of
+   * its `done` event once the stream ends. An `error` event, or no `done`, throws.
+   */
+  async stream<T>(path: string, body: unknown, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+    const response = await this.send('POST', path, body, timeoutMs);
+    const text = await response.text();
+    if (!response.ok) throw new Error(`POST ${path} failed (${response.status}): ${text.slice(0, 300)}`);
+    const events = parseSse(text);
+    const failure = events.find((event) => event.event === 'error');
+    if (failure) throw new Error(`POST ${path} streamed an error: ${JSON.stringify(failure.data).slice(0, 300)}`);
+    const done = events.find((event) => event.event === 'done');
+    if (!done) throw new Error(`POST ${path} ended without a done event`);
+    return done.data as T;
+  }
+
   private async request<T>(method: string, path: string, body: unknown, timeoutMs: number): Promise<T> {
-    const response = await fetch(`${this.baseUrl}${path}`, {
+    const response = await this.send(method, path, body, timeoutMs);
+    const text = await response.text();
+    if (!response.ok) throw new Error(`${method} ${path} failed (${response.status}): ${text.slice(0, 300)}`);
+    return unwrap(text ? JSON.parse(text) : null) as T;
+  }
+
+  private send(method: string, path: string, body: unknown, timeoutMs: number): Promise<Response> {
+    return fetch(`${this.baseUrl}${path}`, {
       method,
       headers: {
         Authorization: `Bearer ${this.token}`,
@@ -51,10 +80,20 @@ export class EvalClient {
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    const text = await response.text();
-    if (!response.ok) throw new Error(`${method} ${path} failed (${response.status}): ${text.slice(0, 300)}`);
-    return unwrap(text ? JSON.parse(text) : null) as T;
   }
+}
+
+const SSE_EVENT = 'event: ';
+const SSE_DATA = 'data: ';
+
+/** A finished stream's events, in order. The API writes each as `event: name`, then one `data: json` line. */
+function parseSse(text: string): SseEvent[] {
+  return text.split('\n\n').flatMap((block) => {
+    const lines = block.split('\n');
+    const event = lines.find((line) => line.startsWith(SSE_EVENT))?.slice(SSE_EVENT.length);
+    const data = lines.find((line) => line.startsWith(SSE_DATA))?.slice(SSE_DATA.length);
+    return event && data ? [{ event, data: JSON.parse(data) as unknown }] : [];
+  });
 }
 
 /** A paginated list as the API returns it. */

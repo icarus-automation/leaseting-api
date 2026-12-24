@@ -9,8 +9,6 @@ import {
   AuditAction,
   AuditTargetType,
   BillStatus,
-  BillType,
-  KitEventStatus,
   Payment,
   PaymentMethod,
   PaymentSource,
@@ -22,20 +20,21 @@ import { MAX_IDEMPOTENCY_KEY_LENGTH } from '../maintenance-requests/maintenance-
 import { isoDay, money } from '../audit-events/audit-display';
 import { emailPaymentVoided } from './payment-email';
 import { confirmPayment, IDEMPOTENCY_KEY_ON_OTHER_BILL } from './payment-confirmation';
+import {
+  lockBill,
+  PAYMENT_DESTINATION_INCLUDE,
+  recomputeBillSettlement,
+  type PaymentWithDestination,
+} from './bill-settlement';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { overdueBillFilter } from '../leases/lease-filters.util';
 import { billSourceUnit, billSourceUnitSelect } from './bill-source';
-import { CONFIRMED_PAYMENT_WHERE } from './confirmed-payment.const';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
-import { rentOverdueKey } from '../kit/rules/kit-event.util';
-import { reopenParkingPassBill, settleParkingPassBill } from '../parking-passes/parking-pass-billing';
 import {
-  PAYMENT_DESTINATION_SUMMARY_SELECT,
   PaymentDestinationsService,
   type PaymentDestinationSummary,
 } from '../payment-destinations/payment-destinations.service';
@@ -44,92 +43,13 @@ import { CANCELLED_BILL_REFUSAL } from './bill-cancellation';
 import { CreatePaymentDTO } from './dto/create-payment.dto';
 import { VoidPaymentDTO } from './dto/void-payment.dto';
 
-export async function retireOverdueNotice(
-  tx: Prisma.TransactionClient,
-  residentId: string,
-  settledBillId: string,
-): Promise<void> {
-  const stillOverdue = await tx.bill.count({
-    where: {
-      ...overdueBillFilter(dateOnlyToday()),
-      type: BillType.RENT,
-      id: { not: settledBillId },
-      residentId,
-    },
-  });
-  if (stillOverdue > 0) return;
-
-  await tx.kitEvent.updateMany({
-    where: { dedupeKey: rentOverdueKey(residentId), status: KitEventStatus.ACTIVE },
-    data: { status: KitEventStatus.RESOLVED, resolvedAt: new Date() },
-  });
-}
-
-export async function sumConfirmedPayments(
-  tx: Prisma.TransactionClient,
-  billId: string,
-): Promise<Prisma.Decimal> {
-  const { _sum } = await tx.payment.aggregate({
-    where: { billId, ...CONFIRMED_PAYMENT_WHERE },
-    _sum: { amount: true },
-  });
-  return _sum.amount ?? new Prisma.Decimal(0);
-}
-
 const billPropertySelect = billSourceUnitSelect({ propertyId: true });
-
-export async function lockBill(tx: Prisma.TransactionClient, billId: string): Promise<void> {
-  // ids are TEXT (Prisma String @default(uuid())), not Postgres uuid.
-  await tx.$executeRaw`SELECT 1 FROM bills WHERE id = ${billId} FOR UPDATE`;
-}
 
 /** For money paths, under the bill's lock: a bill cancelled since it was read takes no payment. */
 export async function assertBillNotCancelled(tx: Prisma.TransactionClient, billId: string): Promise<void> {
   const bill = await tx.bill.findUnique({ where: { id: billId }, select: { status: true } });
   if (bill?.status === BillStatus.CANCELLED) throw new ConflictException(CANCELLED_BILL_REFUSAL);
 }
-
-/**
- * Run under the bill's lock whenever its confirmed payments or amount change: every new
- * payment (through `confirmPayment` in payment-confirmation.ts), a void, and a bill amount
- * edit. So a PARKING_PASS bill extends its pass when it becomes paid and takes that month
- * back when a void reopens it.
- */
-export async function recomputeBillSettlement(
-  tx: Prisma.TransactionClient,
-  billId: string,
-): Promise<void> {
-  const bill = await tx.bill.findFirstOrThrow({ where: { id: billId } });
-  // Never reopened or settled: a cancelled bill has no payments and owes nothing.
-  if (bill.status === BillStatus.CANCELLED) return;
-  const paid = await sumConfirmedPayments(tx, billId);
-  if (paid.gte(bill.amount)) {
-    if (bill.status !== BillStatus.PAID) {
-      await tx.bill.update({
-        where: { id: billId },
-        data: { status: BillStatus.PAID, paidAt: new Date() },
-      });
-      await settleParkingPassBill(tx, bill);
-    }
-    await retireOverdueNotice(tx, bill.residentId, billId);
-    return;
-  }
-
-  if (bill.status === BillStatus.PAID) {
-    await tx.bill.update({
-      where: { id: billId },
-      data: { status: BillStatus.UNPAID, paidAt: null },
-    });
-    await reopenParkingPassBill(tx, bill);
-  }
-}
-
-/** Include on any payment read that is turned into a PaymentResponse. */
-export const PAYMENT_DESTINATION_INCLUDE = {
-  destination: { select: PAYMENT_DESTINATION_SUMMARY_SELECT },
-} as const;
-
-export type PaymentWithDestination = Payment & { destination?: PaymentDestinationSummary | null };
 
 export interface PaymentResponse {
   id: string;

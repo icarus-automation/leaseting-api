@@ -14,7 +14,7 @@ import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { ResidentArrears, fetchResidentArrears, residentIdsOwingAtLeast } from '../reports/resident-arrears.query';
 import { NOT_CANCELLED } from '../bills/bill-cancellation';
-import { withPaidAmount } from '../bills/bill-paid-amount.util';
+import { totalBalance, withPaidAmount } from '../bills/bill-balance';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { CreateResidentDTO } from './dto/create-resident.dto';
 import { FilterResidentsDTO, ResidentScope } from './dto/filter-residents.dto';
@@ -310,12 +310,10 @@ export class ResidentsService {
     await this.propertyScope.assertResident(id);
 
     // Every bill the resident owes, whatever its source, not only their leases' bills.
-    const unpaidBills = (
-      await this.tenantPrisma.client.bill.findMany({
-        where: scope.billWhere({ residentId: id, status: BillStatus.UNPAID }),
-        select: { amount: true, dueDate: true, payments: CONFIRMED_PAYMENT_AMOUNT_SELECT },
-      })
-    ).map(withPaidAmount);
+    const unpaidBills = await this.tenantPrisma.client.bill.findMany({
+      where: scope.billWhere({ residentId: id, status: BillStatus.UNPAID }),
+      select: { amount: true, dueDate: true, payments: CONFIRMED_PAYMENT_AMOUNT_SELECT },
+    });
 
     const { leases, documents, ownerships, ...rest } = resident;
 
@@ -331,11 +329,7 @@ export class ResidentsService {
         bills: ownership.bills.map(withPaidAmount),
       })),
       documents: documents.map((document) => toResidentDocumentResponse(document)),
-      // What is left on each bill after its confirmed payments, never below zero.
-      outstandingBalance: unpaidBills.reduce(
-        (sum, bill) => sum.plus(Prisma.Decimal.max(bill.amount.minus(bill.paidAmount), 0)),
-        new Prisma.Decimal(0),
-      ),
+      outstandingBalance: totalBalance(unpaidBills),
       unpaidBillCount: unpaidBills.length,
       nextDueDate: unpaidBills.reduce<Date | null>(
         (earliest, bill) => (earliest === null || bill.dueDate < earliest ? bill.dueDate : earliest),

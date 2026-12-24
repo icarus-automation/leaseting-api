@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, UnprocessableEntityException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { PaymentDestinationType, PaymentMethod, PaymentSubmissionStatus, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../core/database/prisma.service';
@@ -6,6 +6,8 @@ import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { PaymentSubmissionsService } from './payment-submissions.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
+import { destinationResponse, paymentDestinationsServiceFor } from '../payment-destinations/payment-destinations.fixture';
+import type { PaymentDestinationResponse } from '../payment-destinations/payment-destinations.service';
 
 describe('PaymentSubmissionsService', () => {
   const tx = {
@@ -20,7 +22,6 @@ describe('PaymentSubmissionsService', () => {
   const prisma = { $transaction: jest.fn((fn: (t: unknown) => unknown) => fn(tx)) };
   const client = {
     bill: { findFirst: jest.fn() },
-    paymentDestination: { findMany: jest.fn() },
     paymentSubmission: {
       findFirst: jest.fn(),
       findMany: jest.fn(),
@@ -31,13 +32,16 @@ describe('PaymentSubmissionsService', () => {
   const storage = { uploadObject: jest.fn(), deleteObject: jest.fn() };
 
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
+  const effectiveDestinations = jest.fn<Promise<PaymentDestinationResponse[]>, [string]>();
   const service = new PaymentSubmissionsService(
     prisma as unknown as PrismaService,
     { client, organizationId: 'org-1' } as unknown as TenantPrismaService,
     storage as unknown as R2StorageService,
     propertyScopeServiceFor(),
     audit as never,
+    paymentDestinationsServiceFor(effectiveDestinations),
   );
+  const gcash = destinationResponse({ id: 'dest-1', displayName: 'GCash', accountName: 'Ada', accountNumber: '0917' });
 
   const submission = {
     id: 'sub-1',
@@ -160,9 +164,7 @@ describe('PaymentSubmissionsService', () => {
       leaseId: 'lease-1',
       lease: { id: 'lease-1', unit: { propertyId: 'prop-1' } },
     });
-    client.paymentDestination.findMany
-      .mockResolvedValueOnce([{ id: 'dest-1', displayName: 'GCash', accountName: 'Ada', accountNumber: '0917' }])
-      .mockResolvedValueOnce([]);
+    effectiveDestinations.mockResolvedValue([gcash]);
     storage.uploadObject.mockResolvedValue('payment-proofs/a.png');
     tx.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(0) } });
     const unique = Object.assign(new Error('unique'), {
@@ -193,9 +195,7 @@ describe('PaymentSubmissionsService', () => {
       leaseId: 'lease-1',
       lease: { id: 'lease-1', unit: { propertyId: 'prop-1' } },
     });
-    client.paymentDestination.findMany
-      .mockResolvedValueOnce([{ id: 'dest-1', displayName: 'GCash', accountName: 'Ada', accountNumber: '0917' }])
-      .mockResolvedValueOnce([]);
+    effectiveDestinations.mockResolvedValue([gcash]);
     storage.uploadObject.mockResolvedValue('payment-proofs/a.png');
     tx.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(0) } });
     tx.paymentSubmission.create.mockResolvedValue(submission);
@@ -209,6 +209,64 @@ describe('PaymentSubmissionsService', () => {
     expect(tx.payment.create).not.toHaveBeenCalled();
   });
 
+  it('checks the destination against the ones the resident is offered for the bill property', async () => {
+    client.paymentSubmission.findFirst.mockResolvedValue(null);
+    client.bill.findFirst.mockResolvedValue({
+      id: 'bill-1',
+      amount: new Prisma.Decimal(100),
+      leaseId: 'lease-1',
+      lease: { id: 'lease-1', unit: { propertyId: 'prop-1' } },
+    });
+    effectiveDestinations.mockResolvedValue([gcash]);
+    storage.uploadObject.mockResolvedValue('payment-proofs/a.png');
+    tx.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(0) } });
+    tx.paymentSubmission.create.mockResolvedValue(submission);
+
+    await service.createResidentSubmission(
+      'resident-1',
+      { billId: 'bill-1', destinationId: 'dest-1', amount: 40, paidOn: '2026-08-01' },
+      { mimetype: 'image/png', size: 12 } as Express.Multer.File,
+    );
+
+    expect(effectiveDestinations).toHaveBeenCalledWith('prop-1');
+    expect(tx.paymentSubmission.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          destinationId: 'dest-1',
+          destinationName: 'GCash',
+          accountName: 'Ada',
+          accountNumber: '0917',
+        }) as object,
+      }),
+    );
+  });
+
+  it.each([
+    ['is disabled', 'dest-disabled'],
+    ['belongs to another property', 'dest-other-property'],
+  ])('refuses a destination that %s, before storing the proof', async (_case, destinationId) => {
+    client.paymentSubmission.findFirst.mockResolvedValue(null);
+    client.bill.findFirst.mockResolvedValue({
+      id: 'bill-1',
+      amount: new Prisma.Decimal(100),
+      leaseId: 'lease-1',
+      lease: { id: 'lease-1', unit: { propertyId: 'prop-1' } },
+    });
+    // The shared rule offers only the property's enabled destinations, so neither is among them.
+    effectiveDestinations.mockResolvedValue([gcash]);
+
+    const attempt = service.createResidentSubmission(
+      'resident-1',
+      { billId: 'bill-1', destinationId, amount: 40, paidOn: '2026-08-01' },
+      { mimetype: 'image/png', size: 12 } as Express.Multer.File,
+    );
+
+    await expect(attempt).rejects.toBeInstanceOf(NotFoundException);
+    await expect(attempt).rejects.toThrow('Payment destination not found');
+    expect(storage.uploadObject).not.toHaveBeenCalled();
+    expect(tx.paymentSubmission.create).not.toHaveBeenCalled();
+  });
+
   it("keeps a crypto destination's provider, network, and wallet address on the submission", async () => {
     client.paymentSubmission.findFirst.mockResolvedValue(null);
     client.bill.findFirst.mockResolvedValue({
@@ -217,20 +275,18 @@ describe('PaymentSubmissionsService', () => {
       leaseId: 'lease-1',
       lease: { id: 'lease-1', unit: { propertyId: 'prop-1' } },
     });
-    client.paymentDestination.findMany
-      .mockResolvedValueOnce([
-        {
-          id: 'dest-usdt',
-          displayName: 'USDT (TRC20)',
-          type: PaymentDestinationType.CRYPTO,
-          providerName: 'USDT',
-          accountName: null,
-          accountNumber: null,
-          network: 'TRC20',
-          walletAddress: 'TQ5n8Lxk',
-        },
-      ])
-      .mockResolvedValueOnce([]);
+    effectiveDestinations.mockResolvedValue([
+      destinationResponse({
+        id: 'dest-usdt',
+        displayName: 'USDT (TRC20)',
+        type: PaymentDestinationType.CRYPTO,
+        providerName: 'USDT',
+        accountName: null,
+        accountNumber: null,
+        network: 'TRC20',
+        walletAddress: 'TQ5n8Lxk',
+      }),
+    ]);
     storage.uploadObject.mockResolvedValue('payment-proofs/a.png');
     tx.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(0) } });
     tx.paymentSubmission.create.mockResolvedValue(submission);
@@ -274,9 +330,7 @@ describe('PaymentSubmissionsService', () => {
       lease: null,
       ownership: { id: 'ownership-1', unit: { propertyId: 'prop-1' } },
     });
-    client.paymentDestination.findMany
-      .mockResolvedValueOnce([{ id: 'dest-1', displayName: 'GCash', accountName: 'Ada', accountNumber: '0917' }])
-      .mockResolvedValueOnce([]);
+    effectiveDestinations.mockResolvedValue([gcash]);
     storage.uploadObject.mockResolvedValue('payment-proofs/a.png');
     tx.payment.aggregate.mockResolvedValue({ _sum: { amount: new Prisma.Decimal(0) } });
     tx.paymentSubmission.create.mockResolvedValue(ownerSubmission);

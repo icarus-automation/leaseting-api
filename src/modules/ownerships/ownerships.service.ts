@@ -11,6 +11,8 @@ import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { totalBalance } from '../bills/bill-balance';
+import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { PROPERTY_UTILITY_DEFAULTS_SELECT, resolveLeaseUtilityBilling } from '../leases/lease-utility-billing.util';
 import { assertOwnershipAllowed } from '../properties/property-mode.util';
 import { ResellUnitDTO } from './dto/resell-unit.dto';
@@ -53,12 +55,6 @@ export interface ResaleResult {
   ownership: OwnershipResponse;
   closedOwnershipId: string;
   warning: ResaleWarning | null;
-}
-
-interface BillReader {
-  bill: {
-    findMany(args: Prisma.BillFindManyArgs): Promise<{ amount: Prisma.Decimal }[]>;
-  };
 }
 
 @Injectable()
@@ -255,18 +251,18 @@ export class OwnershipsService {
     await this.propertyScope.assertResident(residentId);
   }
 
-  private async unpaidWarning(db: BillReader, residentId: string): Promise<ResaleWarning | null> {
+  /** What the previous owner still owes: each unpaid bill less its confirmed payments. */
+  private async unpaidWarning(db: Prisma.TransactionClient, residentId: string): Promise<ResaleWarning | null> {
     const scope = await this.propertyScope.resolve();
     const bills = await db.bill.findMany({
       where: scope.billWhere({ residentId, status: BillStatus.UNPAID }),
-      select: { amount: true },
+      select: { amount: true, payments: CONFIRMED_PAYMENT_AMOUNT_SELECT },
     });
     if (bills.length === 0) return null;
-    const outstanding = bills.reduce((sum, bill) => sum.plus(bill.amount), new Prisma.Decimal(0));
     return {
       residentId,
       unpaidBillCount: bills.length,
-      outstandingBalance: outstanding.toFixed(2),
+      outstandingBalance: totalBalance(bills).toFixed(2),
     };
   }
 

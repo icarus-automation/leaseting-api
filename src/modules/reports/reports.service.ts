@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { BillStatus, Prisma } from '@prisma/client';
 
+import { billBalance } from '../bills/bill-balance';
 import { NOT_CANCELLED } from '../bills/bill-cancellation';
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT, CONFIRMED_PAYMENT_WHERE } from '../bills/confirmed-payment.const';
@@ -105,9 +106,8 @@ export class ReportsService {
       const daysOverdue = Math.round((today.getTime() - bill.dueDate.getTime()) / (24 * 60 * 60 * 1000));
       const index = AGING_BUCKETS.findIndex((bucket) => daysOverdue >= bucket.min && daysOverdue <= bucket.max);
       if (index === -1) continue;
-      const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
-      const outstanding = bill.amount.minus(paid);
-      if (outstanding.lessThanOrEqualTo(0)) continue;
+      const outstanding = billBalance(bill).balance;
+      if (outstanding.isZero()) continue;
       buckets[index].count += 1;
       buckets[index].amount = buckets[index].amount.plus(outstanding);
     }
@@ -186,7 +186,7 @@ export class ReportsService {
     });
 
     return bills.map((bill) => {
-      const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
+      const { paid, balance } = billBalance(bill);
       const unit = billSourceUnit(bill);
       return {
         residentId: bill.resident.id,
@@ -199,7 +199,7 @@ export class ReportsService {
           unitLabel: unitLabel(unit.unitNo, unit.property.name),
           amount: bill.amount.toFixed(2),
           paid: paid.toFixed(2),
-          balance: bill.amount.minus(paid).toFixed(2),
+          balance: balance.toFixed(2),
           referenceNo: null,
         },
       };

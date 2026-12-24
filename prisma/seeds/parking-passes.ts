@@ -2,8 +2,8 @@ import { ParkingShiftStatus, PaymentDestinationType, PaymentMethod, PaymentSourc
 
 import { PARKING_ATTENDANT_ROLE } from '../../src/core/auth/organization-roles';
 import { allocateAcknowledgementNo } from '../../src/modules/bills/acknowledgement-number';
+import { recomputeBillSettlement } from '../../src/modules/bills/bill-settlement';
 import { addDaysUtc } from '../../src/modules/bills/billing-period.util';
-import { recomputeBillSettlement } from '../../src/modules/bills/payments.service';
 import { syncParkingPassBills } from '../../src/modules/parking-passes/parking-pass-billing';
 import { firstPassPeriod, plateDisplay, plateMatchKey } from '../../src/modules/parking-passes/parking-pass.util';
 import { Tx, dateOnly } from './support';

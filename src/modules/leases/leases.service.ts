@@ -16,7 +16,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { NOT_CANCELLED } from '../bills/bill-cancellation';
-import { withPaidAmount } from '../bills/bill-paid-amount.util';
+import { totalBalance, withPaidAmount } from '../bills/bill-balance';
 import { addDaysUtc } from '../bills/billing-period.util';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../bills/confirmed-payment.const';
 import { CreateLeaseDTO } from './dto/create-lease.dto';
@@ -307,10 +307,7 @@ export class LeasesService {
     });
     if (!lease) throw new NotFoundException('Lease not found');
     await this.propertyScope.assertProperty(lease.unit.propertyId);
-    const balance = lease.bills.reduce(
-      (total, bill) => bill.payments.reduce((left, payment) => left.minus(payment.amount), total.plus(bill.amount)),
-      new Prisma.Decimal(0),
-    );
+    const balance = totalBalance(lease.bills);
     return {
       heldDeposit: (lease.depositLedger?.heldBalance ?? new Prisma.Decimal(0)).toFixed(2),
       unpaidBills: { count: lease.bills.length, balance: balance.toFixed(2) },

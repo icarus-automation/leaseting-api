@@ -11,7 +11,7 @@ import {
   recomputeBillSettlement,
   sumConfirmedPayments,
   type PaymentWithDestination,
-} from './payments.service';
+} from './bill-settlement';
 
 /**
  * Confirming money against a bill. Every path that records a payment (a staff payment, an

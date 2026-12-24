@@ -11,7 +11,8 @@ import { AuditEventsService } from '../audit-events/audit-events.service';
 import { BillsService } from '../bills/bills.service';
 import { CreateBillDTO } from '../bills/dto/create-bill.dto';
 import { UpdateBillDTO } from '../bills/dto/update-bill.dto';
-import { PaymentsService, recomputeBillSettlement } from '../bills/payments.service';
+import { recomputeBillSettlement } from '../bills/bill-settlement';
+import { PaymentsService } from '../bills/payments.service';
 import { CreateChargeItemDTO } from '../charge-items/dto/create-charge-item.dto';
 import { destinationResponse, paymentDestinationsServiceFor } from '../payment-destinations/payment-destinations.fixture';
 import { PaymentSubmissionsService } from '../payment-submissions/payment-submissions.service';
@@ -248,6 +249,7 @@ describe('parking pass billing', () => {
         storage as unknown as R2StorageService,
         propertyScopeServiceFor(),
         audit as unknown as AuditEventsService,
+        destinations,
       );
 
       await submissions.approveSubmission(submissionId, 'user-7');

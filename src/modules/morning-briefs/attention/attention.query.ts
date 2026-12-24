@@ -1,6 +1,7 @@
 import { BillStatus, MaintenanceRequestStatus, ParkingShiftStatus, PaymentSubmissionStatus, Prisma, PropertyMode } from '@prisma/client';
 
 import type { TenantClient } from '../../../core/database/tenant-context';
+import { billBalance } from '../../bills/bill-balance';
 import { SYSTEM_CANCELLER } from '../../bills/bill-cancellation';
 import { billLabel } from '../../bills/bill-type-labels.const';
 import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../../bills/bill-source';
@@ -103,8 +104,8 @@ async function loadBillItems(client: TenantClient, propertyIds: string[], today:
   });
 
   return bills.flatMap((bill) => {
-    const balance = bill.payments.reduce((left, payment) => left.minus(payment.amount), bill.amount);
-    if (balance.lte(ZERO)) return [];
+    const { balance } = billBalance(bill);
+    if (balance.isZero()) return [];
     const unit = billSourceUnit(bill);
     const common = {
       billLabel: billLabel(bill),

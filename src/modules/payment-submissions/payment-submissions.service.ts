@@ -29,15 +29,13 @@ import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bi
 import { confirmPayment } from '../bills/payment-confirmation';
 import { emailPaymentProofRejected } from '../bills/payment-email';
 import {
-  assertBillNotCancelled,
   lockBill,
   PAYMENT_DESTINATION_INCLUDE,
   sumConfirmedPayments,
-  toPaymentResponse,
-  type PaymentResponse,
   type PaymentWithDestination,
-} from '../bills/payments.service';
-import { destinationPayee } from '../payment-destinations/payment-destinations.service';
+} from '../bills/bill-settlement';
+import { assertBillNotCancelled, toPaymentResponse, type PaymentResponse } from '../bills/payments.service';
+import { destinationPayee, PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
 import { toDepositActor } from '../deposits/deposit-ledger';
 import { CreatePaymentSubmissionDTO } from './dto/create-payment-submission.dto';
 import { FilterPaymentSubmissionsDTO } from './dto/filter-payment-submissions.dto';
@@ -176,6 +174,7 @@ export class PaymentSubmissionsService {
     private readonly storage: R2StorageService,
     private readonly propertyScope: PropertyScopeService,
     private readonly audit: AuditEventsService,
+    private readonly destinations: PaymentDestinationsService,
   ) {}
 
   async getAllSubmissions(query: FilterPaymentSubmissionsDTO): Promise<PaginatedResponse<PaymentSubmissionResponse>> {
@@ -241,14 +240,9 @@ export class PaymentSubmissionsService {
     });
     if (!bill) throw new NotFoundException('Bill not found');
 
-    const propertyDestinations = await this.tenantPrisma.client.paymentDestination.findMany({
-      where: { propertyId: billSourceUnit(bill).propertyId, isEnabled: true },
-    });
-    const fallback = await this.tenantPrisma.client.paymentDestination.findMany({
-      where: { propertyId: null, isEnabled: true },
-    });
-    const effective = propertyDestinations.length > 0 ? propertyDestinations : fallback;
-    const destination = effective.find((row) => row.id === body.destinationId);
+    // The same destinations the resident was offered for this bill's property.
+    const offered = await this.destinations.getEffectiveDestinations(billSourceUnit(bill).propertyId);
+    const destination = offered.find((row) => row.id === body.destinationId);
     if (!destination) throw new NotFoundException('Payment destination not found');
 
     const proofKey = await this.storage.uploadObject(proof, 'payment-proofs');

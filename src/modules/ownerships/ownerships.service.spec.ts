@@ -173,7 +173,10 @@ describe('OwnershipsService', () => {
     it('warns about unpaid bills and still inserts the resale', async () => {
       readyCondo();
       db.unitOwnership.findFirst.mockResolvedValueOnce(row()).mockResolvedValueOnce(null);
-      db.bill.findMany.mockResolvedValue([{ amount: new Prisma.Decimal('1500.50') }, { amount: new Prisma.Decimal(20) }]);
+      db.bill.findMany.mockResolvedValue([
+        { amount: new Prisma.Decimal('1500.50'), payments: [] },
+        { amount: new Prisma.Decimal(20), payments: [] },
+      ]);
       db.unitOwnership.create.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
         Promise.resolve(row({ id: 'own-2', residentId: buyer.id, resident: buyer, ...data })),
       );
@@ -182,7 +185,7 @@ describe('OwnershipsService', () => {
 
       expect(db.bill.findMany).toHaveBeenCalledWith({
         where: { residentId: resident.id, status: BillStatus.UNPAID },
-        select: { amount: true },
+        select: { amount: true, payments: { where: { voidedAt: null }, select: { amount: true } } },
       });
       expect(result.warning).toEqual({
         residentId: resident.id,
@@ -190,6 +193,25 @@ describe('OwnershipsService', () => {
         outstandingBalance: '1520.50',
       });
       expect(db.unitOwnership.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('warns about what is still owed after partial payments, not the full bill amounts', async () => {
+      readyCondo();
+      db.unitOwnership.findFirst.mockResolvedValueOnce(row()).mockResolvedValueOnce(null);
+      db.bill.findMany.mockResolvedValue([
+        { amount: new Prisma.Decimal('10000.00'), payments: [{ amount: new Prisma.Decimal('6000.00') }] },
+      ]);
+      db.unitOwnership.create.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
+        Promise.resolve(row({ id: 'own-2', residentId: buyer.id, resident: buyer, ...data })),
+      );
+
+      const result = await service.resellUnit('unit-1', body);
+
+      expect(result.warning).toEqual({
+        residentId: resident.id,
+        unpaidBillCount: 1,
+        outstandingBalance: '4000.00',
+      });
     });
 
     it('returns the stored pair when the same resident and transfer date are sent again', async () => {
