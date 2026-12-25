@@ -12,11 +12,23 @@ import {
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { containsText, everyTerm, personNameTerm, singularTerm } from '../../common/utils/text-search.util';
+import { closeSearchWord, isCloseTo } from '../../common/utils/close-match.util';
+import {
+  NullableTextMatch,
+  SearchTiers,
+  containsText,
+  everyTerm,
+  findExactFirst,
+  personNameTerm,
+  searchTerms,
+  searchTiers,
+  singularTerm,
+} from '../../common/utils/text-search.util';
 import { overdueBillFilter } from '../leases/lease-filters.util';
 import { isoDay, money, changedFields } from '../audit-events/audit-display';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
+import { findCloseResidents } from '../../core/database/close-names';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -33,7 +45,13 @@ import {
   leaseBillSource,
   ownershipBillSource,
 } from './bill-source';
-import { MANUAL_BILL_TYPE_MESSAGE, MANUAL_BILL_TYPES, billLabel, billTypesLabelled } from './bill-type-labels.const';
+import {
+  BILL_TYPE_LABELS,
+  MANUAL_BILL_TYPE_MESSAGE,
+  MANUAL_BILL_TYPES,
+  billLabel,
+  billTypesLabelled,
+} from './bill-type-labels.const';
 import { OWNERSHIP_DEPOSIT_REFUSAL, manualBillChargeRefusal } from '../charge-items/charge-item.rules';
 import { PostDepositChargeDTO } from '../deposits/dto/post-deposit-charge.dto';
 import { billBalance } from './bill-balance';
@@ -232,21 +250,23 @@ function billAmountFields(body: CreateBillDTO): { amount: Prisma.Decimal | numbe
  * none, so "late fees" finds "Late fee" and "parking pass" finds a pass bill
  * from before charge names were snapshotted.
  */
-function billLabelTerm(term: string): Prisma.BillWhereInput[] {
+function billLabelTerm(term: string, nullableText: NullableTextMatch = containsText): Prisma.BillWhereInput[] {
   const word = singularTerm(term);
   const types = billTypesLabelled(word);
-  return [{ chargeName: containsText(word) }, ...(types.length ? [{ chargeName: null, type: { in: types } }] : [])];
+  return [{ chargeName: nullableText(word) }, ...(types.length ? [{ chargeName: null, type: { in: types } }] : [])];
 }
 
 /** A word of the search box: in the tenant's name, the bill's label, or its notes. */
-function billSearchTerm(term: string): Prisma.BillWhereInput {
-  return { OR: [{ resident: personNameTerm(term) }, ...billLabelTerm(term), { notes: containsText(term) }] };
+function billSearchTerm(term: string, nullableText: NullableTextMatch = containsText): Prisma.BillWhereInput {
+  return {
+    OR: [{ resident: personNameTerm(term) }, ...billLabelTerm(term, nullableText), { notes: nullableText(term) }],
+  };
 }
 
 /** Under AND so they never replace the property filter's own OR. */
-function buildBillSearchWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
+function buildBillSearchWhere(query: FilterBillsDTO, search: Prisma.BillWhereInput | null): Prisma.BillWhereInput {
   const clauses = [
-    everyTerm(query.q, billSearchTerm),
+    search,
     everyTerm(query.charge, (term) => ({ OR: billLabelTerm(term) })),
   ].filter((clause) => clause !== null);
   return clauses.length ? { AND: clauses } : {};
@@ -267,7 +287,7 @@ function buildDueDateWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
 }
 
 /** Resident filters go on the bill itself, so they reach a resident's bills whatever their source. */
-function buildBillWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
+function buildBillWhere(query: FilterBillsDTO, search: Prisma.BillWhereInput | null): Prisma.BillWhereInput {
   const amountBounds = {
     ...(query.amountMin !== undefined && { gte: query.amountMin }),
     ...(query.amountMax !== undefined && { lte: query.amountMax }),
@@ -285,7 +305,7 @@ function buildBillWhere(query: FilterBillsDTO): Prisma.BillWhereInput {
     ...(query.hasReading && { utilityDetail: { not: Prisma.DbNull } }),
     ...(Object.keys(amountBounds).length > 0 && { amount: amountBounds }),
     ...buildDueDateWhere(query),
-    ...buildBillSearchWhere(query),
+    ...buildBillSearchWhere(query, search),
   };
 }
 
@@ -446,20 +466,60 @@ export class BillsService {
   async getAllBills(query: FilterBillsDTO): Promise<PaginatedResponse<BillListItem>> {
     const scope = await this.propertyScope.resolve();
     if (query.propertyId) scope.assertIncludes(query.propertyId);
-    const where = scope.billWhere(buildBillWhere(query));
+    const whereFor = (search: Prisma.BillWhereInput | null) => scope.billWhere(buildBillWhere(query, search));
 
-    const [bills, total] = await Promise.all([
-      this.tenantPrisma.client.bill.findMany({
-        where,
-        orderBy: { dueDate: 'desc' },
-        skip: (query.page - 1) * query.limit,
-        take: query.limit,
-        include: billListInclude,
-      }),
-      this.tenantPrisma.client.bill.count({ where }),
-    ]);
+    const search = await this.searchBills(query.q);
+    const { rows: bills, total } = await findExactFirst(
+      query,
+      { exactWhere: whereFor(search.exact), closeWhere: search.close && whereFor(search.close) },
+      {
+        find: (where, window) =>
+          this.tenantPrisma.client.bill.findMany({
+            where,
+            orderBy: { dueDate: 'desc' },
+            ...window,
+            include: billListInclude,
+          }),
+        count: (where) => this.tenantPrisma.client.bill.count({ where }),
+      },
+    );
 
     return toPaginated(bills.map(withPaymentTotals), total, query);
+  }
+
+  /**
+   * Bills with every word as typed, then those a likely typo away: in the tenant's name,
+   * or in the bill's label when no tenant has a name like it. A word from a bill type's
+   * label is never read as a tenant's name, so "rent" does not add Renz's other bills.
+   */
+  private async searchBills(q: string | undefined): Promise<SearchTiers<Prisma.BillWhereInput>> {
+    const terms = searchTerms(q);
+    const unlabelled = terms.filter((term) => billTypesLabelled(singularTerm(term)).length === 0);
+    const closeResidentIds = await findCloseResidents(this.tenantPrisma, unlabelled);
+
+    const closeMatches = new Map<string, Prisma.BillWhereInput>();
+    for (const term of unlabelled) {
+      const residentIds = closeResidentIds.get(term);
+      const match = residentIds ? { residentId: { in: residentIds } } : await this.closeBillLabel(term);
+      if (match) closeMatches.set(term, match);
+    }
+    return searchTiers(terms, billSearchTerm, closeMatches);
+  }
+
+  /** Bills whose label is a likely typo away from `term`. Null when a tenant has that name: Walter is not Water. */
+  private async closeBillLabel(term: string): Promise<Prisma.BillWhereInput | null> {
+    const word = closeSearchWord(term);
+    if (!word) return null;
+    const { client } = this.tenantPrisma;
+    const namesake = await client.resident.findFirst({ where: personNameTerm(term), select: { id: true } });
+    if (namesake) return null;
+
+    const charges = await client.bill.groupBy({ by: ['chargeName'], where: { chargeName: { not: null } } });
+    const isClose = (label: string) => !label.toLowerCase().includes(term) && isCloseTo(word, label);
+    const chargeNames = charges.flatMap(({ chargeName }) => (chargeName && isClose(chargeName) ? [chargeName] : []));
+    const types = Object.values(BillType).filter((type) => isClose(BILL_TYPE_LABELS[type]));
+    if (chargeNames.length === 0 && types.length === 0) return null;
+    return { OR: [{ chargeName: { in: chargeNames } }, { chargeName: null, type: { in: types } }] };
   }
 
   async getBillsSummary(): Promise<BillsSummary> {

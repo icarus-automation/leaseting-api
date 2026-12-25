@@ -4,6 +4,7 @@ import type { IncomingHttpHeaders } from 'node:http';
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
+import { containsText, everyTerm, findExactFirst, searchTerms } from '../../common/utils/text-search.util';
 import { CustomRoleReader, findCustomRoles, permissionsInOrganization, roleNameOf } from '../../core/auth/custom-roles';
 import { requestPasswordReset } from '../../core/auth/request-password-reset';
 import { sendStaffSetPasswordInvite, sendTenantInvite } from '../../core/auth/set-password-link';
@@ -11,6 +12,7 @@ import { OrganizationAuthService } from '../../core/auth/organization-auth.servi
 import { DEDICATED_APP_ROLES, PARKING_ATTENDANT_ROLE, RESIDENT_ROLE } from '../../core/auth/organization-roles';
 import { PropertyScope } from '../../core/auth/property-scope';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
+import { findCloseMembers } from '../../core/database/close-names';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
@@ -94,6 +96,11 @@ const ACCESS_FILTER: Record<'ACTIVE' | 'DEACTIVATED' | 'INVITED', Prisma.MemberW
   INVITED: INVITED_MEMBER,
 };
 
+/** Text in the person's name or email. */
+function memberTextWhere(text: string): Prisma.MemberWhereInput {
+  return { user: { OR: [{ name: containsText(text) }, { email: containsText(text) }] } };
+}
+
 /** Anything that reads custom roles and properties: the RLS client or a transaction. */
 type MemberReader = CustomRoleReader & Parameters<typeof findPropertyRefs>[0];
 
@@ -113,33 +120,45 @@ export class MembersService {
     if (query.role) filters.push({ role: query.role });
     if (query.audience) filters.push({ role: AUDIENCE_ROLES[query.audience] });
     if (query.status) filters.push(ACCESS_FILTER[query.status]);
-    if (query.q) {
-      filters.push({
-        user: {
-          OR: [
-            { name: { contains: query.q, mode: 'insensitive' } },
-            { email: { contains: query.q, mode: 'insensitive' } },
-          ],
-        },
-      });
-    }
 
+    const closeSearch = await this.closeMemberSearch(query.q);
     // Through the RLS client: a resident's access status lives in resident_accounts.
-    const where: Prisma.MemberWhereInput = { AND: filters };
     const client = this.tenantPrisma.client;
-    const [members, total] = await Promise.all([
-      client.member.findMany({
-        where,
-        select: MEMBER_SELECT,
-        orderBy: [{ user: { name: 'asc' } }, { id: 'asc' }],
-        skip: (query.page - 1) * query.limit,
-        take: query.limit,
-      }),
-      client.member.count({ where }),
-    ]);
+    const { rows: members, total } = await findExactFirst<Prisma.MemberWhereInput, MemberRecord>(
+      query,
+      {
+        exactWhere: { AND: query.q ? [...filters, memberTextWhere(query.q)] : filters },
+        closeWhere: closeSearch && { AND: [...filters, closeSearch] },
+      },
+      {
+        find: (where, window) =>
+          client.member.findMany({
+            where,
+            select: MEMBER_SELECT,
+            orderBy: [{ user: { name: 'asc' } }, { id: 'asc' }],
+            ...window,
+          }),
+        count: (where) => client.member.count({ where }),
+      },
+    );
 
     const responses = await this.present(client, organizationId, members, await this.propertyScope.resolve());
     return toPaginated(responses, total, query);
+  }
+
+  /**
+   * Members without `q` itself in their name or email, but with every word of it there, in
+   * any order and give or take a typo. Null when `q` as typed is the only match possible.
+   */
+  private async closeMemberSearch(q: string | undefined): Promise<Prisma.MemberWhereInput | null> {
+    const terms = searchTerms(q);
+    const closeIds = await findCloseMembers(this.tenantPrisma, terms);
+    const words = everyTerm(q, (term): Prisma.MemberWhereInput => {
+      const ids = closeIds.get(term);
+      return ids ? { OR: [memberTextWhere(term), { id: { in: ids } }] } : memberTextWhere(term);
+    });
+    if (!q || !words || (terms.length === 1 && closeIds.size === 0)) return null;
+    return { AND: [words, { NOT: memberTextWhere(q) }] };
   }
 
   /** Anyone's limits, read with the members:view permission. Owners and residents always have every property. */

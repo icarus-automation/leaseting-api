@@ -1,6 +1,7 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { AuditAction, AuditTargetType, PricingBasis, Prisma } from '@prisma/client';
 
+import { closeNameQueries } from '../../core/database/close-names.fixture';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
@@ -8,7 +9,9 @@ import { ResidentsService } from './residents.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('ResidentsService', () => {
+  const closeCandidates: { id: string; name: string; email: string | null }[] = [];
   const client = {
+    ...closeNameQueries(() => closeCandidates),
     resident: { create: jest.fn(), findMany: jest.fn(), findFirst: jest.fn(), update: jest.fn(), count: jest.fn() },
     lease: { findFirst: jest.fn() },
     bill: { findMany: jest.fn().mockResolvedValue([]) },
@@ -109,6 +112,39 @@ describe('ResidentsService', () => {
     expect(where.AND).toHaveLength(2);
     expect(JSON.stringify(where.AND[0])).toContain('bello');
     expect(JSON.stringify(where.AND[1])).toContain('6f1c2c64-8a4f-4c1e-9d3e-2b7a0d1e5f10');
+  });
+
+  describe('with a misspelled word', () => {
+    beforeEach(() => {
+      closeCandidates.push(
+        { id: 'resident-close', name: 'Maria Pasiliao', email: null },
+        { id: 'resident-far', name: 'Maria Pascual', email: null },
+      );
+      client.resident.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1);
+      client.resident.findMany
+        .mockResolvedValueOnce([{ ...baseResident, id: 'resident-exact' }])
+        .mockResolvedValueOnce([{ ...baseResident, id: 'resident-close' }]);
+    });
+
+    afterEach(() => {
+      closeCandidates.length = 0;
+    });
+
+    it('lists tenants that match as typed, then the close ones, and counts both', async () => {
+      const { data, meta } = await service.getAllResidents({ page: 1, limit: 10, q: 'pasilao' });
+
+      expect(data.map((resident) => resident.id)).toEqual(['resident-exact', 'resident-close']);
+      expect(meta).toEqual({ total: 2, page: 1, limit: 10, lastPage: 1 });
+    });
+
+    it('reads only close names the caller may see, under the same filters', async () => {
+      await service.getAllResidents({ page: 1, limit: 10, q: 'pasilao', scope: 'archived' });
+
+      const [[exact], [close]] = client.resident.findMany.mock.calls as [{ where: object; take: number }][];
+      expect(exact.where).toMatchObject({ isArchived: true });
+      expect(close).toMatchObject({ where: { isArchived: true }, skip: 0, take: 9 });
+      expect(JSON.stringify(close.where)).toContain('{"id":{"in":["resident-close"]}}');
+    });
   });
 
   it('rejects archiving a tenant with an active lease', async () => {

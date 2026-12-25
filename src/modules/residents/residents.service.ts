@@ -3,11 +3,20 @@ import { AuditAction, AuditTargetType, BillStatus, BillType, PricingBasis, Prism
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { containsText, everyTerm, personNameTerm } from '../../common/utils/text-search.util';
+import {
+  NullableTextMatch,
+  SearchTiers,
+  containsText,
+  findExactFirst,
+  personNameTerm,
+  searchTerms,
+  searchTiers,
+} from '../../common/utils/text-search.util';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
 import { changedFields } from '../audit-events/audit-display';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
+import { findCloseResidents } from '../../core/database/close-names';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -94,8 +103,11 @@ export interface ResidentDetail extends ResidentResponse {
 }
 
 /** A word of the search box: in the tenant's name or email. */
-function residentSearchTerm(term: string): Prisma.ResidentWhereInput {
-  return { OR: [personNameTerm(term), { email: containsText(term) }] };
+function residentSearchTerm(
+  term: string,
+  nullableText: NullableTextMatch = containsText,
+): Prisma.ResidentWhereInput {
+  return { OR: [personNameTerm(term), { email: nullableText(term) }] };
 }
 
 function archivedWhere(scope: ResidentScope | undefined): Prisma.ResidentWhereInput {
@@ -175,35 +187,42 @@ export class ResidentsService {
         })
       : null;
 
-    // Search and property each need an OR, so they sit under AND: spread side
-    // by side, the property's OR would silently replace the search's.
-    const clauses: Prisma.ResidentWhereInput[] = [
-      everyTerm(query.q, residentSearchTerm),
-      query.propertyId
-        ? {
-            OR: [
-              { leases: { some: { unit: { propertyId: query.propertyId }, ...activeLeaseFilter(today) } } },
-              { ownerships: { some: { unit: { propertyId: query.propertyId }, endDate: null } } },
-            ],
-          }
-        : null,
-    ].filter((clause) => clause !== null);
+    const whereFor = (search: Prisma.ResidentWhereInput | null): Prisma.ResidentWhereInput => {
+      // Search and property each need an OR, so they sit under AND: spread side
+      // by side, the property's OR would silently replace the search's.
+      const clauses: Prisma.ResidentWhereInput[] = [
+        search,
+        query.propertyId
+          ? {
+              OR: [
+                { leases: { some: { unit: { propertyId: query.propertyId }, ...activeLeaseFilter(today) } } },
+                { ownerships: { some: { unit: { propertyId: query.propertyId }, endDate: null } } },
+              ],
+            }
+          : null,
+      ].filter((clause) => clause !== null);
 
-    const where: Prisma.ResidentWhereInput = scope.residentWhere({
-      ...archivedWhere(query.scope),
-      ...(clauses.length > 0 && { AND: clauses }),
-      ...(narrowing && { id: { in: residentIdsOwingAtLeast(narrowing, query.balanceMin ?? 0) } }),
-    });
+      return scope.residentWhere({
+        ...archivedWhere(query.scope),
+        ...(clauses.length > 0 && { AND: clauses }),
+        ...(narrowing && { id: { in: residentIdsOwingAtLeast(narrowing, query.balanceMin ?? 0) } }),
+      });
+    };
 
-    const [residents, total] = await Promise.all([
-      this.tenantPrisma.client.resident.findMany({
-        where,
-        orderBy: [{ createdAt: 'desc' }, { lastName: 'asc' }],
-        skip: (query.page - 1) * query.limit,
-        take: query.limit,
-      }),
-      this.tenantPrisma.client.resident.count({ where }),
-    ]);
+    const search = await this.searchResidents(query.q);
+    const { rows: residents, total } = await findExactFirst(
+      query,
+      { exactWhere: whereFor(search.exact), closeWhere: search.close && whereFor(search.close) },
+      {
+        find: (where, window) =>
+          this.tenantPrisma.client.resident.findMany({
+            where,
+            orderBy: [{ createdAt: 'desc' }, { lastName: 'asc' }],
+            ...window,
+          }),
+        count: (where) => this.tenantPrisma.client.resident.count({ where }),
+      },
+    );
 
     const arrears =
       narrowing ??
@@ -462,6 +481,17 @@ export class ResidentsService {
       return updated;
     });
     return this.toResidentResponse(resident);
+  }
+
+  /** Tenants whose name or email has every word, then those a likely typo away. */
+  private async searchResidents(q: string | undefined): Promise<SearchTiers<Prisma.ResidentWhereInput>> {
+    const terms = searchTerms(q);
+    const closeIds = await findCloseResidents(this.tenantPrisma, terms, { withEmail: true });
+    return searchTiers(
+      terms,
+      residentSearchTerm,
+      new Map([...closeIds].map(([term, ids]) => [term, { id: { in: ids } }])),
+    );
   }
 
   private async activeLeasePropertyId(tx: Prisma.TransactionClient, residentId: string): Promise<string | null> {

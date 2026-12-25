@@ -3,7 +3,14 @@ import { AuditAction, AuditTargetType, BillStatus, BillType, PricingBasis, Prism
 
 import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday } from '../../common/utils/date.util';
-import { containsText, everyTerm, personNameTerm } from '../../common/utils/text-search.util';
+import {
+  SearchTiers,
+  containsText,
+  findExactFirst,
+  personNameTerm,
+  searchTerms,
+  searchTiers,
+} from '../../common/utils/text-search.util';
 import { activeLeaseFilter } from './lease-filters.util';
 import {
   LeaseRentCharge,
@@ -12,6 +19,7 @@ import {
 import { isoDay, money, changedFields } from '../audit-events/audit-display';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
+import { findCloseResidents } from '../../core/database/close-names';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
@@ -159,7 +167,11 @@ function leaseSearchTerm(term: string): Prisma.LeaseWhereInput {
   return { OR: [{ resident: personNameTerm(term) }, { unit: { unitNo: containsText(term) } }] };
 }
 
-function buildLeaseWhere(query: FilterLeasesDTO, today: Date): Prisma.LeaseWhereInput {
+function buildLeaseWhere(
+  query: FilterLeasesDTO,
+  today: Date,
+  search: Prisma.LeaseWhereInput | null,
+): Prisma.LeaseWhereInput {
   const conditions: Prisma.LeaseWhereInput[] = [];
   if (query.active === true) conditions.push(activeLeaseFilter(today));
   if (query.active === false) conditions.push({ NOT: activeLeaseFilter(today) });
@@ -168,7 +180,6 @@ function buildLeaseWhere(query: FilterLeasesDTO, today: Date): Prisma.LeaseWhere
   if (Object.keys(endDate).length > 0) conditions.push(endDate);
 
   // Under AND: a unit number search would otherwise collide with the property filter's `unit`.
-  const search = everyTerm(query.q, leaseSearchTerm);
   if (search) conditions.push(search);
 
   return {
@@ -272,24 +283,41 @@ export class LeasesService {
   ): Promise<PaginatedResponse<LeaseListRow>> {
     const scope = await this.propertyScope.resolve();
     if (query.propertyId) scope.assertIncludes(query.propertyId);
-    const where = scope.leaseWhere(buildLeaseWhere(query, dateOnlyToday()));
+    const today = dateOnlyToday();
+    const whereFor = (search: Prisma.LeaseWhereInput | null) => scope.leaseWhere(buildLeaseWhere(query, today, search));
 
-    const [leases, total] = await Promise.all([
-      this.tenantPrisma.client.lease.findMany({
-        where,
-        orderBy: { startDate: 'desc' },
-        skip: (query.page - 1) * query.limit,
-        take: query.limit,
-        include: { ...leaseRelationsSelect, depositLedger: { select: { heldBalance: true } } },
-      }),
-      this.tenantPrisma.client.lease.count({ where }),
-    ]);
+    const search = await this.searchLeases(query.q);
+    const { rows: leases, total } = await findExactFirst(
+      query,
+      { exactWhere: whereFor(search.exact), closeWhere: search.close && whereFor(search.close) },
+      {
+        find: (where, window) =>
+          this.tenantPrisma.client.lease.findMany({
+            where,
+            orderBy: { startDate: 'desc' },
+            ...window,
+            include: { ...leaseRelationsSelect, depositLedger: { select: { heldBalance: true } } },
+          }),
+        count: (where) => this.tenantPrisma.client.lease.count({ where }),
+      },
+    );
 
     const rows = leases.map(({ depositLedger, ...lease }) => ({
       ...withValidatedRentCharges(lease),
       heldDeposit: canViewDeposits ? (depositLedger?.heldBalance ?? new Prisma.Decimal(0)).toFixed(2) : null,
     }));
     return toPaginated(rows, total, query);
+  }
+
+  /** Leases whose tenant or unit has every word, then those whose tenant's name is a likely typo away. */
+  private async searchLeases(q: string | undefined): Promise<SearchTiers<Prisma.LeaseWhereInput>> {
+    const terms = searchTerms(q);
+    const closeIds = await findCloseResidents(this.tenantPrisma, terms);
+    return searchTiers(
+      terms,
+      leaseSearchTerm,
+      new Map([...closeIds].map(([term, ids]) => [term, { residentId: { in: ids } }])),
+    );
   }
 
   /** The held deposit and unpaid bills the End lease confirmation mentions. */

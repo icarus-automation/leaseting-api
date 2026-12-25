@@ -3,6 +3,7 @@ import { BillStatus, BillType, PricingBasis, Prisma } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
+import { closeNameQueries } from '../../core/database/close-names.fixture';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
@@ -11,7 +12,10 @@ import { CancelBillDTO } from './dto/cancel-bill.dto';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
 describe('BillsService', () => {
+  const closeCandidates: { id: string; name: string; email: string | null }[] = [];
   const client = {
+    ...closeNameQueries(() => closeCandidates),
+    resident: { findFirst: jest.fn() },
     lease: { findFirst: jest.fn() },
     unitOwnership: { findFirst: jest.fn() },
     bill: {
@@ -22,6 +26,7 @@ describe('BillsService', () => {
       findFirstOrThrow: jest.fn(),
       findMany: jest.fn(),
       count: jest.fn(),
+      groupBy: jest.fn().mockResolvedValue([]),
       update: jest.fn(),
       updateMany: jest.fn(),
     },
@@ -97,6 +102,44 @@ describe('BillsService', () => {
         { ownership: { unit: { propertyId: 'property-1' } } },
       ]);
       expect(JSON.stringify(where.AND)).toContain('santos');
+    });
+
+    describe('with a misspelled word', () => {
+      /** The clause that only the close tier has, or null when the search ran one tier. */
+      const closeClause = async (q: string) => {
+        client.bill.findMany.mockClear();
+        client.bill.count.mockResolvedValue(1);
+        await service.getAllBills({ page: 1, limit: 10, q });
+        const [, close] = client.bill.findMany.mock.calls as [{ where: Prisma.BillWhereInput }][];
+        return close ? JSON.stringify(close[0].where.AND) : null;
+      };
+
+      afterEach(() => {
+        closeCandidates.length = 0;
+        client.bill.groupBy.mockResolvedValue([]);
+        client.resident.findFirst.mockReset();
+      });
+
+      it('adds the bills of tenants a likely typo away', async () => {
+        closeCandidates.push({ id: 'resident-1', name: 'Maria Pasiliao', email: null });
+
+        expect(await closeClause('pasilao')).toContain('{"residentId":{"in":["resident-1"]}}');
+      });
+
+      it('tries the word as a label only when no tenant has a name like it', async () => {
+        client.bill.groupBy.mockResolvedValue([{ chargeName: 'Aircon cleaning' }, { chargeName: 'Late fee' }]);
+        expect(await closeClause('claening')).toContain('{"chargeName":{"in":["Aircon cleaning"]}}');
+        expect(await closeClause('watr')).toContain('{"chargeName":null,"type":{"in":["WATER"]}}');
+
+        client.resident.findFirst.mockResolvedValue({ id: 'resident-walter' });
+        expect(await closeClause('walter')).toBeNull();
+      });
+
+      it("does not take a bill type's name for a misspelled tenant", async () => {
+        closeCandidates.push({ id: 'resident-renz', name: 'Renz Lim', email: null });
+
+        expect(await closeClause('rent')).toBeNull();
+      });
     });
   });
 

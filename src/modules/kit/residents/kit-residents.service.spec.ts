@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, HttpException } from '@nestjs/
 
 import { PropertyScope } from '../../../core/auth/property-scope';
 import { limitedTo, propertyScopeServiceFor } from '../../../core/auth/property-scope.fixture';
+import { closeNameQueries } from '../../../core/database/close-names.fixture';
 import { type Row, delegate } from '../../../core/database/in-memory-where.fixture';
 import type { TenantPrismaService } from '../../../core/database/tenant-prisma.service';
 import { KIT_MENTION_ERROR_CODES, KitResidentsService } from './kit-residents.service';
@@ -84,7 +85,14 @@ const residents: Row[] = [
 ];
 
 function serviceFor(scope: PropertyScope = PropertyScope.ALL): KitResidentsService {
-  const tenantPrisma = { client: { resident: delegate(() => residents) }, organizationId: ORG };
+  const names = () =>
+    residents
+      .filter((row) => row.organizationId === ORG)
+      .map((row) => ({ id: row.id as string, name: `${String(row.firstName)} ${String(row.lastName)}`, email: null }));
+  const tenantPrisma = {
+    client: { ...closeNameQueries(names), resident: delegate(() => residents) },
+    organizationId: ORG,
+  };
   return new KitResidentsService(tenantPrisma as unknown as TenantPrismaService, propertyScopeServiceFor(scope));
 }
 
@@ -174,6 +182,25 @@ describe('KitResidentsService.searchMentionableResidents', () => {
     const found = await serviceFor().searchMentionableResidents('santos');
     expect(found.map((tenant) => tenant.id)).not.toContain(IDS.formerPedro);
     expect(found.map((tenant) => tenant.id)).not.toContain(IDS.foreignMaria);
+  });
+
+  it.each([
+    ['a missing letter', 'mendza', [IDS.joy]],
+    ['two letters swapped', 'reyse', [IDS.formerAna]],
+    ['a typo in one of two words', 'joy mendosa', [IDS.joy]],
+    ['a typo and a unit number', 'satnos 102', [IDS.brickstoneMaria]],
+    ['a word that is close to no one', 'zzzzzz', []],
+  ])('finds a tenant from %s', async (_, search, ids) => {
+    const found = await serviceFor().searchMentionableResidents(search);
+    expect(found.map((tenant) => tenant.id)).toEqual(ids);
+  });
+
+  it('never offers an archived, foreign or out-of-scope tenant for a misspelled name', async () => {
+    const everywhere = await serviceFor().searchMentionableResidents('sntos');
+    expect(everywhere.map((tenant) => tenant.id)).toEqual([IDS.brickstoneMaria, IDS.lakeviewMaria]);
+
+    const limited = await serviceFor(limitedTo(BRICKSTONE.id)).searchMentionableResidents('sntos');
+    expect(limited.map((tenant) => tenant.id)).toEqual([IDS.brickstoneMaria]);
   });
 
   it('keeps a property-limited member to their own properties', async () => {

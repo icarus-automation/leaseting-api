@@ -1,7 +1,9 @@
 import { Prisma } from '@prisma/client';
 
 import { dateOnlyToday } from '../../../common/utils/date.util';
+import { searchTiers } from '../../../common/utils/text-search.util';
 import type { PropertyScope } from '../../../core/auth/property-scope';
+import { findCloseResidents } from '../../../core/database/close-names';
 import type { TenantClient } from '../../../core/database/tenant-context';
 import { fullName } from '../../reports/report-format.util';
 import { nameTerms, nameWhere } from '../data/dataset-search.util';
@@ -56,7 +58,8 @@ const UNIT_SELECT = { unitNo: true, property: { select: { name: true } } } as co
  * upcoming tenants only. A search lists those first, then the rest it matches:
  * former tenants and newcomers with no unit yet, each labeled by `status`.
  * Archived tenants never appear. Each search word must match the first name,
- * the last name, or the start of a unit number on one of their leases.
+ * the last name, or the start of a unit number on one of their leases. Tenants whose
+ * name is only a likely typo away fill the places those leave, in the same order.
  */
 export async function searchMentionableResidents(
   lookup: ResidentLookup,
@@ -67,19 +70,31 @@ export async function searchMentionableResidents(
   const terms = nameTerms(search ?? '');
   const today = dateOnlyToday();
   const staying = stayingWhere(propertyScope, today);
-  const matching = terms.map((term) => pickerTermWhere(term, propertyScope));
-  const find = (standing: Prisma.ResidentWhereInput, take: number) =>
-    client.resident.findMany({
-      where: propertyScope.residentWhere({ organizationId, isArchived: false, AND: [standing, ...matching] }),
+  const find = async (matching: Prisma.ResidentWhereInput, isStaying: boolean, take: number) => {
+    const standing = isStaying ? staying : { NOT: staying };
+    const residents = await client.resident.findMany({
+      where: propertyScope.residentWhere({ organizationId, isArchived: false, AND: [standing, matching] }),
       orderBy: ORDER_BY_NAME,
       take,
       select: residentSelect(propertyScope),
     });
+    return residents.map((resident) => toMentionable(resident, isStaying, today));
+  };
+  if (terms.length === 0) return find({}, true, limit);
 
-  const current = (await find(staying, limit)).map((resident) => toMentionable(resident, true, today));
-  if (terms.length === 0 || current.length >= limit) return current;
-  const others = await find({ NOT: staying }, limit - current.length);
-  return [...current, ...others.map((resident) => toMentionable(resident, false, today))];
+  const closeIds = await findCloseResidents(lookup, terms);
+  const { exact, close } = searchTiers<Prisma.ResidentWhereInput>(
+    terms,
+    (term) => pickerTermWhere(term, propertyScope),
+    new Map([...closeIds].map(([term, ids]) => [term, { id: { in: ids } }])),
+  );
+  const found: MentionableResident[] = [];
+  for (const matching of [exact, close]) {
+    for (const isStaying of [true, false]) {
+      if (matching && found.length < limit) found.push(...(await find(matching, isStaying, limit - found.length)));
+    }
+  }
+  return found;
 }
 
 /**
