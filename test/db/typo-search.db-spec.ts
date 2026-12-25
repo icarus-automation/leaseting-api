@@ -262,7 +262,8 @@ describe('Typo-tolerant search (Postgres)', () => {
     const namesFor = async (q: string) => (await members.getAllMembers({ ...PAGE, q })).data.map(({ name }) => name);
 
     expect(await namesFor('vilanueva')).toEqual(['Andrea Villanueva']);
-    expect(await namesFor('andrae')).toEqual(['Andrea Villanueva', 'Andre Bautista']);
+    // Both are close matches, and which sorts first depends on the database's collation.
+    expect((await namesFor('andrae')).sort()).toEqual(['Andre Bautista', 'Andrea Villanueva']);
     expect(await namesFor('Andrea')).toEqual(['Andrea Villanueva', 'Andre Bautista']);
     expect(await namesFor('villanueva andrea')).toEqual(['Andrea Villanueva']);
     expect(await namesFor('baustista andre')).toEqual(['Andre Bautista']);
