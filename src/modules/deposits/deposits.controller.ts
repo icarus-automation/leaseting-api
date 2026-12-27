@@ -4,6 +4,7 @@ import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { toAuditActor } from '../members/member-records';
+import { ChangesBriefRecords } from '../morning-briefs/schedule/changes-brief-records.decorator';
 import { DepositTransactionsReport, DepositTransactionsService } from './deposit-transactions.service';
 import { DepositsHeldReport, DepositsHeldService } from './deposits-held.service';
 import { DepositsService, LeaseDepositResponse, ResidentLeaseDeposit } from './deposits.service';
@@ -17,6 +18,7 @@ import { RefundDepositDTO } from './dto/refund-deposit.dto';
  * POST /leases/:leaseId/deposit/charges (bills) and paid like any bill.
  */
 @Controller()
+@ChangesBriefRecords()
 export class DepositsController {
   constructor(
     private readonly depositsService: DepositsService,

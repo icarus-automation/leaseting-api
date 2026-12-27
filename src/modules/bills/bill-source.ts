@@ -50,6 +50,15 @@ export function billSourceUnit<U>(bill: {
   throw new InternalServerErrorException('This bill has no billing source');
 }
 
+/**
+ * Joins the unit `u` behind a bill's source in raw SQL. The bill, or a row that carries its
+ * `lease_id` and `ownership_id`, is aliased `b`.
+ */
+export const BILL_SOURCE_UNIT_JOIN_SQL = Prisma.sql`
+  LEFT JOIN leases ON leases.id = b.lease_id
+  LEFT JOIN unit_ownerships ON unit_ownerships.id = b.ownership_id
+  JOIN units u ON u.id = COALESCE(leases.unit_id, unit_ownerships.unit_id)`;
+
 /** Bills whose source's unit matches `unit`, such as `{ propertyId }`. */
 export function billSourceUnitWhere(unit: Prisma.UnitWhereInput): Prisma.BillWhereInput {
   return { OR: [{ lease: { unit } }, { ownership: { unit } }] };

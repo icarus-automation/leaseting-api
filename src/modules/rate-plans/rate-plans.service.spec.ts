@@ -66,11 +66,13 @@ describe('RatePlansService', () => {
     ],
     durationTiers: [],
     overtimeAmounts: [],
-    _count: { parkingSessions: 0, defaultForParkingRules: 0 },
+    _count: { defaultForParkingRules: 0 },
   };
 
   beforeEach(() => {
     jest.clearAllMocks();
+    // No plan has priced a stay, unless a test says otherwise.
+    client.ratePlan.findMany.mockResolvedValue([]);
     txMock = {
       ratePlan: {
         update: client.ratePlan.update,
@@ -344,7 +346,7 @@ describe('RatePlansService', () => {
   });
 
   describe('deleting for good', () => {
-    const plan = (count: { parkingSessions: number; defaultForParkingRules: number }) => ({
+    const plan = (count: { defaultForParkingRules: number }) => ({
       id: 'plan-1',
       name: 'Hourly',
       isArchived: true,
@@ -352,7 +354,7 @@ describe('RatePlansService', () => {
     });
 
     it('deletes a plan no stay used, and records it', async () => {
-      client.ratePlan.findFirst.mockResolvedValue(plan({ parkingSessions: 0, defaultForParkingRules: 0 }));
+      client.ratePlan.findFirst.mockResolvedValue(plan({ defaultForParkingRules: 0 }));
 
       await expect(service.deleteRatePlan('plan-1')).resolves.toEqual({ id: 'plan-1' });
       expect(txMock.ratePlan.delete).toHaveBeenCalledWith({ where: { id: 'plan-1' } });
@@ -367,23 +369,32 @@ describe('RatePlansService', () => {
     });
 
     it('refuses a plan that priced a stay, or the gate default, and offers archiving', async () => {
-      client.ratePlan.findFirst.mockResolvedValue(plan({ parkingSessions: 4, defaultForParkingRules: 0 }));
+      client.ratePlan.findFirst.mockResolvedValue(plan({ defaultForParkingRules: 0 }));
+      client.ratePlan.findMany.mockResolvedValue([{ id: 'plan-1' }]);
       await expect(service.deleteRatePlan('plan-1')).rejects.toThrow(
         'Hourly has priced parking stays, so it can only be archived.',
       );
 
-      client.ratePlan.findFirst.mockResolvedValue(plan({ parkingSessions: 0, defaultForParkingRules: 1 }));
+      client.ratePlan.findMany.mockResolvedValue([]);
+      client.ratePlan.findFirst.mockResolvedValue(plan({ defaultForParkingRules: 1 }));
       await expect(service.deleteRatePlan('plan-1')).rejects.toBeInstanceOf(ConflictException);
       expect(txMock.ratePlan.delete).not.toHaveBeenCalled();
     });
 
-    it('says a used plan is not deletable', () => {
-      const used = service.toRatePlanResponse({
-        ...createdPlan,
-        _count: { parkingSessions: 1, defaultForParkingRules: 0 },
-      } as never);
+    it('says a plan that priced a stay is not deletable, and never counts the stays', async () => {
+      const spare = { ...createdPlan, id: 'plan-2', name: 'Spare' };
+      client.ratePlan.findMany.mockImplementation(({ where }: { where?: { parkingSessions?: unknown } } = {}) =>
+        Promise.resolve(where?.parkingSessions ? [{ id: 'plan-1' }] : [createdPlan, spare]),
+      );
 
-      expect(used.deletable).toBe(false);
+      const plans = await service.getAllRatePlans();
+
+      expect(Object.fromEntries(plans.map((row) => [row.name, row.deletable]))).toEqual({ Hourly: false, Spare: true });
+      expect(client.ratePlan.findMany).toHaveBeenCalledWith({
+        where: { parkingSessions: { some: {} } },
+        select: { id: true },
+      });
+      expect(JSON.stringify(client.ratePlan.findMany.mock.calls)).not.toContain('"parkingSessions":true');
     });
   });
 });

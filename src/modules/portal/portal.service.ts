@@ -34,6 +34,12 @@ import {
 } from '../payment-submissions/payment-submissions.service';
 import { PortalPrivacyStatus, PrivacyConsentsService } from '../privacy/privacy-consents.service';
 import { PortalDepositsResponse, readPortalDeposits } from '../deposits/portal-deposits';
+import {
+  PortalPaymentReceipt,
+  RECEIPT_BILL_SELECT,
+  RECEIPT_ORGANIZATION_SELECT,
+  toPaymentReceipt,
+} from './receipts/payment-receipt';
 import { FilterPortalBillsDTO } from './dto/filter-portal-bills.dto';
 import { PortalAccountContext } from './portal-session.service';
 
@@ -89,12 +95,14 @@ export interface PortalParkingPassResponse {
   openBills: { id: string; amount: string; balance: string; dueDate: string }[];
 }
 
-/** Latest confirmed payment date. Null when the bill has no confirmed payment. */
 /** A confirmed payment in the tenant's history, with the bill it paid as the tenant knows it. */
 export type PortalPaymentResponse = PaymentResponse & {
   bill: { id: string; type: string; chargeName: string | null; label: string; isDeposit: boolean };
 };
 
+export type PortalPaymentDetailResponse = PortalPaymentResponse & { receipt: PortalPaymentReceipt };
+
+/** Latest confirmed payment date. Null when the bill has no confirmed payment. */
 export function latestConfirmedPaidOn(payments: { paidOn: Date }[]): Date | null {
   return payments.reduce<Date | null>((latest, payment) => {
     if (!latest || payment.paidOn > latest) return payment.paidOn;
@@ -466,13 +474,27 @@ export class PortalService {
     }));
   }
 
-  async getPayment(ctx: PortalAccountContext, id: string): Promise<PaymentResponse> {
-    const payment = await this.tenantPrisma.client.payment.findFirst({
-      where: { id, bill: { residentId: ctx.residentId }, voidedAt: null },
-      include: PAYMENT_DESTINATION_INCLUDE,
-    });
-    if (!payment) throw new NotFoundException('Payment not found');
-    return toPaymentResponse(payment);
+  /** One confirmed payment with everything its acknowledgement receipt shows. A voided payment has no receipt. */
+  async getPayment(ctx: PortalAccountContext, id: string): Promise<PortalPaymentDetailResponse> {
+    const [row, organization] = await Promise.all([
+      this.tenantPrisma.client.payment.findFirst({
+        where: { id, bill: { residentId: ctx.residentId }, voidedAt: null },
+        include: { ...PAYMENT_DESTINATION_INCLUDE, bill: { select: RECEIPT_BILL_SELECT } },
+      }),
+      this.prisma.organization.findUnique({
+        where: { id: ctx.organizationId },
+        select: RECEIPT_ORGANIZATION_SELECT,
+      }),
+    ]);
+    if (!row) throw new NotFoundException('Payment not found');
+    if (!organization) throw new NotFoundException('Organization not found');
+
+    const { bill, ...payment } = row;
+    return {
+      ...toPaymentResponse(payment),
+      bill: { id: bill.id, type: bill.type, isDeposit: bill.isDeposit, ...billDisplay(bill) },
+      receipt: toPaymentReceipt(organization, bill),
+    };
   }
 
   async createSubmission(

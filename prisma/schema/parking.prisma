@@ -294,6 +294,9 @@ model ParkingSession {
   // Date-range reads on the Parking overview: peak hours by entry and exit, revenue trends by exit.
   @@index([organizationId, entryAt])
   @@index([organizationId, exitAt])
+  // The activity log on the Parking overview, latest change first.
+  @@index([organizationId, updatedAt])
+  // Open stays and voided stays each have a partial index in prisma/rls/tenant-policies.sql.
   @@index([entryShiftId])
   @@index([exitShiftId])
   @@index([vehicleTypeId])

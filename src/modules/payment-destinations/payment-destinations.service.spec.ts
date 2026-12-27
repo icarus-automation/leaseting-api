@@ -18,6 +18,11 @@ import { CreatePaymentDestinationDTO } from './dto/create-payment-destination.dt
 import { UpdatePaymentDestinationDTO } from './dto/update-payment-destination.dto';
 import { DESTINATION_FIELD_ERRORS } from './payment-method.rules';
 
+// optimize-qr-image.spec.ts covers the image work.
+jest.mock('../../core/media/optimize-qr-image', () => ({
+  optimizeQrImage: jest.fn((file: Express.Multer.File) => Promise.resolve({ ...file, size: 1 })),
+}));
+
 describe('PaymentDestinationsService', () => {
   const client = {
     paymentDestination: { findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
@@ -183,6 +188,8 @@ describe('PaymentDestinationsService', () => {
         walletAddress: 'TQ5n8Lxk',
         qrImageKey: 'payment-destination-qr/new.png',
       });
+      // The optimized file, not the upload as it came.
+      expect(storage.uploadObject).toHaveBeenCalledWith({ ...qr, size: 1 }, 'payment-destination-qr');
     });
 
     it('rejects crypto without a network before uploading the QR', async () => {

@@ -53,6 +53,12 @@ model Property {
   lateFeeGraceDays          Int?          @map("late_fee_grace_days")
   lateFeeFixedAmount        Decimal?      @map("late_fee_fixed_amount") @db.Decimal(12, 2)
   lateFeePercentRate        Decimal?      @map("late_fee_percent_rate") @db.Decimal(5, 4)
+  // Who tenants of this property contact, shown in Residence Care. Blank fields
+  // leave the organization's office details as the only contact.
+  contactName               String?       @map("contact_name")
+  contactPhone              String?       @map("contact_phone")
+  contactEmail              String?       @map("contact_email")
+  officeHours               String?       @map("office_hours")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -70,6 +76,7 @@ model Property {
   parkingPassPrices   ParkingPassPrice[]
   parkingPasses       ParkingPass[]
   morningBriefs       MorningBrief[]
+  announcements       Announcement[]
 
   @@unique([organizationId, name])
   @@index([organizationId])
@@ -124,6 +131,7 @@ model Unit {
   ownerships          UnitOwnership[]
   onboardings         ResidentOnboarding[]
   maintenanceRequests MaintenanceRequest[]
+  announcements       AnnouncementUnit[]
 
   @@unique([propertyId, unitNo])
   @@index([organizationId])

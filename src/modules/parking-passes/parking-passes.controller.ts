@@ -3,11 +3,13 @@ import { REQUEST } from '@nestjs/core';
 import { Session } from '@thallesp/nestjs-better-auth';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 
+import type { PaginatedResponse } from '../../common/responses/paginated-api.response';
 import { AccessContextService } from '../../core/auth/access-context.service';
 import type { RequestWithSession } from '../../core/auth/access-context.service';
 import { AllowAudience } from '../../core/auth/allow-audience.decorator';
 import { RequireAnyPermission, RequirePermission } from '../../core/auth/require-permission.decorator';
 import type { PaymentDestinationChoice } from '../payment-destinations/payment-destinations.service';
+import { ChangesBriefRecords } from '../morning-briefs/schedule/changes-brief-records.decorator';
 import { ChangeParkingPassPlateDTO } from './dto/change-parking-pass-plate.dto';
 import { CheckParkingPassDTO, FilterParkingPassesDTO } from './dto/filter-parking-passes.dto';
 import { EndParkingPassDTO } from './dto/end-parking-pass.dto';
@@ -22,6 +24,7 @@ import {
   ParkingPassCardResponse,
   ParkingPassPricesResponse,
   ParkingPassRefundResponse,
+  ParkingPassListItemResponse,
   ParkingPassResponse,
   ParkingPassesService,
   PassActor,
@@ -30,6 +33,7 @@ import {
 } from './parking-passes.service';
 
 @Controller('parking-passes')
+@ChangesBriefRecords()
 export class ParkingPassesController {
   constructor(
     @Inject(REQUEST) private readonly request: RequestWithSession,
@@ -92,8 +96,10 @@ export class ParkingPassesController {
 
   @Get()
   @RequirePermission('parking:view')
-  async getParkingPasses(@Query() query: FilterParkingPassesDTO): Promise<ParkingPassResponse[]> {
-    return this.passes.getParkingPasses(query);
+  async getParkingPasses(
+    @Query() query: FilterParkingPassesDTO,
+  ): Promise<ParkingPassResponse[] | PaginatedResponse<ParkingPassListItemResponse>> {
+    return query.page ? this.passes.getParkingPassPage(query, query.page) : this.passes.getParkingPasses(query);
   }
 
   @Get(':id')

@@ -80,7 +80,7 @@ describe('PermissionGuard', () => {
   };
 
   const actAs = (role: string | null) =>
-    prisma.member.findFirst.mockResolvedValue(role ? { role } : null);
+    prisma.member.findFirst.mockResolvedValue(role ? { role, status: 'ACTIVE' } : null);
 
   beforeEach(() => jest.clearAllMocks());
 
@@ -148,7 +148,7 @@ describe('PermissionGuard', () => {
 
     /** Custom role rows in memory, honoring the organization and role filters. */
     const actAsCustomRole = (statement: Record<string, string[]>, roleOrganizationId = 'org-1') => {
-      prisma.member.findFirst.mockResolvedValue({ role: CUSTOM_ROLE_ID, organizationId: 'org-1' });
+      prisma.member.findFirst.mockResolvedValue({ status: 'ACTIVE', role: CUSTOM_ROLE_ID, organizationId: 'org-1' });
       prisma.organizationRole.findMany.mockImplementation(
         ({ where }: { where: { organizationId: string; role: { in: string[] } } }) =>
           Promise.resolve(

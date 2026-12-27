@@ -4,12 +4,14 @@ import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { toAuditActor } from '../members/member-records';
+import { ChangesBriefRecords } from '../morning-briefs/schedule/changes-brief-records.decorator';
 import { CreateUnitDTO } from './dto/create-unit.dto';
 import { FilterUnitsDTO } from './dto/filter-units.dto';
 import { UpdateUnitDTO } from './dto/update-unit.dto';
 import { UnitDetail, UnitPickerItem, UnitResponse, UnitsService } from './units.service';
 
 @Controller()
+@ChangesBriefRecords()
 export class UnitsController {
   constructor(private readonly unitsService: UnitsService) {}
 

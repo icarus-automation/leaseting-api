@@ -1,8 +1,9 @@
 import { Prisma, SmsLogOrigin, SmsLogStatus } from '@prisma/client';
 
 import {
-  DelinquencyBill,
   ReminderLog,
+  RemindedBill,
+  ResidentStanding,
   buildEffectiveness,
   buildProfiles,
   stageLabel,
@@ -10,32 +11,41 @@ import {
 } from './delinquency.util';
 
 const utc = (iso: string): Date => new Date(`${iso}T00:00:00Z`);
-const ASOF = utc('2026-11-30');
 
 let sequence = 0;
 
-const bill = (overrides: Partial<DelinquencyBill> = {}): DelinquencyBill => {
-  sequence += 1;
-  return {
-    billId: `bill-${sequence}`,
-    residentId: 't1',
-    residentName: 'Ana Reyes',
-    contactNo: '09171234567',
-    unitLabel: 'Unit 3B · Sunrise Tower',
-    billLabel: 'Rent — November 2026',
-    dueDate: utc('2026-11-05'),
-    amount: new Prisma.Decimal('10000.00'),
-    payments: [],
-    ...overrides,
-  };
-};
+/** A tenant with nothing late and nothing owed. */
+const standing = (overrides: Partial<ResidentStanding> = {}): ResidentStanding => ({
+  residentId: 't1',
+  residentName: 'Ana Reyes',
+  contactNo: '09171234567',
+  units: ['Unit 3B · Sunrise Tower'],
+  onTimeCount: 0,
+  settledLateCount: 0,
+  settledLateDays: 0,
+  maxDaysLate: 0,
+  openOverdueCount: 0,
+  openOverdueAmount: new Prisma.Decimal(0),
+  oldestDaysOverdue: 0,
+  chaseBillId: null,
+  ...overrides,
+});
 
-const settled = (dueDate: string, paidOn: string, overrides: Partial<DelinquencyBill> = {}) =>
-  bill({
-    dueDate: utc(dueDate),
-    payments: [{ amount: new Prisma.Decimal('10000.00'), paidOn: utc(paidOn) }],
+/** A tenant who owes one bill, this many days after it was due. */
+const owing = (oldestDaysOverdue: number, overrides: Partial<ResidentStanding> = {}): ResidentStanding =>
+  standing({
+    openOverdueCount: 1,
+    openOverdueAmount: new Prisma.Decimal('10000.00'),
+    oldestDaysOverdue,
+    chaseBillId: 'bill-x',
     ...overrides,
   });
+
+/** A tenant who has paid this many bills late, 15 days each, and owes nothing. */
+const paidLate = (settledLateCount: number, overrides: Partial<ResidentStanding> = {}): ResidentStanding =>
+  standing({ settledLateCount, settledLateDays: settledLateCount * 15, maxDaysLate: 15, ...overrides });
+
+const paid = (billId: string, ...days: string[]): RemindedBill => ({ billId, paidOn: days.map(utc) });
 
 const log = (overrides: Partial<ReminderLog> = {}): ReminderLog => {
   sequence += 1;
@@ -82,164 +92,75 @@ describe('delinquency.util', () => {
 
   describe('buildProfiles', () => {
     it('leaves a tenant who always pays on time off the list', () => {
-      const profiles = buildProfiles(
-        [settled('2026-09-05', '2026-09-04'), settled('2026-10-05', '2026-10-05')],
-        [],
-        ASOF,
-      );
-
-      expect(profiles).toEqual([]);
+      expect(buildProfiles([standing({ onTimeCount: 2 })], [])).toEqual([]);
     });
 
     it('treats a single late payment as a slip, not a pattern', () => {
-      const profiles = buildProfiles([settled('2026-09-05', '2026-09-20'), settled('2026-10-05', '2026-10-01')], [], ASOF);
-
-      expect(profiles).toEqual([]);
+      expect(buildProfiles([paidLate(1, { onTimeCount: 1 })], [])).toEqual([]);
     });
 
     it('lists a tenant once they have been late twice', () => {
-      const profiles = buildProfiles(
-        [settled('2026-09-05', '2026-09-20'), settled('2026-10-05', '2026-10-12')],
-        [],
-        ASOF,
-      );
+      const [profile] = buildProfiles([paidLate(2, { onTimeCount: 1 })], []);
 
-      expect(profiles).toHaveLength(1);
-      expect(profiles[0].lateCount).toBe(2);
-      expect(profiles[0].tier).toBe('watch');
+      expect(profile).toMatchObject({ lateCount: 2, onTimeCount: 1, billsConsidered: 3, tier: 'watch' });
     });
 
     it('lists anyone carrying an overdue balance even without a history', () => {
-      const profiles = buildProfiles([bill({ dueDate: utc('2026-11-20') })], [], ASOF);
+      const [profile] = buildProfiles([owing(10)], []);
 
-      expect(profiles).toHaveLength(1);
-      expect(profiles[0].openOverdueCount).toBe(1);
-      expect(profiles[0].openOverdueAmount).toBe('10000.00');
-      expect(profiles[0].oldestDaysOverdue).toBe(10);
+      expect(profile).toMatchObject({
+        openOverdueCount: 1,
+        openOverdueAmount: '10000.00',
+        oldestDaysOverdue: 10,
+        chaseBillId: 'bill-x',
+      });
     });
 
     it('averages lateness over settled bills only, ignoring the open one', () => {
-      const profiles = buildProfiles(
-        [
-          settled('2026-08-05', '2026-08-15'),
-          settled('2026-09-05', '2026-09-25'),
-          bill({ dueDate: utc('2026-01-05') }),
-        ],
-        [],
-        ASOF,
-      );
+      const [profile] = buildProfiles([owing(329, { settledLateCount: 3, settledLateDays: 32, maxDaysLate: 20 })], []);
 
-      expect(profiles[0].avgDaysLate).toBe(15);
-      expect(profiles[0].maxDaysLate).toBe(20);
-      expect(profiles[0].lateCount).toBe(3);
+      expect(profile).toMatchObject({ avgDaysLate: 10.7, maxDaysLate: 20, lateCount: 4 });
     });
 
     it('reports no average when nothing late has actually settled yet', () => {
-      const profiles = buildProfiles([bill({ dueDate: utc('2026-11-01') })], [], ASOF);
+      const [profile] = buildProfiles([owing(29)], []);
 
-      expect(profiles[0].avgDaysLate).toBeNull();
-      expect(profiles[0].maxDaysLate).toBe(0);
-    });
-
-    it('counts a part-paid bill as still overdue for the remainder', () => {
-      const profiles = buildProfiles(
-        [
-          bill({
-            dueDate: utc('2026-10-05'),
-            amount: new Prisma.Decimal('10000.00'),
-            payments: [{ amount: new Prisma.Decimal('4000.00'), paidOn: utc('2026-10-10') }],
-          }),
-        ],
-        [],
-        ASOF,
-      );
-
-      expect(profiles[0].openOverdueAmount).toBe('6000.00');
-      expect(profiles[0].openOverdueCount).toBe(1);
+      expect(profile).toMatchObject({ avgDaysLate: null, maxDaysLate: 0 });
     });
 
     it('escalates to critical once the oldest debt passes two months', () => {
-      const profiles = buildProfiles([bill({ dueDate: utc('2026-09-01') })], [], ASOF);
-
-      expect(profiles[0].oldestDaysOverdue).toBe(90);
-      expect(profiles[0].tier).toBe('critical');
+      expect(buildProfiles([owing(90)], [])[0].tier).toBe('critical');
     });
 
     it('escalates to chronic on repeat lateness alone', () => {
-      const profiles = buildProfiles(
-        [
-          settled('2026-07-05', '2026-07-20'),
-          settled('2026-08-05', '2026-08-20'),
-          settled('2026-09-05', '2026-09-20'),
-        ],
-        [],
-        ASOF,
-      );
-
-      expect(profiles[0].tier).toBe('chronic');
-      expect(profiles[0].openOverdueCount).toBe(0);
+      expect(buildProfiles([paidLate(3)], [])[0]).toMatchObject({ tier: 'chronic', openOverdueCount: 0 });
     });
 
     it('does not call a settled repeat offender critical', () => {
-      const profiles = buildProfiles(
-        [
-          settled('2026-03-05', '2026-03-25'),
-          settled('2026-04-05', '2026-04-25'),
-          settled('2026-05-05', '2026-05-25'),
-          settled('2026-06-05', '2026-06-25'),
-          settled('2026-07-05', '2026-07-25'),
-          settled('2026-08-05', '2026-08-25'),
-        ],
-        [],
-        ASOF,
-      );
-
-      expect(profiles[0].lateCount).toBe(6);
-      expect(profiles[0].tier).toBe('chronic');
-    });
-
-    it('targets the oldest open bill for the chase action', () => {
-      const profiles = buildProfiles(
-        [
-          bill({ billId: 'recent', dueDate: utc('2026-11-10') }),
-          bill({ billId: 'oldest', dueDate: utc('2026-08-10') }),
-        ],
-        [],
-        ASOF,
-      );
-
-      expect(profiles[0].chaseBillId).toBe('oldest');
+      expect(buildProfiles([paidLate(6)], [])[0]).toMatchObject({ lateCount: 6, tier: 'chronic' });
     });
 
     it('orders critical above chronic above watch', () => {
       const profiles = buildProfiles(
         [
-          settled('2026-07-05', '2026-07-20', { residentId: 'w', residentName: 'Watch Only' }),
-          settled('2026-08-05', '2026-08-20', { residentId: 'w', residentName: 'Watch Only' }),
-          settled('2026-07-05', '2026-07-20', { residentId: 'c', residentName: 'Chronic Chris' }),
-          settled('2026-08-05', '2026-08-20', { residentId: 'c', residentName: 'Chronic Chris' }),
-          settled('2026-09-05', '2026-09-20', { residentId: 'c', residentName: 'Chronic Chris' }),
-          bill({ residentId: 'x', residentName: 'Critical Cruz', dueDate: utc('2026-08-01') }),
+          paidLate(2, { residentId: 'w', residentName: 'Watch Only' }),
+          paidLate(3, { residentId: 'c', residentName: 'Chronic Chris' }),
+          owing(121, { residentId: 'x', residentName: 'Critical Cruz' }),
         ],
         [],
-        ASOF,
       );
 
-      expect(profiles.map((profile) => profile.residentName)).toEqual([
-        'Critical Cruz',
-        'Chronic Chris',
-        'Watch Only',
-      ]);
+      expect(profiles.map((profile) => profile.residentName)).toEqual(['Critical Cruz', 'Chronic Chris', 'Watch Only']);
     });
 
     it('attaches the reminder trail oldest first with the latest summarised', () => {
       const profiles = buildProfiles(
-        [bill({ billId: 'bill-x', dueDate: utc('2026-10-05') })],
+        [owing(56)],
         [
           log({ id: 'l2', billId: 'bill-x', stage: 'OVERDUE_1', sentAt: utc('2026-10-12') }),
           log({ id: 'l1', billId: 'bill-x', stage: 'DUE', sentAt: utc('2026-10-05') }),
+          log({ id: 'other', residentId: 't2' }),
         ],
-        ASOF,
       );
 
       expect(profiles[0].reminders.map((entry) => entry.id)).toEqual(['l1', 'l2']);
@@ -249,53 +170,35 @@ describe('delinquency.util', () => {
     });
 
     it('does not count an undelivered text as contact made', () => {
-      const profiles = buildProfiles(
-        [bill({ billId: 'bill-x', dueDate: utc('2026-10-05') })],
-        [log({ billId: 'bill-x', status: SmsLogStatus.FAILED })],
-        ASOF,
-      );
+      const profiles = buildProfiles([owing(56)], [log({ billId: 'bill-x', status: SmsLogStatus.FAILED })]);
 
       expect(profiles[0].reminders).toHaveLength(1);
       expect(profiles[0].remindersSent).toBe(0);
     });
 
-    it('collects every unit a tenant is behind on', () => {
-      const profiles = buildProfiles(
-        [
-          bill({ dueDate: utc('2026-10-05'), unitLabel: 'Unit 3B · Sunrise Tower' }),
-          bill({ dueDate: utc('2026-10-05'), unitLabel: 'Unit 1A · Sunrise Tower' }),
-        ],
-        [],
-        ASOF,
-      );
+    it('lists the units in order, naming two that read the same once', () => {
+      const units = ['Unit 3B · Sunrise Tower', 'Unit 1A · Sunrise Tower', 'Unit 3B · Sunrise Tower'];
 
-      expect(profiles[0].units).toEqual(['Unit 1A · Sunrise Tower', 'Unit 3B · Sunrise Tower']);
+      expect(buildProfiles([owing(56, { units })], [])[0].units).toEqual([
+        'Unit 1A · Sunrise Tower',
+        'Unit 3B · Sunrise Tower',
+      ]);
     });
   });
 
   describe('buildEffectiveness', () => {
     it('credits a reminder when payment follows inside the window', () => {
       const stats = buildEffectiveness(
-        [
-          bill({
-            billId: 'b1',
-            payments: [{ amount: new Prisma.Decimal('10000.00'), paidOn: utc('2026-11-08') }],
-          }),
-        ],
+        [paid('b1', '2026-11-08')],
         [log({ billId: 'b1', stage: 'DUE', sentAt: utc('2026-11-05') })],
-        );
+      );
 
       expect(stats).toEqual([{ stage: 'DUE', stageLabel: 'On due date', sent: 1, converted: 1, rate: 100 }]);
     });
 
     it('does not credit a payment that arrives after the window closes', () => {
       const stats = buildEffectiveness(
-        [
-          bill({
-            billId: 'b1',
-            payments: [{ amount: new Prisma.Decimal('10000.00'), paidOn: utc('2026-11-20') }],
-          }),
-        ],
+        [paid('b1', '2026-11-20')],
         [log({ billId: 'b1', stage: 'DUE', sentAt: utc('2026-11-05') })],
       );
 
@@ -305,12 +208,7 @@ describe('delinquency.util', () => {
 
     it('does not credit a reminder sent after the money already arrived', () => {
       const stats = buildEffectiveness(
-        [
-          bill({
-            billId: 'b1',
-            payments: [{ amount: new Prisma.Decimal('10000.00'), paidOn: utc('2026-11-01') }],
-          }),
-        ],
+        [paid('b1', '2026-11-01')],
         [log({ billId: 'b1', stage: 'DUE', sentAt: utc('2026-11-05') })],
       );
 
@@ -319,12 +217,7 @@ describe('delinquency.util', () => {
 
     it('credits the most recent reminder, not the first one ever sent', () => {
       const stats = buildEffectiveness(
-        [
-          bill({
-            billId: 'b1',
-            payments: [{ amount: new Prisma.Decimal('10000.00'), paidOn: utc('2026-11-14') }],
-          }),
-        ],
+        [paid('b1', '2026-11-14')],
         [
           log({ id: 'early', billId: 'b1', stage: 'DUE', sentAt: utc('2026-11-05') }),
           log({ id: 'late', billId: 'b1', stage: 'OVERDUE_1', sentAt: utc('2026-11-12') }),
@@ -337,17 +230,22 @@ describe('delinquency.util', () => {
       expect(overdue?.converted).toBe(1);
     });
 
+    it('credits the later stage of two reminders sent at the same instant, whatever order they come in', () => {
+      const due = log({ billId: 'b1', stage: 'DUE' });
+      const preDue = log({ billId: 'b1', stage: 'PRE_DUE' });
+
+      for (const logs of [[due, preDue], [preDue, due]]) {
+        const stats = buildEffectiveness([paid('b1', '2026-11-08')], logs);
+        expect(stats.map((stat) => [stat.stage, stat.converted])).toEqual([
+          ['PRE_DUE', 0],
+          ['DUE', 1],
+        ]);
+      }
+    });
+
     it('never credits one reminder with two payments', () => {
       const stats = buildEffectiveness(
-        [
-          bill({
-            billId: 'b1',
-            payments: [
-              { amount: new Prisma.Decimal('5000.00'), paidOn: utc('2026-11-06') },
-              { amount: new Prisma.Decimal('5000.00'), paidOn: utc('2026-11-07') },
-            ],
-          }),
-        ],
+        [paid('b1', '2026-11-06', '2026-11-07')],
         [log({ billId: 'b1', stage: 'DUE', sentAt: utc('2026-11-05') })],
       );
 
@@ -357,12 +255,7 @@ describe('delinquency.util', () => {
 
     it('ignores sends that never left the building', () => {
       const stats = buildEffectiveness(
-        [
-          bill({
-            billId: 'b1',
-            payments: [{ amount: new Prisma.Decimal('10000.00'), paidOn: utc('2026-11-06') }],
-          }),
-        ],
+        [paid('b1', '2026-11-06')],
         [log({ billId: 'b1', stage: 'DUE', status: SmsLogStatus.FAILED, sentAt: utc('2026-11-05') })],
       );
 
@@ -371,7 +264,7 @@ describe('delinquency.util', () => {
 
     it('reports each stage separately, in ladder order', () => {
       const stats = buildEffectiveness(
-        [bill({ billId: 'b1' }), bill({ billId: 'b2' })],
+        [paid('b1'), paid('b2')],
         [
           log({ billId: 'b1', stage: 'OVERDUE_2', sentAt: utc('2026-11-19') }),
           log({ billId: 'b2', stage: 'PRE_DUE', sentAt: utc('2026-11-02') }),
@@ -386,9 +279,9 @@ describe('delinquency.util', () => {
     it('rounds the rate to one decimal', () => {
       const stats = buildEffectiveness(
         [
-          bill({ billId: 'b1', payments: [{ amount: new Prisma.Decimal('10000.00'), paidOn: utc('2026-11-06') }] }),
-          bill({ billId: 'b2' }),
-          bill({ billId: 'b3' }),
+          paid('b1', '2026-11-06'),
+          paid('b2'),
+          paid('b3'),
         ],
         [
           log({ billId: 'b1', stage: 'DUE', sentAt: utc('2026-11-05') }),

@@ -14,20 +14,26 @@ import { AuditActor, AuditEventsService } from '../audit-events/audit-events.ser
 import { CreateMaintenanceRequestDTO } from './dto/create-maintenance-request.dto';
 import { FilterMaintenanceRequestsDTO } from './dto/filter-maintenance-requests.dto';
 import { FilterPortalMaintenanceRequestsDTO } from './dto/filter-portal-maintenance-requests.dto';
+import { isUniqueViolation, toIdempotencyKey } from './idempotency-key.util';
 import {
   MAINTENANCE_REQUEST_PHOTO_PREFIX,
-  MAX_IDEMPOTENCY_KEY_LENGTH,
   MAX_MAINTENANCE_REQUEST_PHOTOS,
   TOO_MANY_PHOTOS,
 } from './maintenance-request.constants';
 import {
+  MaintenanceRequestDetailResponse,
   MaintenanceRequestResponse,
   PortalRequestRow,
+  StaffMaintenanceRequestDetailResponse,
   StaffMaintenanceRequestResponse,
   attachmentName,
+  portalRequestDetailInclude,
   portalRequestInclude,
+  staffRequestDetailInclude,
   staffRequestInclude,
+  toPortalDetailResponse,
   toPortalResponse,
+  toStaffDetailResponse,
   toStaffResponse,
 } from './maintenance-request.response';
 
@@ -48,7 +54,7 @@ const NEWEST_FIRST: Prisma.MaintenanceRequestOrderByWithRelationInput[] = [
   { id: 'desc' },
 ];
 
-const REQUEST_NOT_FOUND = 'Maintenance request not found';
+export const REQUEST_NOT_FOUND = 'Maintenance request not found';
 const PHOTO_NOT_FOUND = 'Photo not found';
 
 const STALE_TRANSITION = 'This request just changed. Refresh and try again.';
@@ -137,10 +143,6 @@ function photoCount(photos: Express.Multer.File[]): Prisma.InputJsonObject {
   return photos.length > 0 ? { photos: photos.length } : {};
 }
 
-function isUniqueViolation(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
-}
-
 @Injectable()
 export class MaintenanceRequestsService {
   constructor(
@@ -158,11 +160,7 @@ export class MaintenanceRequestsService {
     idempotencyKey?: string,
   ): Promise<MaintenanceRequestResponse> {
     assertPhotoCount(photos);
-    if (idempotencyKey && idempotencyKey.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
-      throw new BadRequestException(`Idempotency-Key must be at most ${MAX_IDEMPOTENCY_KEY_LENGTH} characters.`);
-    }
-
-    const replayKey = idempotencyKey || null;
+    const replayKey = toIdempotencyKey(idempotencyKey);
     const replay = replayKey ? await this.findReplay(residentId, replayKey) : null;
     if (replay) return toPortalResponse(replay);
 
@@ -233,13 +231,13 @@ export class MaintenanceRequestsService {
     return toPaginated(rows.map(toPortalResponse), total, query);
   }
 
-  async getResidentMaintenanceRequest(residentId: string, id: string): Promise<MaintenanceRequestResponse> {
+  async getResidentMaintenanceRequest(residentId: string, id: string): Promise<MaintenanceRequestDetailResponse> {
     const row = await this.tenantPrisma.client.maintenanceRequest.findFirst({
       where: { id, residentId },
-      include: portalRequestInclude,
+      include: portalRequestDetailInclude,
     });
     if (!row) throw new NotFoundException(REQUEST_NOT_FOUND);
-    return toPortalResponse(row);
+    return toPortalDetailResponse(row);
   }
 
   async getResidentMaintenanceRequestPhotoKey(residentId: string, id: string, index: number): Promise<string> {
@@ -255,7 +253,7 @@ export class MaintenanceRequestsService {
     residentId: string,
     id: string,
     actor: AuditActor,
-  ): Promise<MaintenanceRequestResponse> {
+  ): Promise<MaintenanceRequestDetailResponse> {
     await this.applyTransition(
       { id, residentId },
       {
@@ -275,7 +273,7 @@ export class MaintenanceRequestsService {
     residentId: string,
     id: string,
     input: ReopenInput,
-  ): Promise<MaintenanceRequestResponse> {
+  ): Promise<MaintenanceRequestDetailResponse> {
     await this.reopen({ id, residentId }, input);
     return this.getResidentMaintenanceRequest(residentId, id);
   }
@@ -316,14 +314,14 @@ export class MaintenanceRequestsService {
     return toPaginated(rows.map(toStaffResponse), total, query);
   }
 
-  async getMaintenanceRequest(id: string): Promise<StaffMaintenanceRequestResponse> {
+  async getMaintenanceRequest(id: string): Promise<StaffMaintenanceRequestDetailResponse> {
     const row = await this.tenantPrisma.client.maintenanceRequest.findFirst({
       where: { id },
-      include: staffRequestInclude,
+      include: staffRequestDetailInclude,
     });
     if (!row) throw new NotFoundException(REQUEST_NOT_FOUND);
     await this.propertyScope.assertProperty(row.unit.property.id);
-    return toStaffResponse(row);
+    return toStaffDetailResponse(row);
   }
 
   async getMaintenanceRequestPhotoKey(id: string, index: number): Promise<string> {
@@ -336,7 +334,7 @@ export class MaintenanceRequestsService {
     return this.findAttachmentKey({ id }, name);
   }
 
-  async startMaintenanceRequest(id: string, actor: AuditActor): Promise<StaffMaintenanceRequestResponse> {
+  async startMaintenanceRequest(id: string, actor: AuditActor): Promise<StaffMaintenanceRequestDetailResponse> {
     await this.assertRequestInScope(id);
     await this.applyTransition(
       { id },
@@ -357,7 +355,7 @@ export class MaintenanceRequestsService {
     resolveNote: string | undefined,
     photos: Express.Multer.File[],
     actor: AuditActor,
-  ): Promise<StaffMaintenanceRequestResponse> {
+  ): Promise<StaffMaintenanceRequestDetailResponse> {
     await this.assertRequestInScope(id);
     const note = resolveNote || null;
 
@@ -381,7 +379,7 @@ export class MaintenanceRequestsService {
     id: string,
     cancelReason: string,
     actor: AuditActor,
-  ): Promise<StaffMaintenanceRequestResponse> {
+  ): Promise<StaffMaintenanceRequestDetailResponse> {
     await this.assertRequestInScope(id);
     await this.applyTransition(
       { id },
@@ -398,7 +396,7 @@ export class MaintenanceRequestsService {
     return this.getMaintenanceRequest(id);
   }
 
-  async reopenMaintenanceRequest(id: string, input: ReopenInput): Promise<StaffMaintenanceRequestResponse> {
+  async reopenMaintenanceRequest(id: string, input: ReopenInput): Promise<StaffMaintenanceRequestDetailResponse> {
     await this.assertRequestInScope(id);
     await this.reopen({ id }, input);
     return this.getMaintenanceRequest(id);
@@ -506,7 +504,7 @@ export class MaintenanceRequestsService {
    * 403 for a request at a property outside the caller's limits (404 if it
    * does not exist). Free for callers without limits.
    */
-  private async assertRequestInScope(id: string): Promise<void> {
+  async assertRequestInScope(id: string): Promise<void> {
     const scope = await this.propertyScope.resolve();
     if (!scope.isLimited) return;
     const row = await this.tenantPrisma.client.maintenanceRequest.findFirst({

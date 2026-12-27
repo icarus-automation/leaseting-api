@@ -10,6 +10,7 @@ import {
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { OPEN_STAY } from '../parking-operations/open-stay.const';
 import { AuditEventsService } from '../audit-events/audit-events.service';
 import { ParkingOverviewView } from './dto/filter-parking-overview-sessions.dto';
 import { ParkingOverviewService } from './parking-overview.service';
@@ -108,7 +109,7 @@ describe('ParkingOverviewService', () => {
       expect(client.parkingSession.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
-            status: ParkingSessionStatus.OPEN,
+            ...OPEN_STAY,
             terminal: { propertyId: 'prop-1' },
           }) as object,
           orderBy: { entryAt: 'asc' },

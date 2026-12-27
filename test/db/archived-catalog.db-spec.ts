@@ -11,6 +11,7 @@ import { R2StorageService } from '../../src/core/storage/r2-storage.service';
 import { AuditEventsService } from '../../src/modules/audit-events/audit-events.service';
 import { PaymentDestinationsService } from '../../src/modules/payment-destinations/payment-destinations.service';
 import { ParkingPassesService } from '../../src/modules/parking-passes/parking-passes.service';
+import { ParkingTerminalsService } from '../../src/modules/parking-terminals/parking-terminals.service';
 import { PropertiesService } from '../../src/modules/properties/properties.service';
 import { UnitsService } from '../../src/modules/properties/units.service';
 import { RatePlanResponse, RatePlansService } from '../../src/modules/rate-plans/rate-plans.service';
@@ -37,6 +38,7 @@ describe('archived catalog (Postgres)', () => {
   let passes: ParkingPassesService;
   let properties: PropertiesService;
   let units: UnitsService;
+  let terminals: ParkingTerminalsService;
   const ids = { car: '', truck: '', hourly: '', property: '', floor: '' };
 
   beforeAll(async () => {
@@ -59,6 +61,7 @@ describe('archived catalog (Postgres)', () => {
     passes = new ParkingPassesService(prisma, tenant, scope, {} as PaymentDestinationsService, audit);
     properties = new PropertiesService(tenant, {} as R2StorageService, scope, prisma, audit);
     units = new UnitsService(tenant, scope, prisma, audit);
+    terminals = new ParkingTerminalsService(tenant, scope);
 
     await runInTenantTransaction(prisma, organizationId, async (tx) => {
       ids.car = (await tx.vehicleType.create({ data: { organizationId, name: 'Car' } })).id;
@@ -182,6 +185,58 @@ describe('archived catalog (Postgres)', () => {
       };
     });
     expect(remaining).toEqual({ types: 1, plans: 0, deleted: 1 });
+  });
+
+  it('keeps a vehicle type, plan, and terminal that one stay names, and frees the ones none does', async () => {
+    const createPlan = (name: string) =>
+      ratePlans.createRatePlan({
+        name,
+        billingBasis: ParkingBillingBasis.PER_DAY,
+        increment: 1,
+        amounts: [{ vehicleTypeId: ids.car, amount: 100 }],
+      });
+    const [parkedType, freeType] = [
+      await vehicleTypes.createVehicleType({ name: 'Parked type' }),
+      await vehicleTypes.createVehicleType({ name: 'Free type' }),
+    ];
+    const [parkedPlan, freePlan] = [await createPlan('Parked plan'), await createPlan('Free plan')];
+    const createTerminal = (name: string) => terminals.createParkingTerminal({ name, propertyId: ids.property });
+    const [parkedGate, freeGate] = [await createTerminal('Parked gate'), await createTerminal('Free gate')];
+    const attendant = await prisma.user.create({
+      data: { name: 'Gate Attendant', email: `archived-catalog-${randomUUID()}@example.test` },
+    });
+    await runInTenantTransaction(prisma, organizationId, async (tx) => {
+      const shift = await tx.parkingShift.create({
+        data: { organizationId, terminalId: parkedGate.id, attendantId: attendant.id },
+      });
+      await tx.parkingSession.create({
+        data: {
+          organizationId,
+          ticketCode: randomUUID().slice(0, 8),
+          plateNumber: 'ABC 1234',
+          terminalId: parkedGate.id,
+          vehicleTypeId: parkedType.id,
+          ratePlanId: parkedPlan.id,
+          entryShiftId: shift.id,
+          entryAttendantId: attendant.id,
+        },
+      });
+    });
+
+    const deletable = (rows: { name: string; deletable: boolean }[]) =>
+      Object.fromEntries(rows.filter((row) => /^(Parked|Free) /.test(row.name)).map((row) => [row.name, row.deletable]));
+    expect(deletable(await vehicleTypes.getAllVehicleTypes())).toEqual({ 'Parked type': false, 'Free type': true });
+    expect(deletable(await ratePlans.getAllRatePlans())).toEqual({ 'Parked plan': false, 'Free plan': true });
+    expect(
+      Object.fromEntries((await terminals.getAllParkingTerminals({})).map((row) => [row.name, row.hasHistory])),
+    ).toEqual({ 'Parked gate': true, 'Free gate': false });
+
+    await expect(vehicleTypes.deleteVehicleType(parkedType.id)).rejects.toThrow('so it can only be archived');
+    await expect(ratePlans.deleteRatePlan(parkedPlan.id)).rejects.toThrow('has priced parking stays');
+    await expect(vehicleTypes.archiveVehicleType(parkedType.id)).rejects.toThrow('1 vehicle is still parked');
+    await vehicleTypes.deleteVehicleType(freeType.id);
+    await ratePlans.deleteRatePlan(freePlan.id);
+    await terminals.deleteParkingTerminal(freeGate.id);
   });
 
   it('archives and restores a property and a unit, each listed under its own view', async () => {

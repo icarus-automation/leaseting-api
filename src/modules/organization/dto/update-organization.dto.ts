@@ -1,13 +1,15 @@
 import { Transform } from 'class-transformer';
-import { IsEmail, IsOptional, IsString, MaxLength, MinLength, ValidateIf } from 'class-validator';
+import { IsEmail, IsOptional, IsString, Matches, MaxLength, MinLength, ValidateIf } from 'class-validator';
 
+import {
+  blankEmailToNull,
+  blankToNull,
+  CONTACT_PHONE_MAX,
+  CONTACT_PHONE_MESSAGE,
+  CONTACT_PHONE_PATTERN,
+  OFFICE_HOURS_MAX,
+} from '../../../common/dto/contact-fields';
 import type { OrganizationPatch } from '../organization-patch';
-
-function blankToNull({ value }: { value: unknown }): unknown {
-  if (typeof value !== 'string') return value;
-  const trimmed = value.trim();
-  return trimmed === '' ? null : trimmed;
-}
 
 export class UpdateOrganizationDTO {
   @ValidateIf((o: UpdateOrganizationDTO) => o.name !== undefined)
@@ -34,14 +36,26 @@ export class UpdateOrganizationDTO {
   city?: string | null;
 
   @IsOptional()
-  @Transform(({ value }: { value: unknown }) => {
-    const blanked = blankToNull({ value });
-    return typeof blanked === 'string' ? blanked.toLowerCase() : blanked;
-  })
+  @Transform(blankEmailToNull)
   @ValidateIf((_, value) => value !== null)
   @IsEmail()
   @MaxLength(254)
   contactEmail?: string | null;
+
+  @IsOptional()
+  @Transform(blankToNull)
+  @ValidateIf((_, value) => value !== null)
+  @MaxLength(CONTACT_PHONE_MAX)
+  @Matches(CONTACT_PHONE_PATTERN, { message: CONTACT_PHONE_MESSAGE })
+  contactPhone?: string | null;
+
+  /** When the office is open, as tenants read it: "Mon to Sat, 9 AM to 6 PM". */
+  @IsOptional()
+  @Transform(blankToNull)
+  @ValidateIf((_, value) => value !== null)
+  @IsString()
+  @MaxLength(OFFICE_HOURS_MAX)
+  officeHours?: string | null;
 
   @IsOptional()
   @Transform(blankToNull)
@@ -57,6 +71,8 @@ export function toOrganizationPatch(body: UpdateOrganizationDTO): OrganizationPa
   if (body.addressLine !== undefined) patch.addressLine = body.addressLine;
   if (body.city !== undefined) patch.city = body.city;
   if (body.contactEmail !== undefined) patch.contactEmail = body.contactEmail;
+  if (body.contactPhone !== undefined) patch.contactPhone = body.contactPhone;
+  if (body.officeHours !== undefined) patch.officeHours = body.officeHours;
   if (body.logo !== undefined) patch.logo = body.logo;
   return patch;
 }

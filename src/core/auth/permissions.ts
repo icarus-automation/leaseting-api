@@ -24,6 +24,7 @@ export const PERMISSION_STATEMENT = {
   payment_submissions: ['view', 'review'],
   payment_destinations: ['manage'],
   maintenance_requests: ['view', 'manage'],
+  announcements: ['view', 'manage'],
   parking: ['view', 'void'],
   parking_shifts: ['verify'],
   parking_passes: ['sell', 'administer'],
@@ -265,14 +266,28 @@ export const PERMISSION_METADATA: Record<Permission, PermissionMetadata> = {
   'maintenance_requests:view': {
     group: 'maintenance',
     label: 'View maintenance requests',
-    description: 'See maintenance requests from tenants, with their photos.',
+    description: 'See maintenance requests from tenants, with their photos, replies, and internal notes.',
     scopable: true,
     grantable: true,
   },
   'maintenance_requests:manage': {
     group: 'maintenance',
     label: 'Handle maintenance requests',
-    description: 'Start, resolve, cancel, and reopen maintenance requests.',
+    description: 'Start, resolve, cancel, and reopen maintenance requests, reply to tenants, and add internal notes.',
+    scopable: true,
+    grantable: true,
+  },
+  'announcements:view': {
+    group: 'residents',
+    label: 'View building notices',
+    description: 'See the notices tenants get in Residence Care, and drafts not published yet.',
+    scopable: true,
+    grantable: true,
+  },
+  'announcements:manage': {
+    group: 'residents',
+    label: 'Manage building notices',
+    description: 'Write, edit, publish, and remove the notices tenants get in Residence Care.',
     scopable: true,
     grantable: true,
   },
@@ -575,7 +590,7 @@ export const ROLE_METADATA: Record<OrganizationMemberRole, { label: string; desc
   member: {
     label: 'Member',
     description:
-      'Day-to-day work. Recording, approving, and voiding payments, payment destinations, parking voids, shift cash verification, app logins, the team, and the organization profile stay with owners and admins.',
+      'Day-to-day work. Recording, approving, and voiding payments, payment destinations, building notices, parking voids, shift cash verification, app logins, the team, and the organization profile stay with owners and admins.',
   },
   [RESIDENT_ROLE]: { label: 'Resident', description: 'Residence Care app only. Cannot be given to staff.' },
   [PARKING_ATTENDANT_ROLE]: {

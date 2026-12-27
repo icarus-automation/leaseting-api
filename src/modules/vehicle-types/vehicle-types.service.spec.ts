@@ -1,14 +1,14 @@
 import { ConflictException } from '@nestjs/common';
-import { ParkingSessionStatus, Prisma, VehicleType } from '@prisma/client';
+import { Prisma, VehicleType } from '@prisma/client';
 
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { OPEN_STAY } from '../parking-operations/open-stay.const';
 import { VehicleTypesService } from './vehicle-types.service';
 
 type Usage = {
   ratePlanAmounts: number;
   ratePlanDurationTierAmounts: number;
   ratePlanOvertimeAmounts: number;
-  parkingSessions: number;
   parkingPasses: number;
   parkingPassPrices: number;
 };
@@ -17,7 +17,6 @@ const UNUSED: Usage = {
   ratePlanAmounts: 0,
   ratePlanDurationTierAmounts: 0,
   ratePlanOvertimeAmounts: 0,
-  parkingSessions: 0,
   parkingPasses: 0,
   parkingPassPrices: 0,
 };
@@ -52,13 +51,19 @@ describe('VehicleTypesService', () => {
     };
   };
 
-  beforeEach(() => jest.clearAllMocks());
+  /** Answers the list with `rows`, and the question which types a stay names with `withStays`. */
+  const stored = (rows: ReturnType<typeof type>[], withStays: string[] = []) =>
+    client.vehicleType.findMany.mockImplementation(({ where }: { where?: { parkingSessions?: unknown } } = {}) =>
+      Promise.resolve(where?.parkingSessions ? withStays.map((id) => ({ id })) : rows),
+    );
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    stored([]);
+  });
 
   it('returns live types before archived ones', async () => {
-    client.vehicleType.findMany.mockResolvedValue([
-      type({ id: '2', name: 'Truck', isArchived: true }),
-      type({ id: '1', name: 'Motorcycle' }),
-    ]);
+    stored([type({ id: '2', name: 'Truck', isArchived: true }), type({ id: '1', name: 'Motorcycle' })]);
 
     const result = await service.getAllVehicleTypes();
 
@@ -84,15 +89,37 @@ describe('VehicleTypesService', () => {
       { ratePlanAmounts: 1 },
       { ratePlanDurationTierAmounts: 1 },
       { ratePlanOvertimeAmounts: 1 },
-      { parkingSessions: 1 },
       { parkingPasses: 1 },
       { parkingPassPrices: 1 },
+      {},
     ];
-    client.vehicleType.findMany.mockResolvedValue(usages.map((usage, index) => type({ id: String(index), usage })));
+    // Only a stay names the last one.
+    stored(
+      usages.map((usage, index) => type({ id: String(index), usage })),
+      ['6'],
+    );
 
     const result = await service.getAllVehicleTypes();
 
     expect(result.map((row) => row.deletable)).toEqual([true, false, false, false, false, false, false]);
+  });
+
+  it('asks whether a stay names a type, and never counts the stays', async () => {
+    await service.getAllVehicleTypes();
+
+    expect(client.vehicleType.findMany).toHaveBeenCalledWith({
+      where: { parkingSessions: { some: {} } },
+      select: { id: true },
+    });
+    expect(JSON.stringify(client.vehicleType.findMany.mock.calls)).not.toContain('"parkingSessions":true');
+  });
+
+  it('keeps a renamed type undeletable while a stay names it', async () => {
+    client.vehicleType.findFirst.mockResolvedValue(type());
+    client.vehicleType.update.mockResolvedValue(type({ name: 'Sedan' }));
+    stored([], ['type-1']);
+
+    await expect(service.updateVehicleType('type-1', { name: 'Sedan' })).resolves.toMatchObject({ deletable: false });
   });
 
   describe('archiving', () => {
@@ -104,7 +131,7 @@ describe('VehicleTypesService', () => {
         '2 vehicles are still parked as Truck. Archive it after they exit.',
       );
       expect(client.parkingSession.count).toHaveBeenCalledWith({
-        where: { vehicleTypeId: 'type-1', status: ParkingSessionStatus.OPEN },
+        where: { vehicleTypeId: 'type-1', ...OPEN_STAY },
       });
       expect(client.vehicleType.update).not.toHaveBeenCalled();
     });
@@ -132,7 +159,8 @@ describe('VehicleTypesService', () => {
     });
 
     it('refuses a used type and offers archiving instead', async () => {
-      client.vehicleType.findFirst.mockResolvedValue(type({ name: 'Truck', usage: { parkingSessions: 3 } }));
+      client.vehicleType.findFirst.mockResolvedValue(type({ name: 'Truck' }));
+      stored([], ['type-1']);
 
       await expect(service.deleteVehicleType('type-1')).rejects.toThrow(
         'Truck has been used by parking stays, passes, or prices, so it can only be archived.',

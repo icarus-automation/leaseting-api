@@ -4,12 +4,14 @@ import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { toAuditActor } from '../members/member-records';
+import { ChangesBriefRecords } from '../morning-briefs/schedule/changes-brief-records.decorator';
 import { CreateOnboardingDTO } from './dto/create-onboarding.dto';
 import { FilterOnboardingsDTO } from './dto/filter-onboardings.dto';
 import { UpdateOnboardingStepDTO } from './dto/onboarding-step.dto';
 import { OnboardingDetail, OnboardingListItem, OnboardingsService } from './onboardings.service';
 
 @Controller('onboardings')
+@ChangesBriefRecords()
 export class OnboardingsController {
   constructor(private readonly onboardingsService: OnboardingsService) {}
 

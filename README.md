@@ -110,6 +110,10 @@ Change the seed email/password in `prisma/seeds/index.ts` before using this in a
 | `GET`/`POST` | `/api/v1/invitations...` | `members:*`, public accept | Invite (any active role, optional property limits), resend, revoke, list, preview, accept |
 | `GET`/`POST`/`PATCH`/`DELETE` | `/api/v1/roles...` | `roles:view`, `roles:manage` | List, get, create, edit, duplicate, switch and delete custom roles |
 | `GET` | `/api/v1/audit-events` | `audit_log:view` | Read the organization's audit log |
+| `GET`/`POST`/`PUT` | `/api/v1/announcements...` | `announcements:*` | List, write, edit, publish and remove building notices, for every property, one property or chosen units |
+| `GET` | `/api/v1/portal/announcements`, `/:id` | Resident | The active notices for the signed-in resident's homes |
+| `POST` | `/api/v1/maintenance-requests/:id/comments` | `maintenance_requests:manage` | Reply to the tenant, or add an internal note (`isInternal: true`) |
+| `POST` | `/api/v1/portal/maintenance-requests/:id/comments` | Resident | Reply on their own request. Internal notes are never returned on the portal |
 | `POST` | `/api/v1/internal/organizations` | Super admin | Create organization + owner account |
 | `GET` | `/api/v1/internal/organizations` | Super admin | List organizations |
 | `POST` | `/api/v1/internal/organizations/:organizationId/users` | Super admin | Add a user to an organization |

@@ -2,27 +2,17 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { BillStatus, Prisma } from '@prisma/client';
 
 import { billBalance } from '../bills/bill-balance';
-import { NOT_CANCELLED } from '../bills/bill-cancellation';
-import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
 import { CONFIRMED_PAYMENT_AMOUNT_SELECT, CONFIRMED_PAYMENT_WHERE } from '../bills/confirmed-payment.const';
 
 import { dateOnlyToday } from '../../common/utils/date.util';
 import { activeLeaseFilter } from '../leases/lease-filters.util';
-import { PropertyScope } from '../../core/auth/property-scope';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { CollectionsQueryDTO } from './dto/collections-query.dto';
 import { RevenueBasis, RevenueByResidentQueryDTO } from './dto/revenue-by-resident-query.dto';
-import {
-  billMemo,
-  billTypeLabel,
-  fullName,
-  paymentMemo,
-  paymentMethodWithDestination,
-  toDateOnly,
-  unitLabel,
-} from './report-format.util';
-import { RevenueByResidentReport, ResidentRow, groupByResident, totalsOf } from './revenue-by-resident.util';
+import { toDateOnly } from './report-format.util';
+import { fetchBilledLines, fetchCollectedLines } from './revenue-by-resident.query';
+import { RevenueByResidentReport, groupByResident, totalsOf } from './revenue-by-resident.util';
 
 export interface CollectionsMonth {
   month: string;
@@ -148,12 +138,17 @@ export class ReportsService {
     const { from, to } = resolveWindow(query);
     const scope = await this.propertyScope.resolve();
     if (query.propertyId) scope.assertIncludes(query.propertyId);
-    const rows =
-      query.basis === RevenueBasis.COLLECTED
-        ? await this.collectedRows(from, to, scope, query.propertyId)
-        : await this.billedRows(from, to, scope, query.propertyId);
-
-    const groups = groupByResident(rows, query.basis);
+    const fetchLines = query.basis === RevenueBasis.COLLECTED ? fetchCollectedLines : fetchBilledLines;
+    const groups = groupByResident(
+      await fetchLines(this.tenantPrisma, {
+        from,
+        to,
+        propertyId: query.propertyId,
+        scopePropertyIds: scope.propertyIds,
+        residentId: query.residentId,
+        summary: query.summary,
+      }),
+    );
     return {
       basis: query.basis,
       from: toDateOnly(from),
@@ -161,96 +156,6 @@ export class ReportsService {
       groups,
       ...totalsOf(groups, query.basis),
     };
-  }
-
-  private async billedRows(from: Date, to: Date, scope: PropertyScope, propertyId?: string): Promise<ResidentRow[]> {
-    const bills = await this.tenantPrisma.client.bill.findMany({
-      where: scope.billWhere({
-        dueDate: { gte: from, lte: to },
-        // Deposits are a liability the lease holds, never revenue. They stay on Bills and AR.
-        isDeposit: false,
-        ...NOT_CANCELLED,
-        ...(propertyId ? billSourceUnitWhere({ propertyId }) : {}),
-      }),
-      select: {
-        id: true,
-        type: true,
-        amount: true,
-        dueDate: true,
-        notes: true,
-        billingPeriod: true,
-        payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
-        resident: { select: { id: true, firstName: true, lastName: true } },
-        ...billSourceUnitSelect({ unitNo: true, property: { select: { name: true } } }),
-      },
-    });
-
-    return bills.map((bill) => {
-      const { paid, balance } = billBalance(bill);
-      const unit = billSourceUnit(bill);
-      return {
-        residentId: bill.resident.id,
-        residentName: fullName(bill.resident),
-        row: {
-          id: bill.id,
-          date: toDateOnly(bill.dueDate),
-          kind: billTypeLabel(bill.type),
-          memo: billMemo(bill.type, bill.billingPeriod, bill.notes),
-          unitLabel: unitLabel(unit.unitNo, unit.property.name),
-          amount: bill.amount.toFixed(2),
-          paid: paid.toFixed(2),
-          balance: balance.toFixed(2),
-          referenceNo: null,
-        },
-      };
-    });
-  }
-
-  private async collectedRows(from: Date, to: Date, scope: PropertyScope, propertyId?: string): Promise<ResidentRow[]> {
-    const payments = await this.tenantPrisma.client.payment.findMany({
-      where: scope.paymentWhere({
-        paidOn: { gte: from, lte: to },
-        ...CONFIRMED_PAYMENT_WHERE,
-        // Held deposits are left out; a deposit applied to a bill counts here, as that bill's payment.
-        bill: { isDeposit: false, ...(propertyId ? billSourceUnitWhere({ propertyId }) : {}) },
-      }),
-      select: {
-        id: true,
-        amount: true,
-        paidOn: true,
-        method: true,
-        destination: { select: { displayName: true } },
-        referenceNo: true,
-        notes: true,
-        bill: {
-          select: {
-            type: true,
-            billingPeriod: true,
-            resident: { select: { id: true, firstName: true, lastName: true } },
-            ...billSourceUnitSelect({ unitNo: true, property: { select: { name: true } } }),
-          },
-        },
-      },
-    });
-
-    return payments.map((payment) => {
-      const unit = billSourceUnit(payment.bill);
-      return {
-        residentId: payment.bill.resident.id,
-        residentName: fullName(payment.bill.resident),
-        row: {
-          id: payment.id,
-          date: toDateOnly(payment.paidOn),
-          kind: paymentMethodWithDestination(payment.method, payment.destination?.displayName),
-          memo: paymentMemo(payment.notes, payment.bill.type, payment.bill.billingPeriod),
-          unitLabel: unitLabel(unit.unitNo, unit.property.name),
-          amount: payment.amount.toFixed(2),
-          paid: null,
-          balance: null,
-          referenceNo: payment.referenceNo,
-        },
-      };
-    });
   }
 }
 

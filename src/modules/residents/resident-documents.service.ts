@@ -17,6 +17,8 @@ export interface ResidentDocumentResponse {
   mimeType: string;
   sizeBytes: number;
   label: string | null;
+  /** When staff shared it with the tenant in Residence Care. Null while it is not shared. */
+  sharedAt: Date | null;
   createdAt: Date;
 }
 
@@ -33,6 +35,7 @@ export function toResidentDocumentResponse(document: ResidentDocument): Resident
     mimeType: document.mimeType,
     sizeBytes: document.sizeBytes,
     label: document.label,
+    sharedAt: document.sharedAt,
     createdAt: document.createdAt,
   };
 }
@@ -119,6 +122,32 @@ export class ResidentDocumentsService {
     return { fileKey: document.fileKey, fileName: document.fileName };
   }
 
+  /** Shares a file with its own tenant in Residence Care, or takes it back. Repeating either changes nothing. */
+  async setResidentDocumentShared(id: string, shared: boolean, actor: AuditActor): Promise<ResidentDocumentResponse> {
+    const existing = await this.tenantPrisma.client.residentDocument.findFirst({ where: { id } });
+    if (!existing) throw new NotFoundException('Document not found');
+    await this.propertyScope.assertResident(existing.residentId);
+    if ((existing.sharedAt !== null) === shared) return toResidentDocumentResponse(existing);
+
+    const document = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
+      const updated = await tx.residentDocument.update({
+        where: { id },
+        data: { sharedAt: shared ? new Date() : null },
+      });
+      await this.audit.record(tx, {
+        organizationId: this.tenantPrisma.organizationId,
+        action: shared ? AuditAction.RESIDENT_DOCUMENT_SHARED : AuditAction.RESIDENT_DOCUMENT_UNSHARED,
+        actor,
+        target: { type: AuditTargetType.RESIDENT_DOCUMENT, id: updated.id, label: documentLabel(updated) },
+        propertyId: await this.propertyIdForResident(tx, updated.residentId),
+        before: { sharedWithTenant: shared ? 'No' : 'Yes' },
+        after: { sharedWithTenant: shared ? 'Yes' : 'No' },
+      });
+      return updated;
+    });
+    return toResidentDocumentResponse(document);
+  }
+
   async deleteResidentDocument(id: string, actor: AuditActor): Promise<ResidentDocumentResponse> {
     const existing = await this.tenantPrisma.client.residentDocument.findFirst({ where: { id } });
     if (!existing) throw new NotFoundException('Document not found');
@@ -166,10 +195,10 @@ function encodeRfc5987(value: string): string {
   return encodeURIComponent(value).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
-function documentLabel(document: { label: string | null; fileName: string }): string {
+export function documentLabel(document: { label: string | null; fileName: string }): string {
   return document.label?.trim() || document.fileName;
 }
 
-function documentSnapshot(document: { label: string | null; fileName: string }): Prisma.InputJsonObject {
+export function documentSnapshot(document: { label: string | null; fileName: string }): Prisma.InputJsonObject {
   return { label: document.label, fileName: document.fileName };
 }

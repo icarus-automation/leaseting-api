@@ -7,7 +7,7 @@ import { CreateUtilityRunDTO, PreviewUtilityRunDTO } from './dto/utility-run.dto
 import { UtilityRunsService } from './utility-runs.service';
 import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
 
-let txMock: { bill: { findMany: jest.Mock; create: jest.Mock } };
+let txMock: { bill: { findMany: jest.Mock; createMany: jest.Mock } };
 jest.mock('../../core/database/tenant-context', () => ({
   runInTenantTransaction: (_prisma: unknown, _org: unknown, fn: (tx: unknown) => unknown) => fn(txMock),
 }));
@@ -22,8 +22,10 @@ interface CreatedBillData {
   utilityDetail: Record<string, string>;
 }
 
-const firstCreatedBill = (mock: jest.Mock): CreatedBillData =>
-  (mock.mock.calls as [[{ data: CreatedBillData }]])[0][0].data;
+const createdBills = (mock: jest.Mock): CreatedBillData[] =>
+  (mock.mock.calls as [[{ data: CreatedBillData[] }]])[0][0].data;
+
+const firstCreatedBill = (mock: jest.Mock): CreatedBillData => createdBills(mock)[0];
 
 const LEASE_A = '11111111-1111-4111-8111-111111111111';
 const LEASE_B = '22222222-2222-4222-8222-222222222222';
@@ -128,7 +130,7 @@ const setup = (options: {
   txMock = {
     bill: {
       findMany: jest.fn().mockResolvedValue(options.existing ?? []),
-      create: jest.fn().mockResolvedValue({}),
+      createMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
   };
   const leases = options.leases ?? storedLeases();
@@ -168,13 +170,15 @@ const preview = (type: BillType): PreviewUtilityRunDTO =>
   Object.assign(new PreviewUtilityRunDTO(), { propertyId: PROPERTY, type });
 
 describe('UtilityRunsService.createRun', () => {
-  it('derives the rate from the provider totals and creates one bill per row', async () => {
+  it('derives the rate from the provider totals and creates one bill per row, in one insert', async () => {
     const { service } = setup();
     const result = await service.createRun(basePayload());
 
     expect(result.created).toBe(2);
+    expect(txMock.bill.createMany).toHaveBeenCalledTimes(1);
+    expect(createdBills(txMock.bill.createMany).map((bill) => bill.leaseId)).toEqual([LEASE_A, LEASE_B]);
     expect(result.skipped).toEqual([]);
-    const first = firstCreatedBill(txMock.bill.create);
+    const first = firstCreatedBill(txMock.bill.createMany);
     expect(first.amount.toFixed(2)).toBe('20377.51');
     expect(first.billingPeriod.toISOString().slice(0, 10)).toBe('2026-07-01');
     expect(first.dueDate.toISOString().slice(0, 10)).toBe('2026-07-15');
@@ -187,7 +191,7 @@ describe('UtilityRunsService.createRun', () => {
     const { service } = setup();
     await service.createRun(Object.assign(basePayload(), { vatRate: 0.12, whtRate: 0.02 }));
 
-    const first = firstCreatedBill(txMock.bill.create);
+    const first = firstCreatedBill(txMock.bill.createMany);
     // 136 cu.m × 145.4705 = 19,783.99; 3% fee 593.52; on the whole 20,377.51: 12% = 2,445.30, 2% = 407.55
     expect(first.utilityDetail).toMatchObject({
       taxBasis: 'WHOLE_CHARGE',
@@ -203,7 +207,7 @@ describe('UtilityRunsService.createRun', () => {
     const { service } = setup();
     await service.createRun(Object.assign(basePayload(), { vatRate: 0.12, whtRate: 0.02, taxBasis: 'ADMIN_FEE' }));
 
-    const first = firstCreatedBill(txMock.bill.create);
+    const first = firstCreatedBill(txMock.bill.createMany);
     // 12% of 593.52 = 71.22; 2% of 593.52 = 11.87
     expect(first.utilityDetail).toMatchObject({ taxBasis: 'ADMIN_FEE', vat: '71.22', wht: '11.87' });
     expect(first.amount.toFixed(2)).toBe('20436.86');
@@ -213,7 +217,7 @@ describe('UtilityRunsService.createRun', () => {
     const { service } = setup();
     await service.createRun(Object.assign(basePayload(), { adminFeeRate: 0, vatRate: 0, whtRate: 0 }));
 
-    const first = firstCreatedBill(txMock.bill.create);
+    const first = firstCreatedBill(txMock.bill.createMany);
     expect(first.utilityDetail).toMatchObject({ subtotal: '19783.99', adminFee: '0.00', vat: '0.00', wht: '0.00' });
     expect(first.amount.toFixed(2)).toBe('19783.99');
   });
@@ -222,7 +226,7 @@ describe('UtilityRunsService.createRun', () => {
     const { service } = setup();
     await service.createRun(basePayload());
 
-    const first = firstCreatedBill(txMock.bill.create);
+    const first = firstCreatedBill(txMock.bill.createMany);
     expect(first.residentId).toBe('resident-a');
     expect(first.leaseId).toBe(LEASE_A);
   });
@@ -254,7 +258,7 @@ describe('UtilityRunsService.createRun', () => {
     await expect(service.createRun(basePayload())).rejects.toThrow(
       'Every row must be an active lease of the selected property where Leaseting bills water',
     );
-    expect(txMock.bill.create).not.toHaveBeenCalled();
+    expect(txMock.bill.createMany).not.toHaveBeenCalled();
   });
 
   it('reports already-billed rows as skipped instead of double-billing', async () => {
@@ -345,7 +349,7 @@ describe('UtilityRunsService.previewRun', () => {
     });
 
     await service.createRun(body);
-    expect(firstCreatedBill(txMock.bill.create)).toMatchObject({
+    expect(firstCreatedBill(txMock.bill.createMany)).toMatchObject({
       residentId: 'owner-a',
       leaseId: null,
       ownershipId: OWNERSHIP_A,

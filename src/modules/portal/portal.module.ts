@@ -5,7 +5,12 @@ import { MaintenanceRequestsModule } from '../maintenance-requests/maintenance-r
 import { PaymentDestinationsModule } from '../payment-destinations/payment-destinations.module';
 import { PaymentSubmissionsModule } from '../payment-submissions/payment-submissions.module';
 import { PrivacyModule } from '../privacy/privacy.module';
+import { PortalAnnouncementsController } from './announcements/portal-announcements.controller';
+import { PortalAnnouncementsService } from './announcements/portal-announcements.service';
 import { PortalController } from './portal.controller';
+import { PortalResidenceController } from './residence/portal-residence.controller';
+import { PortalResidenceService } from './residence/portal-residence.service';
+import { PortalDocumentsService } from './residence/portal-documents.service';
 import { PortalService } from './portal.service';
 import { PortalAccountService } from './portal-account.service';
 import { PortalSessionService } from './portal-session.service';
@@ -18,7 +23,14 @@ import { PortalSessionService } from './portal-session.service';
     PrivacyModule,
     AuditEventsModule,
   ],
-  controllers: [PortalController],
-  providers: [PortalService, PortalAccountService, PortalSessionService],
+  controllers: [PortalController, PortalResidenceController, PortalAnnouncementsController],
+  providers: [
+    PortalService,
+    PortalAccountService,
+    PortalResidenceService,
+    PortalDocumentsService,
+    PortalAnnouncementsService,
+    PortalSessionService,
+  ],
 })
 export class PortalModule {}

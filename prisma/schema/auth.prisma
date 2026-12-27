@@ -43,6 +43,7 @@ model User {
   startedMaintenanceRounds     MaintenanceRequestRound[] @relation("MaintenanceRequestRoundStartedBy")
   resolvedMaintenanceRounds    MaintenanceRequestRound[] @relation("MaintenanceRequestRoundResolvedBy")
   reopenedMaintenanceRounds    MaintenanceRequestRound[] @relation("MaintenanceRequestRoundReopenedBy")
+  maintenanceRequestComments   MaintenanceRequestComment[]
   endedParkingPasses           ParkingPass[]             @relation("ParkingPassEndedBy")
   takenParkingPassPayments     ParkingPassPayment[]      @relation("ParkingPassPaymentTakenBy")
   refundedParkingPasses        ParkingPassRefund[]       @relation("ParkingPassRefundedBy")

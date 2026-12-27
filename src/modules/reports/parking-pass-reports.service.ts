@@ -7,6 +7,7 @@ import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { billBalance } from '../bills/bill-balance';
 import { billSourceUnitSelect, billSourceUnitWhere } from '../bills/bill-source';
+import { passPaymentsWhere } from '../parking-overview/parking-collections.util';
 import { passBillReviewReason, passCovers } from '../parking-passes/parking-pass.util';
 import { ActivePassesQueryDTO, UnpaidPassBillsQueryDTO } from './dto/parking-pass-report-query.dto';
 import { ParkingReportQueryDTO } from './dto/parking-report-query.dto';
@@ -16,15 +17,19 @@ import {
   OpenPassBill,
   ParkingPassPaymentsReport,
   PassMoneyEntry,
+  PassMoneyTotals,
   PassResident,
   UnpaidPassBillsReport,
   buildActivePassesReport,
   buildParkingPassPaymentsReport,
   buildUnpaidPassBillsReport,
+  passMoneyNet,
   passPaymentSource,
 } from './parking-pass-reports.util';
 import { resolveParkingReportWindow } from './parking-report-window';
 import { fullName } from './report-format.util';
+
+const ZERO = new Prisma.Decimal(0);
 
 const residentSourceSelect = {
   lease: { select: { resident: { select: { id: true, firstName: true, lastName: true } }, unit: { select: { unitNo: true } } } },
@@ -126,21 +131,18 @@ export class ParkingPassReportsService {
    */
   async getPassMoney(
     scope: PropertyScope,
-    filter: { propertyId?: string; terminalId?: string },
+    filter: PassMoneyFilter,
     start: Date,
     end: Date,
   ): Promise<PassMoneyEntry[]> {
-    const paymentWhere: Prisma.ParkingPassPaymentWhereInput = {
-      pass: scope.parkingPassWhere(filter.propertyId ? { propertyId: filter.propertyId } : {}),
-      ...(filter.terminalId && { shift: { terminalId: filter.terminalId } }),
-    };
+    const where = passMoneyWhere(scope, filter, start, end);
     const [payments, refunds] = await Promise.all([
       this.tenantPrisma.client.parkingPassPayment.findMany({
-        where: { AND: [paymentWhere, { paidAt: { gte: start, lt: end } }] },
+        where: where.payments,
         select: passPaymentSelect,
       }),
       this.tenantPrisma.client.parkingPassRefund.findMany({
-        where: { createdAt: { gte: start, lt: end }, payment: paymentWhere },
+        where: where.refunds,
         select: {
           id: true,
           amount: true,
@@ -176,6 +178,32 @@ export class ParkingPassReportsService {
         reason: refund.reason,
       })),
     ];
+  }
+
+  /** What `getPassMoney` adds up to, without loading its rows. */
+  async getPassMoneyTotals(
+    scope: PropertyScope,
+    filter: PassMoneyFilter,
+    start: Date,
+    end: Date,
+  ): Promise<PassMoneyTotals> {
+    const where = passMoneyWhere(scope, filter, start, end);
+    const [payments, refunds] = await Promise.all([
+      this.tenantPrisma.client.parkingPassPayment.aggregate({
+        where: where.payments,
+        _count: { _all: true },
+        _sum: { amount: true },
+      }),
+      this.tenantPrisma.client.parkingPassRefund.aggregate({
+        where: where.refunds,
+        _count: { _all: true },
+        _sum: { amount: true },
+      }),
+    ]);
+    return passMoneyNet(
+      { count: payments._count._all, amount: payments._sum.amount ?? ZERO },
+      { count: refunds._count._all, amount: refunds._sum.amount ?? ZERO },
+    );
   }
 
   async getUnpaidPassBills(query: UnpaidPassBillsQueryDTO, today = dateOnlyToday()): Promise<UnpaidPassBillsReport> {
@@ -265,6 +293,20 @@ export class ParkingPassReportsService {
     if (propertyId) scope.assertIncludes(propertyId);
     return scope;
   }
+}
+
+interface PassMoneyFilter {
+  propertyId?: string;
+  terminalId?: string;
+}
+
+function passMoneyWhere(scope: PropertyScope, filter: PassMoneyFilter, start: Date, end: Date) {
+  const payment = passPaymentsWhere(scope, filter);
+  const window = { gte: start, lt: end };
+  return {
+    payments: { AND: [payment, { paidAt: window }] } satisfies Prisma.ParkingPassPaymentWhereInput,
+    refunds: { createdAt: window, payment } satisfies Prisma.ParkingPassRefundWhereInput,
+  };
 }
 
 function passMoneyBase(payment: PassPaymentRow) {

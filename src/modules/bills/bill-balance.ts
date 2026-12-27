@@ -21,7 +21,8 @@ export interface BillBalance {
 
 /**
  * The one place a bill's balance is worked out from its loaded payments. Under the bill's
- * lock, money paths read the sum in SQL instead (`sumConfirmedPayments` in bill-settlement.ts).
+ * lock, money paths read the sum in SQL instead (`sumConfirmedPayments` in bill-settlement.ts),
+ * and reports over many bills work the same balance out in Postgres (`reports/*.query.ts`).
  */
 export function billBalance(bill: BillWithPayments): BillBalance {
   const paid = bill.payments.reduce((sum, payment) => sum.plus(payment.amount), ZERO);

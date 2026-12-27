@@ -7,6 +7,8 @@ describe('applyOrganizationPatch', () => {
     addressLine: '624 Quezon Ave.',
     city: 'Makati',
     contactEmail: null,
+    contactPhone: '(02) 8123 4567',
+    officeHours: null,
     logo: 'logo.png',
   };
 
@@ -35,6 +37,14 @@ describe('applyOrganizationPatch', () => {
         logo: 'logo.png',
       }),
     ).toEqual({ kind: 'unchanged' });
+  });
+
+  it('sets and clears the contact details tenants see', () => {
+    expect(applyOrganizationPatch(current, { contactPhone: null, officeHours: 'Mon to Sat, 9 AM to 6 PM' })).toEqual({
+      kind: 'changed',
+      data: { contactPhone: null, officeHours: 'Mon to Sat, 9 AM to 6 PM' },
+    });
+    expect(applyOrganizationPatch(current, { contactPhone: '(02) 8123 4567' })).toEqual({ kind: 'unchanged' });
   });
 
   it('yields city null when clearing Makati', () => {

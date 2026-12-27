@@ -20,12 +20,14 @@ import { PaginatedResponse } from '../../common/responses/paginated-api.response
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { toAuditActor } from '../members/member-records';
 import { LeaseRiskService, ResidentRiskProfile } from '../leases/risk/lease-risk.service';
+import { ChangesBriefRecords } from '../morning-briefs/schedule/changes-brief-records.decorator';
 import { CreateResidentDTO } from './dto/create-resident.dto';
 import { FilterResidentsDTO } from './dto/filter-residents.dto';
 import { UpdateResidentDTO } from './dto/update-resident.dto';
 import { ResidentDetail, ResidentListItem, ResidentResponse, ResidentsService } from './residents.service';
 
 @Controller('residents')
+@ChangesBriefRecords()
 export class ResidentsController {
   constructor(
     private readonly residentsService: ResidentsService,

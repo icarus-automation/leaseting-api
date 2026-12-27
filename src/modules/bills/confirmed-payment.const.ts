@@ -1,4 +1,9 @@
+import { Prisma } from '@prisma/client';
+
 export const CONFIRMED_PAYMENT_WHERE = { voidedAt: null } as const;
+
+/** The same condition for raw SQL, on a `payments` table aliased `p`. */
+export const CONFIRMED_PAYMENT_SQL = Prisma.sql`p.voided_at IS NULL`;
 
 export const CONFIRMED_PAYMENT_AMOUNT_SELECT = {
   where: CONFIRMED_PAYMENT_WHERE,

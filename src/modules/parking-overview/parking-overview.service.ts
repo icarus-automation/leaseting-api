@@ -6,9 +6,10 @@ import { manilaDateOnly, manilaDayRange, manilaDayStart } from '../../common/uti
 import { PropertyScope } from '../../core/auth/property-scope';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
-import { runInTenantTransaction } from '../../core/database/tenant-context';
+import { queryAsTenant, runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
+import { OPEN_STAY } from '../parking-operations/open-stay.const';
 import {
   NO_NON_CASH,
   ShiftNonCash,
@@ -23,7 +24,7 @@ import {
 import { FilterParkingOverviewShiftsDTO } from './dto/filter-parking-overview-shifts.dto';
 import { FilterParkingPeakHoursDTO } from './dto/filter-parking-peak-hours.dto';
 import { FilterParkingRevenueTrendsDTO } from './dto/filter-parking-revenue-trends.dto';
-import { paidExitsWhere, passPaymentsWhere, voidedStaysWhere } from './parking-collections.util';
+import { paidExitsWhere, voidedStaysWhere } from './parking-collections.util';
 import { ParkingOverviewScopeDTO } from './dto/parking-overview-scope.dto';
 import { VerifyParkingShiftDTO } from './dto/verify-parking-shift.dto';
 import { VoidParkingSessionDTO } from './dto/void-parking-session.dto';
@@ -33,11 +34,10 @@ import {
   buildParkingPeakHours,
   parkingHourCountsSql,
 } from './parking-peak-hours.util';
+import { fetchParkingRevenueDays } from './parking-revenue-trends.query';
 import {
-  ParkingRevenueTrendEvent,
   ParkingRevenueTrends,
   buildParkingRevenueTrends,
-  collectedSessionFee,
   resolveParkingRevenueTrendWindow,
 } from './parking-revenue-trends.util';
 
@@ -158,9 +158,9 @@ export class ParkingOverviewService {
 
     const sessions = await this.tenantPrisma.client.parkingSession.findMany({
       where: scope.parkingSessionWhere({
-        status: inPark
-          ? ParkingSessionStatus.OPEN
-          : { in: [ParkingSessionStatus.PAID, ParkingSessionStatus.VOID] },
+        ...(inPark
+          ? OPEN_STAY
+          : { status: { in: [ParkingSessionStatus.PAID, ParkingSessionStatus.VOID] } }),
         ...this.terminalScope(query),
         ...(plate && { plateNumber: { contains: plate, mode: 'insensitive' } }),
       }),
@@ -295,7 +295,7 @@ export class ParkingOverviewService {
     const [inParkCount, openShiftCount, shiftsPendingConfirm, paidToday, voidsToday] =
       await Promise.all([
         this.tenantPrisma.client.parkingSession.count({
-          where: scope.parkingSessionWhere({ status: ParkingSessionStatus.OPEN, ...filter }),
+          where: scope.parkingSessionWhere({ ...OPEN_STAY, ...filter }),
         }),
         this.tenantPrisma.client.parkingShift.count({
           where: scope.parkingShiftWhere({ status: ParkingShiftStatus.OPEN, ...filter }),
@@ -327,71 +327,42 @@ export class ParkingOverviewService {
    * Paid exit fees plus pass sales, less pass refunds, per Manila day, week, or month.
    * Open and voided stays are not revenue. A pass-covered exit contributes its gate
    * fee only; the sale is the pass payment, dated when it was paid, so one entered
-   * late counts on its own day. A refund is dated when it was made.
+   * late counts on its own day. A refund is dated when it was made. Added up in
+   * Postgres, so a long window never loads its stays.
    */
   async getRevenueTrends(query: FilterParkingRevenueTrendsDTO): Promise<ParkingRevenueTrends> {
     const window = resolveParkingRevenueTrendWindow(query, manilaDateOnly(new Date()));
     const { start, end } = manilaDayRange(window.from, window.to);
     const scope = await this.propertyScope.assertParkingFilter(query);
-    const paymentWhere = passPaymentsWhere(scope, query);
-
-    const [sessions, payments, refunds] = await Promise.all([
-      this.tenantPrisma.client.parkingSession.findMany({
-        where: scope.parkingSessionWhere({
-          status: ParkingSessionStatus.PAID,
-          exitAt: { gte: start, lt: end },
-          ...this.terminalScope(query),
-        }),
-        select: { status: true, exitAt: true, feeAmount: true },
-      }),
-      this.tenantPrisma.client.parkingPassPayment.findMany({
-        where: { AND: [paymentWhere, { paidAt: { gte: start, lt: end } }] },
-        select: { paidAt: true, amount: true },
-      }),
-      this.tenantPrisma.client.parkingPassRefund.findMany({
-        where: { createdAt: { gte: start, lt: end }, payment: paymentWhere },
-        select: { createdAt: true, amount: true },
-      }),
-    ]);
-
-    const events: ParkingRevenueTrendEvent[] = [];
-    for (const stay of sessions) {
-      const amount = collectedSessionFee(stay);
-      if (amount === null || stay.exitAt === null) continue;
-      events.push({ at: stay.exitAt, amount, source: 'session' });
-    }
-    for (const payment of payments) {
-      events.push({ at: payment.paidAt, amount: payment.amount, source: 'pass' });
-    }
-    for (const refund of refunds) {
-      events.push({ at: refund.createdAt, amount: refund.amount.negated(), source: 'pass' });
-    }
-    return buildParkingRevenueTrends(events, window);
+    const days = await fetchParkingRevenueDays(this.tenantPrisma, {
+      start,
+      end,
+      terminalId: query.terminalId,
+      propertyId: query.propertyId,
+      scopePropertyIds: scope.propertyIds,
+    });
+    return buildParkingRevenueTrends(days, window);
   }
 
   /**
    * Arrivals and exits by Manila hour over the revenue trends window for the
    * same query. One aggregate in Postgres: a long window never loads its stays.
-   * The batch sets the RLS organization on the connection the query runs on.
    */
   async getPeakHours(query: FilterParkingPeakHoursDTO): Promise<ParkingPeakHours> {
     const window = resolveParkingRevenueTrendWindow(query, manilaDateOnly(new Date()));
     const { start, end } = manilaDayRange(window.from, window.to);
     const scope = await this.propertyScope.assertParkingFilter(query);
-    const { client, organizationId } = this.tenantPrisma;
-    const [, counts] = await client.$transaction([
-      client.$executeRaw`SELECT set_config('app.current_org_id', ${organizationId}, true)`,
-      client.$queryRaw<ParkingHourCount[]>(
-        parkingHourCountsSql({
-          organizationId,
-          start,
-          end,
-          terminalId: query.terminalId,
-          propertyId: query.propertyId,
-          scopePropertyIds: scope.propertyIds,
-        }),
-      ),
-    ]);
+    const counts = await queryAsTenant<ParkingHourCount>(
+      this.tenantPrisma,
+      parkingHourCountsSql({
+        organizationId: this.tenantPrisma.organizationId,
+        start,
+        end,
+        terminalId: query.terminalId,
+        propertyId: query.propertyId,
+        scopePropertyIds: scope.propertyIds,
+      }),
+    );
     return buildParkingPeakHours(counts, window);
   }
 

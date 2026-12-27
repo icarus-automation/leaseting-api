@@ -12,7 +12,7 @@ import {
 } from './resident-documents.service';
 
 const tx = {
-  residentDocument: { create: jest.fn(), delete: jest.fn() },
+  residentDocument: { create: jest.fn(), update: jest.fn(), delete: jest.fn() },
   lease: { findFirst: jest.fn() },
 };
 
@@ -31,6 +31,7 @@ const document = {
   mimeType: 'application/pdf',
   sizeBytes: 5,
   label: 'Lease contract',
+  sharedAt: null as Date | null,
   createdAt: new Date('2026-03-01T00:00:00.000Z'),
 };
 
@@ -78,6 +79,7 @@ describe('ResidentDocumentsService', () => {
       mimeType: 'application/pdf',
       sizeBytes: 5,
       label: 'Lease contract',
+      sharedAt: null,
       createdAt: document.createdAt,
     });
     expect(response).not.toHaveProperty('url');
@@ -90,6 +92,44 @@ describe('ResidentDocumentsService', () => {
         after: { label: 'Lease contract', fileName: 'Contract.pdf' },
       }),
     );
+  });
+
+  it('shares a file with its tenant, takes it back, and records both', async () => {
+    const sharedAt = new Date('2026-12-27T02:00:00.000Z');
+    client.residentDocument.findFirst.mockResolvedValue(document);
+    tx.residentDocument.update.mockResolvedValue({ ...document, sharedAt });
+
+    const shared = await service.setResidentDocumentShared('doc-1', true, actor);
+
+    expect(shared.sharedAt).toBe(sharedAt);
+    expect(tx.residentDocument.update).toHaveBeenCalledWith({
+      where: { id: 'doc-1' },
+      data: { sharedAt: expect.any(Date) as Date },
+    });
+    expect(audit.record.mock.calls[0][1]).toMatchObject({
+      action: AuditAction.RESIDENT_DOCUMENT_SHARED,
+      propertyId: 'property-1',
+      before: { sharedWithTenant: 'No' },
+      after: { sharedWithTenant: 'Yes' },
+    });
+
+    client.residentDocument.findFirst.mockResolvedValue({ ...document, sharedAt });
+    tx.residentDocument.update.mockResolvedValue(document);
+
+    const unshared = await service.setResidentDocumentShared('doc-1', false, actor);
+
+    expect(unshared.sharedAt).toBeNull();
+    expect(tx.residentDocument.update).toHaveBeenLastCalledWith({ where: { id: 'doc-1' }, data: { sharedAt: null } });
+    expect(audit.record.mock.calls[1][1]).toMatchObject({ action: AuditAction.RESIDENT_DOCUMENT_UNSHARED });
+  });
+
+  it('writes nothing when the file is already shared as asked', async () => {
+    client.residentDocument.findFirst.mockResolvedValue(document);
+
+    await expect(service.setResidentDocumentShared('doc-1', false, actor)).resolves.toMatchObject({ sharedAt: null });
+
+    expect(tx.residentDocument.update).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
   });
 
   it('removes the uploaded object when the audit insert fails', async () => {

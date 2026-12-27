@@ -39,6 +39,17 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'GET /maintenance-requests/:id/attachments/:name': ['owner', 'admin', 'member'],
   'POST /maintenance-requests/:id/cancel': ['owner', 'admin', 'member'],
   'POST /maintenance-requests/:id/reopen': ['owner', 'admin', 'member'],
+  // Replying to a tenant, and noting something for staff, follow Manage work orders.
+  'POST /maintenance-requests/:id/comments': ['owner', 'admin', 'member'],
+  'POST /portal/maintenance-requests/:id/comments': ['owner', 'admin', 'member', 'resident'],
+  // Building notices: their own permissions, which only owner and admin hold by default.
+  'GET /announcements': ['owner', 'admin'],
+  'POST /announcements': ['owner', 'admin'],
+  'PUT /announcements/:id': ['owner', 'admin'],
+  'POST /announcements/:id/publish': ['owner', 'admin'],
+  'POST /announcements/:id/remove': ['owner', 'admin'],
+  'GET /portal/announcements': ['owner', 'admin', 'member', 'resident'],
+  'GET /portal/announcements/:id': ['owner', 'admin', 'member', 'resident'],
   'GET /portal/maintenance-requests/:id/attachments/:name': ['owner', 'admin', 'member', 'resident'],
   'POST /portal/maintenance-requests/:id/cancel': ['owner', 'admin', 'member', 'resident'],
   'POST /portal/maintenance-requests/:id/reopen': ['owner', 'admin', 'member', 'resident'],
@@ -69,6 +80,13 @@ const ROUTES_ADDED_AFTER_BASELINE: Record<string, readonly OrganizationMemberRol
   'GET /audit-events': ['owner', 'admin'],
   'GET /audit-events/actors': ['owner', 'admin'],
   'GET /resident-documents/:id/file': ['owner', 'admin'],
+  'PATCH /resident-documents/:id/sharing': ['owner', 'admin', 'member'],
+  // The resident's own lease, office contact, shared files, and receipts.
+  'GET /portal/leases': ['owner', 'admin', 'member', 'resident'],
+  'GET /portal/contact': ['owner', 'admin', 'member', 'resident'],
+  'GET /portal/documents': ['owner', 'admin', 'member', 'resident'],
+  'GET /portal/documents/:id/file': ['owner', 'admin', 'member', 'resident'],
+  'GET /portal/payments/:id/receipt': ['owner', 'admin', 'member', 'resident'],
   'GET /roles': ['owner', 'admin', 'member'],
   'GET /roles/:roleId': ['owner', 'admin', 'member'],
   'POST /roles': ['owner', 'admin'],
@@ -217,7 +235,7 @@ async function canCall(route: Route, caller: Caller): Promise<boolean> {
         .fn()
         .mockResolvedValue(
           resolved.role
-            ? { role: resolved.role, organizationId: 'org-1', grantedPermissions: resolved.grantedPermissions }
+            ? { role: resolved.role, status: 'ACTIVE', organizationId: 'org-1', grantedPermissions: resolved.grantedPermissions }
             : null,
         ),
     },
@@ -243,9 +261,10 @@ async function canCall(route: Route, caller: Caller): Promise<boolean> {
     switchToHttp: () => ({ getRequest: () => request }),
   } as unknown as ExecutionContext;
 
+  const accessContext = new AccessContextService(prisma as never);
   const guards: CanActivate[] = [
-    new AudienceGuard(reflector, prisma as never),
-    new PermissionGuard(reflector, new AccessContextService(prisma as never)),
+    new AudienceGuard(reflector, accessContext),
+    new PermissionGuard(reflector, accessContext),
   ];
   for (const guard of guards) {
     try {

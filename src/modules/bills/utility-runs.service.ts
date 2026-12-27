@@ -166,7 +166,7 @@ export class UtilityRunsService {
       );
 
       const skipped: UtilityRunSkippedRow[] = [];
-      let created = 0;
+      const bills: Prisma.BillCreateManyInput[] = [];
       let totalAmount = new Prisma.Decimal(0);
 
       for (const row of body.rows) {
@@ -204,22 +204,20 @@ export class UtilityRunsService {
           continue;
         }
 
-        await tx.bill.create({
-          data: {
-            organizationId,
-            ...(account.kind === 'lease' ? leaseBillSource(account) : ownershipBillSource(account)),
-            type: body.type,
-            amount,
-            dueDate: rentDueDate(billingPeriod, account.dueDay),
-            billingPeriod,
-            utilityDetail,
-          },
+        bills.push({
+          organizationId,
+          ...(account.kind === 'lease' ? leaseBillSource(account) : ownershipBillSource(account)),
+          type: body.type,
+          amount,
+          dueDate: rentDueDate(billingPeriod, account.dueDay),
+          billingPeriod,
+          utilityDetail,
         });
-        created += 1;
         totalAmount = totalAmount.plus(amount);
       }
+      if (bills.length > 0) await tx.bill.createMany({ data: bills });
 
-      return { created, skipped, totalAmount: totalAmount.toFixed(2) };
+      return { created: bills.length, skipped, totalAmount: totalAmount.toFixed(2) };
     });
   }
 

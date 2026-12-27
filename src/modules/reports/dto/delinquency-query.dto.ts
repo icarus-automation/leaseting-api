@@ -1,7 +1,9 @@
 import { Type } from 'class-transformer';
 import { IsDateString, IsInt, IsOptional, IsUUID, Max, Min } from 'class-validator';
 
-export class DelinquencyQueryDTO {
+import { TenantDetailQueryDTO } from './tenant-detail-query.dto';
+
+export class DelinquencyQueryDTO extends TenantDetailQueryDTO {
   @IsOptional()
   @IsDateString()
   asOf?: string;

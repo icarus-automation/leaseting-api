@@ -22,6 +22,11 @@ describe('appPagesFor', () => {
     expect(titles(['leases:view', 'bills:view'])).toEqual(expect.arrayContaining(['Calendar', 'Leases', 'Bills']));
   });
 
+  it('offers building notices to someone who can view them, not to everyone who sees work orders', () => {
+    expect(titles(['announcements:view'])).toContain('Building notices');
+    expect(titles(['maintenance_requests:view'])).not.toContain('Building notices');
+  });
+
   it('opens Settings with any one of the cards it shows, and hides it with none', () => {
     expect(titles(['members:view'])).toContain('Settings');
     expect(titles(['kit:use'])).toEqual(['Dashboard']);

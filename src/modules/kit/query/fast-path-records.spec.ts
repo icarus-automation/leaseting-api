@@ -92,6 +92,7 @@ describe('fastParse — audit log', () => {
 
   it('reads work orders and maintenance as their own area', () => {
     expect(parse('audit-events', 'work order changes by maria').raw).toEqual({ area: 'maintenance', actor: 'maria' });
+    expect(parse('audit-events', 'building notice changes by maria').raw).toEqual({ area: 'announcements', actor: 'maria' });
   });
 
   it('reads a lone name as what was changed', () => {

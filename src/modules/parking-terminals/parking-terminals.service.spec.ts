@@ -29,7 +29,19 @@ describe('ParkingTerminalsService', () => {
     property: { id: 'prop-1', name: 'Brickstone', isArchived: false },
   };
 
-  beforeEach(() => jest.clearAllMocks());
+  type UsageWhere = { shifts?: unknown; sessions?: unknown };
+  /** Answers the list with `rows`, and which terminals have shifts or sessions with those ids. */
+  const stored = (rows: (typeof terminal)[], shifts: string[] = [], sessions: string[] = []) =>
+    client.parkingTerminal.findMany.mockImplementation(({ where }: { where: UsageWhere }) => {
+      if (where.shifts) return Promise.resolve(shifts.map((id) => ({ id })));
+      if (where.sessions) return Promise.resolve(sessions.map((id) => ({ id })));
+      return Promise.resolve(rows);
+    });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    stored([]);
+  });
 
   it('creates a terminal bound to an active property', async () => {
     client.property.findFirst.mockResolvedValue({ id: 'prop-1' });
@@ -62,7 +74,7 @@ describe('ParkingTerminalsService', () => {
   });
 
   it('filters the list by property when asked', async () => {
-    client.parkingTerminal.findMany.mockResolvedValue([terminal]);
+    stored([terminal]);
 
     await service.getAllParkingTerminals({ propertyId: 'prop-1' });
 
@@ -70,6 +82,44 @@ describe('ParkingTerminalsService', () => {
       where: { propertyId: 'prop-1' },
       include: expect.any(Object) as unknown,
     });
+  });
+
+  it('reports history for a terminal with shifts or sessions, and none for an empty one', async () => {
+    stored(
+      [
+        { ...terminal, id: 'empty', name: 'A' },
+        { ...terminal, id: 'shifts', name: 'B' },
+        { ...terminal, id: 'sessions', name: 'C' },
+      ],
+      ['shifts'],
+      ['sessions'],
+    );
+
+    const result = await service.getAllParkingTerminals({});
+
+    // Existence, never a count, and one relation per read: a count or an OR reads every stay.
+    for (const relation of ['shifts', 'sessions']) {
+      expect(client.parkingTerminal.findMany).toHaveBeenCalledWith({
+        where: { [relation]: { some: {} } },
+        select: { id: true },
+      });
+    }
+    expect(JSON.stringify(client.parkingTerminal.findMany.mock.calls)).not.toMatch(/_count|"OR"/);
+    expect(result.map(({ id, hasHistory }) => [id, hasHistory])).toEqual([
+      ['empty', false],
+      ['shifts', true],
+      ['sessions', true],
+    ]);
+  });
+
+  it('keeps reporting history after a terminal is disabled', async () => {
+    client.parkingTerminal.findFirst.mockResolvedValueOnce({ id: 'term-1', propertyId: 'prop-1' });
+    client.parkingTerminal.update.mockResolvedValue({ ...terminal, isActive: false });
+    stored([], ['term-1'], ['term-1']);
+
+    const result = await service.updateParkingTerminal('term-1', { isActive: false });
+
+    expect(result).toMatchObject({ isActive: false, hasHistory: true });
   });
 
   describe('deleting a terminal', () => {

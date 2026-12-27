@@ -21,6 +21,7 @@ import { PaginatedResponse } from '../../common/responses/paginated-api.response
 import { OpenRouterService, ReceiptScanResult } from '../../core/ai/openrouter.service';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { ChangesBriefRecords } from '../morning-briefs/schedule/changes-brief-records.decorator';
 import { BillDetail, BillListItem, BillsService, BillsSummary } from './bills.service';
 import { PostDepositChargeDTO } from '../deposits/dto/post-deposit-charge.dto';
 import { CancelBillDTO } from './dto/cancel-bill.dto';
@@ -30,6 +31,7 @@ import { UpdateBillDTO } from './dto/update-bill.dto';
 import { ManualReminderResult, PaymentRemindersService } from './payment-reminders.service';
 
 @Controller()
+@ChangesBriefRecords()
 export class BillsController {
   constructor(
     private readonly billsService: BillsService,

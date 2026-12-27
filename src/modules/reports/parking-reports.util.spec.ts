@@ -2,7 +2,7 @@ import { ParkingShiftStatus, PaymentMethod, Prisma } from '@prisma/client';
 
 import {
   DeclaredShift,
-  PaidExit,
+  PaidExitTally,
   VoidedSession,
   buildParkingRevenueReport,
   buildParkingVoidReport,
@@ -14,27 +14,58 @@ const WINDOW = { from: '2026-09-01', to: '2026-09-30' };
 const manila = (day: number, hour = 9, minute = 0): Date =>
   new Date(Date.UTC(2026, 8, day, hour - 8, minute));
 
-const exit = (overrides: Partial<PaidExit> = {}): PaidExit => ({
-  id: 'session-1',
-  exitAt: manila(3),
-  billedMinutes: 120,
-  feeAmount: new Prisma.Decimal('100.00'),
-  propertyId: 'prop-1',
-  propertyName: 'Brickstone',
-  terminalId: 'term-1',
-  terminalName: 'Basement Gate',
-  vehicleTypeId: 'vt-1',
-  vehicleTypeName: 'Car',
-  attendantId: 'user-1',
-  attendantName: 'Ana Reyes',
-  shiftId: 'shift-1',
-  shiftOpenedAt: manila(3, 6),
-  ratePlanName: 'Hourly',
-  ratePlanOverridden: false,
-  paymentMethod: PaymentMethod.CASH,
-  passId: null,
-  ...overrides,
-});
+interface Exit {
+  day: string;
+  billedMinutes: number;
+  feeAmount: Prisma.Decimal;
+  propertyId: string;
+  propertyName: string;
+  terminalId: string;
+  terminalName: string;
+  vehicleTypeId: string;
+  vehicleTypeName: string;
+  attendantId: string | null;
+  attendantName: string | null;
+  shiftId: string | null;
+  shiftOpenedAt: Date | null;
+  ratePlanName: string | null;
+  ratePlanOverridden: boolean;
+  paymentMethod: PaymentMethod;
+  onPass: boolean;
+}
+
+/** What Postgres answers for one exit on its own: a tally of one in every breakdown. */
+const exit = (overrides: Partial<Exit> = {}): PaidExitTally[] => {
+  const { billedMinutes, feeAmount, paymentMethod, ratePlanOverridden, ...stay }: Exit = {
+    day: '2026-09-03',
+    billedMinutes: 120,
+    feeAmount: new Prisma.Decimal('100.00'),
+    propertyId: 'prop-1',
+    propertyName: 'Brickstone',
+    terminalId: 'term-1',
+    terminalName: 'Basement Gate',
+    vehicleTypeId: 'vt-1',
+    vehicleTypeName: 'Car',
+    attendantId: 'user-1',
+    attendantName: 'Ana Reyes',
+    shiftId: 'shift-1',
+    shiftOpenedAt: manila(3, 6),
+    ratePlanName: 'Hourly',
+    ratePlanOverridden: false,
+    paymentMethod: PaymentMethod.CASH,
+    onPass: false,
+    ...overrides,
+  };
+  const sums = {
+    exits: 1,
+    collected: feeAmount,
+    nonCashCollected: paymentMethod === PaymentMethod.CASH ? new Prisma.Decimal(0) : feeAmount,
+    billedMinutes,
+    overridden: ratePlanOverridden ? 1 : 0,
+  };
+  const breakdowns = ['day', 'terminal', 'attendant', 'vehicle-type', 'rate-plan', 'shift'] as const;
+  return breakdowns.map((breakdown) => ({ breakdown, ...stay, ...sums }));
+};
 
 const shift = (overrides: Partial<DeclaredShift> = {}): DeclaredShift => ({
   id: 'shift-1',
@@ -82,8 +113,8 @@ describe('parking-reports.util', () => {
     it('totals the cash, the exits and the billed minutes', () => {
       const report = buildParkingRevenueReport(
         [
-          exit({ id: 's1', feeAmount: new Prisma.Decimal('60.00'), billedMinutes: 60 }),
-          exit({ id: 's2', feeAmount: new Prisma.Decimal('40.50'), billedMinutes: 30 }),
+          ...exit({ feeAmount: new Prisma.Decimal('60.00'), billedMinutes: 60 }),
+          ...exit({ feeAmount: new Prisma.Decimal('40.50'), billedMinutes: 30 }),
         ],
         WINDOW,
       );
@@ -102,9 +133,9 @@ describe('parking-reports.util', () => {
     it('counts the exits charged above the best rate, by plan, and the money taken through destinations', () => {
       const report = buildParkingRevenueReport(
         [
-          exit({ id: 's1', ratePlanName: 'Hourly', ratePlanOverridden: true }),
-          exit({ id: 's2', ratePlanName: 'Daily', paymentMethod: PaymentMethod.ONLINE }),
-          exit({ id: 's3', ratePlanName: 'Daily' }),
+          ...exit({ ratePlanName: 'Hourly', ratePlanOverridden: true }),
+          ...exit({ ratePlanName: 'Daily', paymentMethod: PaymentMethod.ONLINE }),
+          ...exit({ ratePlanName: 'Daily' }),
         ],
         WINDOW,
       );
@@ -119,9 +150,9 @@ describe('parking-reports.util', () => {
     it('has every breakdown add back up to the same cash', () => {
       const report = buildParkingRevenueReport(
         [
-          exit({ id: 's1', terminalId: 'term-1', vehicleTypeId: 'vt-1' }),
-          exit({ id: 's2', terminalId: 'term-2', terminalName: 'Podium', vehicleTypeId: 'vt-2' }),
-          exit({ id: 's3', attendantId: 'user-2', attendantName: 'Ben Cruz' }),
+          ...exit({ terminalId: 'term-1', vehicleTypeId: 'vt-1' }),
+          ...exit({ terminalId: 'term-2', terminalName: 'Podium', vehicleTypeId: 'vt-2' }),
+          ...exit({ attendantId: 'user-2', attendantName: 'Ben Cruz' }),
         ],
         WINDOW,
       );
@@ -134,7 +165,7 @@ describe('parking-reports.util', () => {
 
     it('buckets an exit whose attendant is gone rather than dropping it', () => {
       const report = buildParkingRevenueReport(
-        [exit({ attendantId: null, attendantName: null })],
+        [...exit({ attendantId: null, attendantName: null })],
         WINDOW,
       );
 
@@ -143,18 +174,41 @@ describe('parking-reports.util', () => {
       expect(report.breakdowns.attendant[0].collected).toBe(report.totals.collected);
     });
 
-    it('dates a day row on the Manila calendar, not on UTC', () => {
-      const report = buildParkingRevenueReport([exit({ exitAt: manila(4, 0, 30) })], WINDOW);
+    it('names a shift by its first exit and merges the tallies its attendants and terminals split it into', () => {
+      const report = buildParkingRevenueReport(
+        [
+          ...exit({ attendantName: 'Ana Reyes' }),
+          ...exit({ attendantId: 'user-2', attendantName: 'Ben Cruz' }),
+          ...exit({ shiftId: null, shiftOpenedAt: null }),
+        ],
+        WINDOW,
+      );
 
-      expect(report.breakdowns.day[0].key).toBe('2026-09-04');
+      expect(report.breakdowns.shift.map((row) => [row.key, row.sublabel, row.exits])).toEqual([
+        ['shift-1', 'Ana Reyes', 2],
+        ['unassigned', null, 1],
+      ]);
+      expect(report.breakdowns.shift[0].label).toContain('Basement Gate · ');
+    });
+
+    it('adds the terminals of a property into one property row', () => {
+      const report = buildParkingRevenueReport(
+        [...exit(), ...exit({ terminalId: 'term-2', terminalName: 'Podium' })],
+        WINDOW,
+      );
+
+      expect(report.breakdowns.terminal).toHaveLength(2);
+      expect(report.breakdowns.property).toEqual([
+        expect.objectContaining({ key: 'prop-1', label: 'Brickstone', exits: 2, collected: '200.00', share: 100 }),
+      ]);
     });
 
     it('groups by the plan name snapshotted at exit, not by the plan today', () => {
       const report = buildParkingRevenueReport(
         [
-          exit({ id: 's1', ratePlanName: 'Hourly', feeAmount: new Prisma.Decimal('50.00') }),
-          exit({ id: 's2', ratePlanName: 'Daily', feeAmount: new Prisma.Decimal('400.00') }),
-          exit({ id: 's3', ratePlanName: null, feeAmount: new Prisma.Decimal('10.00') }),
+          ...exit({ ratePlanName: 'Hourly', feeAmount: new Prisma.Decimal('50.00') }),
+          ...exit({ ratePlanName: 'Daily', feeAmount: new Prisma.Decimal('400.00') }),
+          ...exit({ ratePlanName: null, feeAmount: new Prisma.Decimal('10.00') }),
         ],
         WINDOW,
       );
@@ -173,8 +227,8 @@ describe('parking-reports.util', () => {
     it('names an exit a monthly pass covered, and a lapsed one by the plan that priced it', () => {
       const report = buildParkingRevenueReport(
         [
-          exit({ id: 's1', ratePlanName: null, passId: 'pass-1', feeAmount: new Prisma.Decimal('0.00') }),
-          exit({ id: 's2', ratePlanName: 'Hourly', passId: 'pass-1', feeAmount: new Prisma.Decimal('50.00') }),
+          ...exit({ ratePlanName: null, onPass: true, feeAmount: new Prisma.Decimal('0.00') }),
+          ...exit({ ratePlanName: 'Hourly', onPass: true, feeAmount: new Prisma.Decimal('50.00') }),
         ],
         WINDOW,
       );
@@ -188,8 +242,8 @@ describe('parking-reports.util', () => {
     it('reads the period forwards by day and by cash everywhere else', () => {
       const report = buildParkingRevenueReport(
         [
-          exit({ id: 's1', exitAt: manila(9), feeAmount: new Prisma.Decimal('10.00') }),
-          exit({ id: 's2', exitAt: manila(2), feeAmount: new Prisma.Decimal('500.00') }),
+          ...exit({ day: '2026-09-09', feeAmount: new Prisma.Decimal('10.00') }),
+          ...exit({ day: '2026-09-02', feeAmount: new Prisma.Decimal('500.00') }),
         ],
         WINDOW,
       );

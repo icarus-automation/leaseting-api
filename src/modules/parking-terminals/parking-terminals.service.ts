@@ -1,5 +1,5 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { ParkingTerminal, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
@@ -15,17 +15,17 @@ export interface ParkingTerminalResponse {
   propertyId: string;
   propertyName: string;
   propertyIsArchived: boolean;
+  /** A shift or session was recorded on it, so it can be disabled but not deleted. */
+  hasHistory: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
 
-const propertyInclude = {
+const terminalInclude = {
   property: { select: { id: true, name: true, isArchived: true } },
 } as const;
 
-type TerminalWithProperty = ParkingTerminal & {
-  property: { id: string; name: string; isArchived: boolean };
-};
+type TerminalWithProperty = Prisma.ParkingTerminalGetPayload<{ include: typeof terminalInclude }>;
 
 @Injectable()
 export class ParkingTerminalsService {
@@ -46,9 +46,9 @@ export class ParkingTerminalsService {
           propertyId: body.propertyId,
           isActive: body.isActive ?? true,
         },
-        include: propertyInclude,
+        include: terminalInclude,
       });
-      return this.toParkingTerminalResponse(terminal);
+      return this.toParkingTerminalResponse(terminal, false);
     } catch (error) {
       throw mapPrismaWriteError(error, 'Terminal name already in use at this property');
     }
@@ -61,11 +61,16 @@ export class ParkingTerminalsService {
     const where: Prisma.ParkingTerminalWhereInput = query.propertyId
       ? { propertyId: query.propertyId }
       : {};
-    const terminals = await this.tenantPrisma.client.parkingTerminal.findMany({
-      where: scope.parkingTerminalWhere(where),
-      include: propertyInclude,
-    });
-    return this.sortTerminals(terminals).map((terminal) => this.toParkingTerminalResponse(terminal));
+    const [terminals, withHistory] = await Promise.all([
+      this.tenantPrisma.client.parkingTerminal.findMany({
+        where: scope.parkingTerminalWhere(where),
+        include: terminalInclude,
+      }),
+      this.findIdsWithHistory(),
+    ]);
+    return this.sortTerminals(terminals).map((terminal) =>
+      this.toParkingTerminalResponse(terminal, withHistory.has(terminal.id)),
+    );
   }
 
   async updateParkingTerminal(
@@ -86,9 +91,9 @@ export class ParkingTerminalsService {
           ...(body.propertyId !== undefined && { propertyId: body.propertyId }),
           ...(body.isActive !== undefined && { isActive: body.isActive }),
         },
-        include: propertyInclude,
+        include: terminalInclude,
       });
-      return this.toParkingTerminalResponse(terminal);
+      return this.toParkingTerminalResponse(terminal, (await this.findIdsWithHistory(id)).has(id));
     } catch (error) {
       throw mapPrismaWriteError(error, 'Terminal name already in use at this property');
     }
@@ -100,9 +105,9 @@ export class ParkingTerminalsService {
     await this.assertNoShiftsOrSessions(id);
     const terminal = await this.tenantPrisma.client.parkingTerminal.delete({
       where: { id },
-      include: propertyInclude,
+      include: terminalInclude,
     });
-    return this.toParkingTerminalResponse(terminal);
+    return this.toParkingTerminalResponse(terminal, false);
   }
 
   /** 404 for an unknown terminal, 403 for one at a property outside the caller's limits. */
@@ -125,6 +130,23 @@ export class ParkingTerminalsService {
     }
   }
 
+  /**
+   * The terminals a shift or a session was recorded on. Each read stops at a terminal's first
+   * match: counting would read every stay ever made, and so does one read with both under OR.
+   */
+  private async findIdsWithHistory(id?: string): Promise<Set<string>> {
+    const findIds = (recorded: Prisma.ParkingTerminalWhereInput) =>
+      this.tenantPrisma.client.parkingTerminal.findMany({
+        where: { ...(id && { id }), ...recorded },
+        select: { id: true },
+      });
+    const [withShifts, withSessions] = await Promise.all([
+      findIds({ shifts: { some: {} } }),
+      findIds({ sessions: { some: {} } }),
+    ]);
+    return new Set([...withShifts, ...withSessions].map((terminal) => terminal.id));
+  }
+
   private async assertActiveProperty(propertyId: string): Promise<void> {
     const property = await this.tenantPrisma.client.property.findFirst({
       where: { id: propertyId, isArchived: false },
@@ -142,7 +164,7 @@ export class ParkingTerminalsService {
     );
   }
 
-  private toParkingTerminalResponse(terminal: TerminalWithProperty): ParkingTerminalResponse {
+  private toParkingTerminalResponse(terminal: TerminalWithProperty, hasHistory: boolean): ParkingTerminalResponse {
     return {
       id: terminal.id,
       name: terminal.name,
@@ -150,6 +172,7 @@ export class ParkingTerminalsService {
       propertyId: terminal.property.id,
       propertyName: terminal.property.name,
       propertyIsArchived: terminal.property.isArchived,
+      hasHistory,
       createdAt: terminal.createdAt,
       updatedAt: terminal.updatedAt,
     };

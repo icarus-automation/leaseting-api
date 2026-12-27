@@ -118,7 +118,7 @@ describe('PropertyScope', () => {
       expect(where).toEqual({ AND: [{ unit: { propertyId: B } }, { unit: { propertyId: inA } }] });
     });
 
-    it('keeps unplaced tenants, onboardings without a unit and organization-wide destinations visible', () => {
+    it('keeps unplaced tenants, onboardings without a unit, and organization-wide destinations and notices visible', () => {
       const scope = limitedTo(A);
 
       expect(scope.residentWhere()).toEqual({
@@ -137,9 +137,9 @@ describe('PropertyScope', () => {
       expect(scope.onboardingWhere()).toEqual({
         AND: [{}, { OR: [{ unitId: null }, { unit: { propertyId: inA } }] }],
       });
-      expect(scope.paymentDestinationWhere()).toEqual({
-        AND: [{}, { OR: [{ propertyId: null }, { propertyId: inA }] }],
-      });
+      const inAOrEveryProperty = { AND: [{}, { OR: [{ propertyId: null }, { propertyId: inA }] }] };
+      expect(scope.paymentDestinationWhere()).toEqual(inAOrEveryProperty);
+      expect(scope.announcementWhere()).toEqual(inAOrEveryProperty);
     });
 
     it('shows a Kit event only when every property it concerns is within the limits', () => {

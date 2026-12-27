@@ -1,6 +1,7 @@
-import { ParkingSessionStatus, ParkingShiftStatus, PaymentMethod, Prisma } from '@prisma/client';
+import { ParkingShiftStatus, PaymentMethod, Prisma } from '@prisma/client';
 import { z } from 'zod';
 
+import { OPEN_STAY } from '../../../parking-operations/open-stay.const';
 import {
   paidExitsWhere,
   passPaymentsWhere,
@@ -109,7 +110,7 @@ export const parkingSummaryDataset = defineDataset({
           _sum: { amount: true },
         }),
         client.parkingSession.count({
-          where: propertyScope.parkingSessionWhere({ status: ParkingSessionStatus.OPEN, ...stays }),
+          where: propertyScope.parkingSessionWhere({ ...OPEN_STAY, ...stays }),
         }),
         client.parkingShift.count({
           where: propertyScope.parkingShiftWhere({ status: ParkingShiftStatus.OPEN, ...stays }),

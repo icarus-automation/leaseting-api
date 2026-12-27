@@ -31,6 +31,7 @@ const SMS_STATUS_WORDS: [RegExp, SoaSmsStatus][] = [
 /** More specific areas first: "tenant documents" is documents, not tenants. */
 const AUDIT_AREA_WORDS: [RegExp, AuditArea][] = [
   [/\bdocuments?\b/i, 'documents'],
+  [/\b(?:building notices?|announcements?)\b/i, 'announcements'],
   [/\b(?:onboardings?|move-?ins?)\b/i, 'onboarding'],
   [/\bparking\b/i, 'parking'],
   [/\b(?:team|staff|members?|invit(?:e|es|ation|ations)|roles?|permissions?)\b/i, 'team'],

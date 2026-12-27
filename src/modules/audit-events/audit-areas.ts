@@ -16,6 +16,7 @@ export const AUDIT_AREAS = [
   'properties',
   'units',
   'maintenance',
+  'announcements',
   'settings',
 ] as const;
 
@@ -57,6 +58,8 @@ export const AUDIT_ACTION_AREA = {
   [AuditAction.RESIDENT_DOCUMENT_VIEWED]: 'documents',
   [AuditAction.RESIDENT_DOCUMENT_DOWNLOADED]: 'documents',
   [AuditAction.RESIDENT_DOCUMENT_DELETED]: 'documents',
+  [AuditAction.RESIDENT_DOCUMENT_SHARED]: 'documents',
+  [AuditAction.RESIDENT_DOCUMENT_UNSHARED]: 'documents',
   [AuditAction.LEASE_CREATED]: 'leases',
   [AuditAction.LEASE_EDITED]: 'leases',
   [AuditAction.LEASE_TERMINATED]: 'leases',
@@ -85,6 +88,10 @@ export const AUDIT_ACTION_AREA = {
   [AuditAction.MAINTENANCE_REQUEST_RESOLVED]: 'maintenance',
   [AuditAction.MAINTENANCE_REQUEST_CANCELLED]: 'maintenance',
   [AuditAction.MAINTENANCE_REQUEST_REOPENED]: 'maintenance',
+  [AuditAction.ANNOUNCEMENT_CREATED]: 'announcements',
+  [AuditAction.ANNOUNCEMENT_EDITED]: 'announcements',
+  [AuditAction.ANNOUNCEMENT_PUBLISHED]: 'announcements',
+  [AuditAction.ANNOUNCEMENT_REMOVED]: 'announcements',
   [AuditAction.ORGANIZATION_UPDATED]: 'settings',
   [AuditAction.PAYMENT_DESTINATION_CREATED]: 'settings',
   [AuditAction.PAYMENT_DESTINATION_EDITED]: 'settings',

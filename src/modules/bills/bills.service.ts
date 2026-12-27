@@ -476,7 +476,8 @@ export class BillsService {
         find: (where, window) =>
           this.tenantPrisma.client.bill.findMany({
             where,
-            orderBy: { dueDate: 'desc' },
+            // Many bills share a due date; the id keeps their order the same from page to page.
+            orderBy: [{ dueDate: 'desc' }, { id: 'desc' }],
             ...window,
             include: billListInclude,
           }),

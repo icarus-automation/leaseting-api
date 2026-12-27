@@ -18,38 +18,65 @@ const NOW = new Date('2026-12-04T01:00:00.000Z');
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const decimal = (value: string) => new Prisma.Decimal(value);
-const resident = { firstName: 'Maria', lastName: 'Santos' };
-const leaseUnit = (unitNo: string) => ({ lease: { unit: { unitNo, propertyId: PROPERTY.id } }, ownership: null });
+const RESIDENT = { id: 'resident-1', firstName: 'Maria', lastName: 'Santos' };
+const residentId = RESIDENT.id;
+/** A bill's source: the lease of a unit, both named after the unit number. */
+const leaseUnit = (unitNo: string) => ({ leaseId: `lease-of-${unitNo}`, ownershipId: null });
+/** Stands in for the records a lookup by id would find. */
+const unitNamed = (unitNo: string, propertyId = PROPERTY.id) => ({ unitNo, propertyId });
 
 interface Rows {
   bills?: unknown[];
+  payments?: unknown[];
   submissions?: unknown[];
   requests?: unknown[];
   leases?: unknown[];
   terminals?: unknown[];
+  shifts?: { terminalId: string; [field: string]: unknown }[];
   units?: unknown[];
+  leasedUnitIds?: string[];
+  /** Where the looked-up units are, PROPERTY when left out. */
+  unitPropertyId?: string;
 }
 
 /** What a `findMany` was asked, loosely typed: the specs read its `where`. */
 interface FindManyArgs {
-  where: { AND?: unknown[]; OR?: unknown[]; status?: unknown; [field: string]: unknown };
+  where: { AND?: unknown[]; OR?: unknown[]; status?: unknown; id?: { in: string[] }; [field: string]: unknown };
+  select?: Record<string, unknown>;
 }
 
-function findMany(rows: unknown[] = []) {
-  return jest.fn<Promise<unknown[]>, [FindManyArgs]>().mockResolvedValue(rows);
+/** Answers a list query with `rows`, and a lookup by id with what `byId` builds for each id. */
+function findMany(rows: unknown[] = [], byId?: (id: string) => unknown) {
+  return jest.fn<Promise<unknown[]>, [FindManyArgs]>(({ where }) =>
+    Promise.resolve(where.id && byId ? where.id.in.map(byId) : rows),
+  );
 }
 
 function fakeClient(rows: Rows) {
+  const propertyId = rows.unitPropertyId ?? PROPERTY.id;
   const calls = {
-    bill: findMany(rows.bills),
+    bill: findMany(rows.bills, (id) => ({ id, type: BillType.RENT, chargeName: null, ...leaseUnit('4B') })),
+    payment: findMany(rows.payments),
     paymentSubmission: findMany(rows.submissions),
     maintenanceRequest: findMany(rows.requests),
-    lease: findMany(rows.leases),
+    lease: jest.fn<Promise<unknown[]>, [FindManyArgs]>(({ where, select }) => {
+      if (where.id) {
+        return Promise.resolve(where.id.in.map((id) => ({ id, unit: unitNamed(id.replace('lease-of-', ''), propertyId) })));
+      }
+      const isVacancyRead = Object.keys(select ?? {}).join() === 'unitId';
+      return Promise.resolve(isVacancyRead ? (rows.leasedUnitIds ?? []).map((unitId) => ({ unitId })) : (rows.leases ?? []));
+    }),
+    unitOwnership: findMany(),
+    resident: findMany([], () => RESIDENT),
     parkingTerminal: findMany(rows.terminals),
-    unit: findMany(rows.units),
+    parkingShift: findMany(rows.shifts),
+    unit: findMany(rows.units, (id) => ({ id, ...unitNamed(id.replace('unit-', ''), propertyId) })),
   };
+  const groupBy = jest.fn(() =>
+    Promise.resolve((rows.shifts ?? []).map(({ terminalId }) => ({ terminalId, _max: { openedAt: NOW } }))),
+  );
   const client = Object.fromEntries(
-    Object.entries(calls).map(([model, findMany]) => [model, { findMany }]),
+    Object.entries(calls).map(([model, findMany]) => [model, { findMany, groupBy }]),
   ) as unknown as TenantClient;
   return { client, calls };
 }
@@ -67,6 +94,14 @@ describe('loadAttention', () => {
     expect(calls.bill).not.toHaveBeenCalled();
   });
 
+  it('looks up nothing for lists that come back empty', async () => {
+    const { calls } = await attentionFor({});
+
+    for (const model of ['payment', 'resident', 'parkingShift'] as const) expect(calls[model]).not.toHaveBeenCalled();
+    const askedIds = Object.values(calls).flatMap((call) => call.mock.calls.flatMap(([{ where }]) => (where.id ? [where.id] : [])));
+    expect(askedIds).toEqual([]);
+  });
+
   it('splits unpaid bills into overdue and due soon by due date, net of confirmed payments', async () => {
     const { report, calls } = await attentionFor({
       bills: [
@@ -76,8 +111,7 @@ describe('loadAttention', () => {
           chargeName: null,
           amount: decimal('18000.00'),
           dueDate: new Date('2026-11-22T00:00:00.000Z'),
-          resident,
-          payments: [{ amount: decimal('3000.00') }],
+          residentId,
           ...leaseUnit('4B'),
         },
         {
@@ -86,8 +120,7 @@ describe('loadAttention', () => {
           chargeName: 'Association dues',
           amount: decimal('2500.00'),
           dueDate: new Date('2026-12-06T00:00:00.000Z'),
-          resident,
-          payments: [],
+          residentId,
           ...leaseUnit('4B'),
         },
         {
@@ -96,10 +129,14 @@ describe('loadAttention', () => {
           chargeName: null,
           amount: decimal('1000.00'),
           dueDate: new Date('2026-11-30T00:00:00.000Z'),
-          resident,
-          payments: [{ amount: decimal('1000.00') }],
+          residentId,
           ...leaseUnit('5A'),
         },
+      ],
+      payments: [
+        { billId: 'bill-late', amount: decimal('2000.00') },
+        { billId: 'bill-late', amount: decimal('1000.00') },
+        { billId: 'bill-settled', amount: decimal('1000.00') },
       ],
     });
 
@@ -133,8 +170,8 @@ describe('loadAttention', () => {
           amount: decimal('9000.00'),
           paidOn: new Date('2026-12-02T00:00:00.000Z'),
           createdAt: new Date(NOW.getTime() - 2 * DAY_MS - 60_000),
-          resident,
-          bill: { type: BillType.RENT, chargeName: null, ...leaseUnit('4B') },
+          residentId,
+          billId: 'bill-1',
         },
       ],
     });
@@ -153,7 +190,7 @@ describe('loadAttention', () => {
   });
 
   it('flags work orders reopened by the tenant, open three days unstarted, or in progress a week', async () => {
-    const unit = { unitNo: '4B', propertyId: PROPERTY.id };
+    const unitId = 'unit-4B';
     const { report, calls } = await attentionFor({
       requests: [
         {
@@ -164,8 +201,8 @@ describe('loadAttention', () => {
           startedAt: new Date(NOW.getTime() - 8 * DAY_MS),
           reopenedAt: new Date(NOW.getTime() - DAY_MS),
           reopenedByResident: true,
-          resident,
-          unit,
+          residentId,
+          unitId,
         },
         {
           id: 'wo-unstarted',
@@ -175,8 +212,8 @@ describe('loadAttention', () => {
           startedAt: null,
           reopenedAt: null,
           reopenedByResident: false,
-          resident,
-          unit,
+          residentId,
+          unitId,
         },
         {
           id: 'wo-slow',
@@ -186,8 +223,8 @@ describe('loadAttention', () => {
           startedAt: new Date(NOW.getTime() - 9 * DAY_MS),
           reopenedAt: null,
           reopenedByResident: false,
-          resident,
-          unit,
+          residentId,
+          unitId,
         },
       ],
     });
@@ -216,8 +253,8 @@ describe('loadAttention', () => {
         {
           id: 'lease-1',
           endDate: new Date('2026-12-20T00:00:00.000Z'),
-          resident,
-          unit: { unitNo: '4B', propertyId: PROPERTY.id },
+          residentId,
+          unitId: 'unit-4B',
         },
       ],
     });
@@ -236,6 +273,7 @@ describe('loadAttention', () => {
   describe('parking shifts', () => {
     const shift = (overrides: Record<string, unknown>) => ({
       id: 'shift-1',
+      terminalId: 'terminal-1',
       status: ParkingShiftStatus.CONFIRMED,
       expectedCash: decimal('5000.00'),
       declaredCash: decimal('5000.00'),
@@ -243,17 +281,15 @@ describe('loadAttention', () => {
       attendant: { name: 'Jun Reyes' },
       ...overrides,
     });
-    const terminal = (lastShift: unknown, isActive = true) => ({
-      name: 'Main gate',
-      isActive,
-      propertyId: PROPERTY.id,
-      shifts: lastShift ? [lastShift] : [],
+    const gateWith = (lastShift: ReturnType<typeof shift>, isActive = true): Rows => ({
+      terminals: [{ id: 'terminal-1', name: 'Main gate', isActive, propertyId: PROPERTY.id }],
+      shifts: [lastShift],
     });
 
     it('lists the last ended shift when it is not verified yet', async () => {
-      const { report } = await attentionFor({
-        terminals: [terminal(shift({ status: ParkingShiftStatus.DECLARED, receivedCash: null }))],
-      });
+      const { report } = await attentionFor(
+        gateWith(shift({ status: ParkingShiftStatus.DECLARED, receivedCash: null })),
+      );
       expect(report.items[0]).toMatchObject({
         key: 'parking_shift:shift-1',
         title: 'Main gate shift · Jun Reyes',
@@ -262,22 +298,20 @@ describe('loadAttention', () => {
     });
 
     it('lists a verified shift only when its cash did not match', async () => {
-      const matched = await attentionFor({ terminals: [terminal(shift({}))] });
+      const matched = await attentionFor(gateWith(shift({})));
       expect(matched.report.items).toEqual([]);
 
-      const short = await attentionFor({ terminals: [terminal(shift({ receivedCash: decimal('4750.00') }))] });
+      const short = await attentionFor(gateWith(shift({ receivedCash: decimal('4750.00') })));
       expect(short.report.items[0].facts).toMatchObject({ verified: true, receivedVariance: '-250.00' });
     });
 
     it('leaves out an old variance at a terminal no longer in use, but not a shift still to verify', async () => {
-      const retiredVariance = await attentionFor({
-        terminals: [terminal(shift({ receivedCash: decimal('4750.00') }), false)],
-      });
+      const retiredVariance = await attentionFor(gateWith(shift({ receivedCash: decimal('4750.00') }), false));
       expect(retiredVariance.report.items).toEqual([]);
 
-      const retiredUnverified = await attentionFor({
-        terminals: [terminal(shift({ status: ParkingShiftStatus.DECLARED, receivedCash: null }), false)],
-      });
+      const retiredUnverified = await attentionFor(
+        gateWith(shift({ status: ParkingShiftStatus.DECLARED, receivedCash: null }), false),
+      );
       expect(retiredUnverified.report.items).toHaveLength(1);
     });
   });
@@ -292,9 +326,8 @@ describe('loadAttention', () => {
       cancelledAt: new Date(cancelledAt),
       cancellationReason: reason,
       cancelledByName,
-      resident,
+      residentId,
       ...leaseUnit('4B'),
-      payments: [{ amount: decimal('1500.00') }],
     });
     const { report, calls } = await attentionFor({
       bills: [
@@ -324,10 +357,11 @@ describe('loadAttention', () => {
   it('counts vacant units without listing them', async () => {
     const { report } = await attentionFor({
       units: [
-        { propertyId: PROPERTY.id, leases: [{ id: 'lease-1' }], ownerships: [] },
-        { propertyId: PROPERTY.id, leases: [], ownerships: [] },
-        { propertyId: PROPERTY.id, leases: [], ownerships: [] },
+        { id: 'unit-1', propertyId: PROPERTY.id },
+        { id: 'unit-2', propertyId: PROPERTY.id },
+        { id: 'unit-3', propertyId: PROPERTY.id },
       ],
+      leasedUnitIds: ['unit-1'],
     });
     expect(report.items).toEqual([]);
     expect(report.counts).toMatchObject({ vacantUnits: 2, totalUnits: 3 });
@@ -337,8 +371,9 @@ describe('loadAttention', () => {
     const other = { id: 'prop-2', name: 'Sunrise Tower', mode: PropertyMode.RENTAL };
     const { client } = fakeClient({
       leases: [
-        { id: 'lease-1', endDate: new Date('2026-12-20T00:00:00.000Z'), resident, unit: { unitNo: '1', propertyId: other.id } },
+        { id: 'lease-1', endDate: new Date('2026-12-20T00:00:00.000Z'), residentId, unitId: 'unit-1' },
       ],
+      unitPropertyId: other.id,
     });
     const [first, second] = await loadAttention(client, [PROPERTY, other], { today: TODAY, now: NOW });
     expect(first.items).toEqual([]);

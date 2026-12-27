@@ -19,12 +19,14 @@ import { toAuditActor } from '../members/member-records';
 import { buildImageUploadPipe, MAX_IMAGE_SIZE_BYTES } from '../../common/pipes/image-upload.pipe';
 import { PaginatedResponse } from '../../common/responses/paginated-api.response';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
+import { ChangesBriefRecords } from '../morning-briefs/schedule/changes-brief-records.decorator';
 import { CreatePropertyDTO } from './dto/create-property.dto';
 import { FilterPropertiesDTO } from './dto/filter-properties.dto';
 import { UpdatePropertyDTO } from './dto/update-property.dto';
 import { PropertiesService, PropertyDetail, PropertyListItem, PropertyResponse } from './properties.service';
 
 @Controller('properties')
+@ChangesBriefRecords()
 export class PropertiesController {
   constructor(private readonly propertiesService: PropertiesService) {}
 

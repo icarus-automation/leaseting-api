@@ -59,7 +59,13 @@ export const KIT_APP_PAGES: readonly KitAppPage[] = [
     title: 'Work Orders',
     route: '/work-orders',
     allOf: ['maintenance_requests:view'],
-    use: 'maintenance requests and repairs',
+    use: 'maintenance requests and repairs. A request holds the replies with the tenant and the internal notes',
+  },
+  {
+    title: 'Building notices',
+    route: '/notices',
+    allOf: ['announcements:view'],
+    use: 'notices tenants read in Residence Care. The New notice button writes one',
   },
   { title: 'Parking Overview', route: '/parking', allOf: ['parking:view'], use: 'parking sessions and terminals' },
   {

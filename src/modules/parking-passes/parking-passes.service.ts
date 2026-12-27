@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { AuditAction, AuditTargetType, BillStatus, PaymentMethod, Prisma } from '@prisma/client';
 
+import { PaginatedResponse, toPaginated } from '../../common/responses/paginated-api.response';
 import { dateOnlyToday, manilaDay } from '../../common/utils/date.util';
 import { normalizePersonName } from '../../common/utils/person-name.util';
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
@@ -14,7 +15,7 @@ import { Audience } from '../../core/auth/organization-roles';
 import { Permission } from '../../core/auth/permissions';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
-import { runInTenantTransaction } from '../../core/database/tenant-context';
+import { readTogether, runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { billBalance } from '../bills/bill-balance';
@@ -148,6 +149,21 @@ export interface ParkingPassResponse {
   openBills: ParkingPassBillResponse[];
 }
 
+/** The month paid last, as a pass's row shows it. */
+export interface ParkingPassLatestPaymentResponse {
+  amount: string;
+  paidAt: Date;
+}
+
+/** One row of the paged list. The pass's own route has its payments. */
+export interface ParkingPassListItemResponse extends Omit<ParkingPassResponse, 'payments'> {
+  latestPayment: ParkingPassLatestPaymentResponse | null;
+  /** The anchor day of the last paid month, so a client can preview the next renewal. Null without a payment. */
+  anchorDay: number | null;
+  /** True while a payment has money left that was not refunded. */
+  hasUnrefundedPayment: boolean;
+}
+
 interface PassCheck {
   reason: PlateCheckReason;
   valid: boolean;
@@ -214,6 +230,32 @@ const passInclude = {
 } satisfies Prisma.ParkingPassInclude;
 
 type PassRow = Prisma.ParkingPassGetPayload<{ include: typeof passInclude }>;
+
+/** What a list row says about its payments, and what `passBillReviewReason` needs of them. */
+const passListInclude = {
+  ...passInclude,
+  payments: {
+    orderBy: { periodStart: 'asc' as const },
+    select: {
+      amount: true,
+      periodStart: true,
+      periodEnd: true,
+      anchorDay: true,
+      billId: true,
+      paidAt: true,
+      refunds: { select: { amount: true } },
+    },
+  },
+} satisfies Prisma.ParkingPassInclude;
+
+type PassListRow = Prisma.ParkingPassGetPayload<{ include: typeof passListInclude }>;
+
+/** Two passes can share a paid-through date and a plate, so `id` keeps every page in one order. */
+const PASS_ORDER = [
+  { paidUntil: 'desc' },
+  { plateDisplay: 'asc' },
+  { id: 'asc' },
+] satisfies Prisma.ParkingPassOrderByWithRelationInput[];
 
 const passCheckSelect = {
   id: true,
@@ -335,21 +377,50 @@ export class ParkingPassesService {
   }
 
   async getParkingPasses(query: FilterParkingPassesDTO, today = dateOnlyToday()): Promise<ParkingPassResponse[]> {
-    const scope = await this.propertyScope.resolve();
-    if (query.propertyId) scope.assertIncludes(query.propertyId);
     const rows = await this.tenantPrisma.client.parkingPass.findMany({
-      where: {
-        ...(query.propertyId
-          ? { propertyId: query.propertyId }
-          : scope.isLimited
-            ? { propertyId: { in: [...(scope.propertyIds ?? [])] } }
-            : {}),
-        ...(query.plate ? { plateKey: plateMatchKey(query.plate) } : {}),
-      },
+      where: await this.passListWhere(query),
       include: passInclude,
-      orderBy: [{ paidUntil: 'desc' }, { plateDisplay: 'asc' }],
+      orderBy: PASS_ORDER,
     });
     return rows.map((row) => toPassResponse(row, today));
+  }
+
+  /** One page of the same list, without the payments behind each pass. */
+  async getParkingPassPage(
+    query: FilterParkingPassesDTO,
+    page: number,
+    today = dateOnlyToday(),
+  ): Promise<PaginatedResponse<ParkingPassListItemResponse>> {
+    const { limit } = query;
+    const where = await this.passListWhere(query);
+    const [rows, total] = await readTogether(this.prisma, this.tenantPrisma.organizationId, (db) => [
+      db.parkingPass.findMany({
+        where,
+        include: passListInclude,
+        orderBy: PASS_ORDER,
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      db.parkingPass.count({ where }),
+    ]);
+    return toPaginated(
+      rows.map((row) => toPassListItem(row, today)),
+      total,
+      { page, limit },
+    );
+  }
+
+  private async passListWhere(query: FilterParkingPassesDTO): Promise<Prisma.ParkingPassWhereInput> {
+    const scope = await this.propertyScope.resolve();
+    if (query.propertyId) scope.assertIncludes(query.propertyId);
+    return {
+      ...(query.propertyId
+        ? { propertyId: query.propertyId }
+        : scope.isLimited
+          ? { propertyId: { in: [...(scope.propertyIds ?? [])] } }
+          : {}),
+      ...(query.plate ? { plateKey: plateMatchKey(query.plate) } : {}),
+    };
   }
 
   async getParkingPass(id: string, today = dateOnlyToday()): Promise<ParkingPassResponse> {
@@ -928,7 +999,8 @@ function toPassCheck(pass: PassCheckRow | null, today: Date): PassCheck {
   };
 }
 
-function toPassResponse(row: PassRow, today: Date): ParkingPassResponse {
+/** Everything about a pass but its payments. */
+function toPassFields(row: PassListRow, today: Date): Omit<ParkingPassResponse, 'payments'> {
   const graceDays = row.property.parkingPassSettings?.graceDays ?? 0;
   const valid = row.endedAt === null && passCovers(row.paidUntil, graceDays, today);
   const linked = row.leaseId !== null || row.ownershipId !== null;
@@ -951,8 +1023,34 @@ function toPassResponse(row: PassRow, today: Date): ParkingPassResponse {
     endedAt: row.endedAt,
     endReason: row.endReason,
     cardUid: row.cardUid,
+    openBills: row.bills.map((bill) => toPassBillResponse(bill, row, today)),
+  };
+}
+
+function toPassListItem(row: PassListRow, today: Date): ParkingPassListItemResponse {
+  const latest = row.payments.at(-1);
+  // Paid months are in order of their start, so of two that end together the later one counts.
+  const lastToEnd = row.payments.reduce<PassListRow['payments'][number] | null>(
+    (last, payment) => (last && last.periodEnd > payment.periodEnd ? last : payment),
+    null,
+  );
+  return {
+    ...toPassFields(row, today),
+    latestPayment: latest ? { amount: latest.amount.toFixed(2), paidAt: latest.paidAt } : null,
+    anchorDay: lastToEnd?.anchorDay ?? null,
+    hasUnrefundedPayment: row.payments.some((payment) => payment.amount.greaterThan(refundedAmount(payment))),
+  };
+}
+
+function refundedAmount(payment: { refunds: { amount: Prisma.Decimal }[] }): Prisma.Decimal {
+  return payment.refunds.reduce((sum, refund) => sum.add(refund.amount), ZERO);
+}
+
+function toPassResponse(row: PassRow, today: Date): ParkingPassResponse {
+  return {
+    ...toPassFields(row, today),
     payments: row.payments.map((payment) => {
-      const refunded = payment.refunds.reduce((sum, refund) => sum.add(refund.amount), ZERO);
+      const refunded = refundedAmount(payment);
       return {
         id: payment.id,
         amount: payment.amount.toFixed(2),
@@ -980,11 +1078,10 @@ function toPassResponse(row: PassRow, today: Date): ParkingPassResponse {
         })),
       };
     }),
-    openBills: row.bills.map((bill) => toPassBillResponse(bill, row, today)),
   };
 }
 
-function toPassBillResponse(bill: PassRow['bills'][number], pass: PassRow, today: Date): ParkingPassBillResponse {
+function toPassBillResponse(bill: PassListRow['bills'][number], pass: PassListRow, today: Date): ParkingPassBillResponse {
   const { paid, balance } = billBalance({
     amount: bill.amount,
     payments: bill.payments.filter((payment) => payment.voidedAt === null),

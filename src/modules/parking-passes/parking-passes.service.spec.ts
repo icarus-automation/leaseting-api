@@ -13,6 +13,7 @@ import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { AuditEventsService } from '../audit-events/audit-events.service';
 import { destinationResponse, paymentDestinationsServiceFor } from '../payment-destinations/payment-destinations.fixture';
 import { PAYMENT_METHOD_ERRORS } from '../payment-destinations/payment-method.rules';
+import { FilterParkingPassesDTO } from './dto/filter-parking-passes.dto';
 import { CheckParkingPassCardDTO, LinkParkingPassCardDTO } from './dto/parking-pass-card.dto';
 import { RenewParkingPassDTO } from './dto/renew-parking-pass.dto';
 import { SellParkingPassDTO } from './dto/sell-parking-pass.dto';
@@ -24,6 +25,7 @@ const db = {
   parkingPass: {
     findFirst: jest.fn(),
     findMany: jest.fn(),
+    count: jest.fn(),
     findUniqueOrThrow: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
@@ -47,6 +49,7 @@ const db = {
 
 jest.mock('../../core/database/tenant-context', () => ({
   runInTenantTransaction: (_prisma: unknown, _org: unknown, fn: (tx: typeof db) => unknown) => fn(db),
+  readTogether: (_prisma: unknown, _org: unknown, reads: (client: typeof db) => Promise<unknown>[]) => Promise.all(reads(db)),
 }));
 
 const today = new Date('2026-02-10T00:00:00.000Z');
@@ -149,6 +152,82 @@ describe('ParkingPassesService', () => {
     db.parkingPass.findUniqueOrThrow.mockResolvedValue(passRow());
     db.bill.findMany.mockResolvedValue([]);
     db.parkingPassPayment.findMany.mockResolvedValue([]);
+  });
+
+  describe('getParkingPassPage', () => {
+    const paidMonth = (month: number, overrides: Record<string, unknown> = {}) => ({
+      id: `payment-${month}`,
+      amount: new Prisma.Decimal('1500'),
+      periodStart: new Date(Date.UTC(2026, month - 1, 29)),
+      periodEnd: new Date(Date.UTC(2026, month, 28)),
+      anchorDay: 28,
+      billId: null,
+      paidAt: new Date(Date.UTC(2026, month - 1, 29)),
+      refunds: [],
+      ...overrides,
+    });
+    const page = (query: Partial<FilterParkingPassesDTO> = {}, number = 1) =>
+      service.getParkingPassPage(Object.assign(new FilterParkingPassesDTO(), query), number, today);
+
+    beforeEach(() => {
+      db.parkingPass.count.mockResolvedValue(120);
+      db.parkingPass.findMany.mockResolvedValue([passRow()]);
+    });
+
+    it('reads only the page asked for, in an order that never repeats a pass', async () => {
+      const { meta } = await page({ plate: 'abc-123' }, 3);
+
+      const args = asRecord(callArg(db.parkingPass.findMany, 0));
+      expect(args).toMatchObject({ where: { plateKey: 'ABC123' }, skip: 100, take: 50 });
+      expect(asUnknownArray(args.orderBy).at(-1)).toEqual({ id: 'asc' });
+      expect(db.parkingPass.count).toHaveBeenCalledWith({ where: { plateKey: 'ABC123' } });
+      expect(meta).toEqual({ total: 120, page: 3, limit: 50, lastPage: 3 });
+    });
+
+    it('sums the payments up instead of sending them', async () => {
+      const refunded = { refunds: [{ amount: new Prisma.Decimal('1500') }] };
+      db.parkingPass.findMany.mockResolvedValue([
+        passRow({ payments: [paidMonth(1), paidMonth(2, { ...refunded, amount: new Prisma.Decimal('1500'), anchorDay: 31 })] }),
+        passRow({ id: 'pass-2', payments: [paidMonth(1, refunded)] }),
+        passRow({ id: 'pass-3' }),
+      ]);
+
+      const { data } = await page();
+      expect(data.map(({ latestPayment, anchorDay, hasUnrefundedPayment }) => [latestPayment, anchorDay, hasUnrefundedPayment])).toEqual([
+        [{ amount: '1500.00', paidAt: new Date('2026-03-01T00:00:00.000Z') }, 31, true],
+        [{ amount: '1500.00', paidAt: new Date('2026-01-29T00:00:00.000Z') }, 28, false],
+        [null, null, false],
+      ]);
+      expect(data[0]).not.toHaveProperty('payments');
+    });
+
+    it('flags the same bills for review as the full list', async () => {
+      const bill = {
+        id: 'bill-1',
+        amount: new Prisma.Decimal('1500'),
+        dueDate: new Date('2026-01-29T00:00:00.000Z'),
+        billingPeriod: new Date('2026-01-29T00:00:00.000Z'),
+        payments: [{ amount: new Prisma.Decimal('500'), voidedAt: null }],
+        _count: { submissions: 0 },
+      };
+      db.parkingPass.findMany.mockResolvedValue([passRow({ leaseId: 'lease-1', payments: [paidMonth(1)], bills: [bill] })]);
+
+      const [listed] = (await page()).data;
+      const [full] = await service.getParkingPasses(new FilterParkingPassesDTO(), today);
+      expect(listed.openBills).toEqual([expect.objectContaining({ reviewReason: 'month-covered', balance: '1000.00' })]);
+      expect(listed.openBills).toEqual(full.openBills);
+      expect(full.payments).toHaveLength(1);
+    });
+
+    it.each([
+      [{ page: '2' }, 0],
+      [{ page: '2', limit: '50' }, 0],
+      [{}, 0],
+      [{ page: '0' }, 1],
+      [{ page: '1', limit: '51' }, 1],
+    ])('validates %p with %d errors', async (query, errors) => {
+      expect(await validate(plainToInstance(FilterParkingPassesDTO, query))).toHaveLength(errors);
+    });
   });
 
   describe('checkParkingPass', () => {

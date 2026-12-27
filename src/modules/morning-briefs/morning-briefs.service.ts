@@ -1,6 +1,9 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import type { MorningBrief } from '@prisma/client';
 
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
+import { PrismaService } from '../../core/database/prisma.service';
+import { readTogether } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { INTERACTIVE_MODEL_TIMEOUT_MS, MorningBriefGenerator } from './brief/morning-brief-generator.service';
 import { MorningBriefResponse, MorningBriefsResponse, toBriefResponse } from './morning-brief.response';
@@ -16,14 +19,16 @@ export const BRIEF_TURNED_OFF = 'The morning brief is turned off. An admin can t
 export class MorningBriefsService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
+    private readonly prisma: PrismaService,
     private readonly propertyScope: PropertyScopeService,
     private readonly generator: MorningBriefGenerator,
   ) {}
 
   /**
-   * Today's briefs, checked against the live records first. Once the send time
-   * has passed every property has one; before it, only a brief someone asked
-   * for early.
+   * Today's briefs as they were last written. The scheduler and MorningBriefRefresher keep them
+   * current, so opening the Dashboard reads no live records. Once the send time has passed every
+   * property has a brief: one still missing, such as a new property's, is written here. Before
+   * it, only a brief someone asked for early.
    */
   async list(userId: string, propertyId?: string): Promise<MorningBriefsResponse> {
     const scope = propertyId ? await this.propertyScope.assertProperty(propertyId) : await this.propertyScope.resolve();
@@ -34,16 +39,47 @@ export class MorningBriefsService {
     const response = { ...settings, date: clock.date, due };
     if (!settings.enabled) return { ...response, briefs: [] };
 
-    const briefs = await this.generator.syncBriefs(
-      organizationId,
-      { today: localDay(clock), now, timeZone: settings.timeZone },
-      {
-        propertyIds: propertyId ? [propertyId] : (scope.propertyIds ?? undefined),
-        createMissing: due,
-        modelTimeoutMs: INTERACTIVE_MODEL_TIMEOUT_MS,
-      },
-    );
-    return { ...response, briefs: await this.withReads(briefs, userId) };
+    const today = localDay(clock);
+    const stored = await this.readStored(today, userId, propertyId ? [propertyId] : scope.propertyIds);
+    const missing = due ? stored.propertyIds.filter((id) => !stored.briefs.has(id)) : [];
+    if (missing.length > 0) {
+      const written = await this.generator.syncBriefs(
+        organizationId,
+        { today, now, timeZone: settings.timeZone },
+        { propertyIds: missing, createMissing: true, modelTimeoutMs: INTERACTIVE_MODEL_TIMEOUT_MS },
+      );
+      for (const brief of written) stored.briefs.set(brief.propertyId, brief);
+    }
+
+    return {
+      ...response,
+      briefs: stored.propertyIds.flatMap((id) => {
+        const brief = stored.briefs.get(id);
+        return brief ? [toBriefResponse(brief, stored.readAt.get(brief.id) ?? null)] : [];
+      }),
+    };
+  }
+
+  /** The live properties by name, the briefs stored for `today`, and which of them the caller opened. */
+  private async readStored(today: Date, userId: string, limitTo: readonly string[] | null) {
+    const properties = limitTo && [...limitTo];
+    const [listed, briefs, reads] = await readTogether(this.prisma, this.tenantPrisma.organizationId, (db) => [
+      db.property.findMany({
+        where: { isArchived: false, ...(properties && { id: { in: properties } }) },
+        orderBy: { name: 'asc' },
+        select: { id: true },
+      }),
+      db.morningBrief.findMany({ where: { briefDate: today, ...(properties && { propertyId: { in: properties } }) } }),
+      db.morningBriefRead.findMany({
+        where: { userId, brief: { briefDate: today } },
+        select: { briefId: true, readAt: true },
+      }),
+    ]);
+    return {
+      propertyIds: listed.map((property) => property.id),
+      briefs: new Map<string, MorningBrief>(briefs.map((brief) => [brief.propertyId, brief])),
+      readAt: new Map(reads.map((read) => [read.briefId, read.readAt])),
+    };
   }
 
   /** Writes the property's brief again now, from the live records. */
@@ -61,8 +97,11 @@ export class MorningBriefsService {
       { propertyIds: [propertyId], createMissing: true, force: true, modelTimeoutMs: INTERACTIVE_MODEL_TIMEOUT_MS },
     );
     if (!brief) throw new NotFoundException('Property not found');
-    const [response] = await this.withReads([brief], userId);
-    return response;
+    const read = await this.tenantPrisma.client.morningBriefRead.findUnique({
+      where: { briefId_userId: { briefId: brief.id, userId } },
+      select: { readAt: true },
+    });
+    return toBriefResponse(brief, read?.readAt ?? null);
   }
 
   /** The caller opened the brief in full: their Dashboard card goes compact. */
@@ -79,17 +118,5 @@ export class MorningBriefsService {
       create: { briefId, userId, organizationId: this.tenantPrisma.organizationId },
       update: {},
     });
-  }
-
-  private async withReads(
-    briefs: Awaited<ReturnType<MorningBriefGenerator['syncBriefs']>>,
-    userId: string,
-  ): Promise<MorningBriefResponse[]> {
-    const reads = await this.tenantPrisma.client.morningBriefRead.findMany({
-      where: { userId, briefId: { in: briefs.map((brief) => brief.id) } },
-      select: { briefId: true, readAt: true },
-    });
-    const readAt = new Map(reads.map((read) => [read.briefId, read.readAt]));
-    return briefs.map((brief) => toBriefResponse(brief, readAt.get(brief.id) ?? null));
   }
 }

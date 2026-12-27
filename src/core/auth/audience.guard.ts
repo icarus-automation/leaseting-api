@@ -1,19 +1,15 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import type { UserSession } from '@thallesp/nestjs-better-auth';
-import type { Request } from 'express';
 
-import { PrismaService } from '../database/prisma.service';
+import { AccessContextService, RequestWithSession } from './access-context.service';
 import { ALLOWED_AUDIENCES_KEY } from './allow-audience.decorator';
 import { AUDIENCE_REJECTION, DedicatedAppAudience, audienceOf } from './organization-roles';
-
-type RequestWithSession = Request & { session?: UserSession | null };
 
 @Injectable()
 export class AudienceGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
-    private readonly prisma: PrismaService,
+    private readonly accessContext: AccessContextService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -24,20 +20,11 @@ export class AudienceGuard implements CanActivate {
     if (isPublic) return true;
 
     const request = context.switchToHttp().getRequest<RequestWithSession>();
-    const session = request.session;
-    if (!session?.user?.id) return true;
+    if (!request.session?.user?.id) return true;
 
-    const organizationId = session.session.activeOrganizationId;
-    const membership = organizationId
-      ? await this.prisma.member.findFirst({
-          where: { userId: session.user.id, organizationId },
-          select: { role: true },
-        })
-      : await this.prisma.member.findFirst({
-          where: { userId: session.user.id },
-          select: { role: true },
-        });
-
+    // A deactivated membership still names its audience here, so a resident or attendant
+    // who was turned off is refused on staff routes rather than read as staff.
+    const membership = await this.accessContext.membershipOf(request);
     const role = membership?.role ?? null;
     const audience = audienceOf(role);
     if (audience === 'staff') return true;

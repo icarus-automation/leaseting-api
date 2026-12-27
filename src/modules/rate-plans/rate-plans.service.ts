@@ -52,7 +52,7 @@ const amountInclude = {
     include: { amounts: { include: { vehicleType: vehicleTypeSelect } } },
   },
   overtimeAmounts: { include: { vehicleType: vehicleTypeSelect } },
-  _count: { select: { parkingSessions: true, defaultForParkingRules: true } },
+  _count: { select: { defaultForParkingRules: true } },
 } as const;
 
 /**
@@ -132,17 +132,18 @@ export class RatePlansService {
         await this.recordPlan(tx, actor, AuditAction.RATE_PLAN_CREATED, created, null, { name: created.name });
         return created;
       });
-      return this.toRatePlanResponse(ratePlan);
+      return this.toRatePlanResponse(ratePlan, false);
     } catch (error) {
       throw mapPrismaWriteError(error, 'Rate plan name already in use');
     }
   }
 
   async getAllRatePlans(): Promise<RatePlanResponse[]> {
-    const ratePlans = await this.tenantPrisma.client.ratePlan.findMany({
-      include: amountInclude,
-    });
-    return sortRatePlans(ratePlans).map((ratePlan) => this.toRatePlanResponse(ratePlan));
+    const [ratePlans, withStays] = await Promise.all([
+      this.tenantPrisma.client.ratePlan.findMany({ include: amountInclude }),
+      this.findIdsWithStays(),
+    ]);
+    return sortRatePlans(ratePlans).map((ratePlan) => this.toRatePlanResponse(ratePlan, withStays.has(ratePlan.id)));
   }
 
   async updateRatePlan(id: string, body: UpdateRatePlanDTO, actor: AuditActor | null = null): Promise<RatePlanResponse> {
@@ -193,7 +194,7 @@ export class RatePlansService {
           }
           return updated;
         });
-        return this.toRatePlanResponse(ratePlan);
+        return this.toRatePlanResponse(ratePlan, await this.hasStays(id));
       }
 
       const ratePlan = await runInTenantTransaction(
@@ -273,7 +274,7 @@ export class RatePlansService {
           return updated;
         },
       );
-      return this.toRatePlanResponse(ratePlan);
+      return this.toRatePlanResponse(ratePlan, await this.hasStays(id));
     } catch (error) {
       throw mapPrismaWriteError(error, 'Rate plan name already in use');
     }
@@ -309,7 +310,7 @@ export class RatePlansService {
       }
       return updated;
     });
-    return this.toRatePlanResponse(ratePlan);
+    return this.toRatePlanResponse(ratePlan, await this.hasStays(id));
   }
 
   /** Deletes a plan for good, only when no stay was priced with it and the gate does not default to it. */
@@ -320,11 +321,11 @@ export class RatePlansService {
         id: true,
         name: true,
         isArchived: true,
-        _count: { select: { parkingSessions: true, defaultForParkingRules: true } },
+        _count: { select: { defaultForParkingRules: true } },
       },
     });
     if (!plan) throw new NotFoundException('Rate plan not found');
-    if (plan._count.parkingSessions > 0) throw new ConflictException(usedPlanMessage(plan.name));
+    if (await this.hasStays(id)) throw new ConflictException(usedPlanMessage(plan.name));
     if (plan._count.defaultForParkingRules > 0) throw new ConflictException(gateDefaultMessage(plan.name));
 
     await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
@@ -459,6 +460,19 @@ export class RatePlansService {
     if (defaults > 0) throw new ConflictException(gateDefaultMessage(plan.name));
   }
 
+  private async hasStays(id: string): Promise<boolean> {
+    return (await this.findIdsWithStays(id)).has(id);
+  }
+
+  /** The plans that priced a stay. Each stops at its first stay: counting them would read every stay ever made. */
+  private async findIdsWithStays(id?: string): Promise<Set<string>> {
+    const used = await this.tenantPrisma.client.ratePlan.findMany({
+      where: { ...(id && { id }), parkingSessions: { some: {} } },
+      select: { id: true },
+    });
+    return new Set(used.map((ratePlan) => ratePlan.id));
+  }
+
   private async getRatePlanHeader(id: string): Promise<{
     id: string;
     name: string;
@@ -486,7 +500,7 @@ export class RatePlansService {
     };
   }
 
-  toRatePlanResponse(ratePlan: RatePlanWithAmounts): RatePlanResponse {
+  toRatePlanResponse(ratePlan: RatePlanWithAmounts, hasStays: boolean): RatePlanResponse {
     return {
       id: ratePlan.id,
       name: ratePlan.name,
@@ -496,7 +510,7 @@ export class RatePlansService {
       windowStartMinute: ratePlan.windowStartMinute,
       windowEndMinute: ratePlan.windowEndMinute,
       isArchived: ratePlan.isArchived,
-      deletable: ratePlan._count.parkingSessions === 0 && ratePlan._count.defaultForParkingRules === 0,
+      deletable: !hasStays && ratePlan._count.defaultForParkingRules === 0,
       amounts: this.toAmountResponses(ratePlan.amounts),
       durationTiers: ratePlan.durationTiers.map((tier) => ({
         incrementCount: tier.incrementCount,

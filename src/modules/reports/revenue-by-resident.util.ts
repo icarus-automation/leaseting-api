@@ -17,6 +17,8 @@ export interface RevenueRow {
 export interface RevenueResidentGroup {
   residentId: string;
   residentName: string;
+  /** How many rows the tenant has. A summary counts them here and leaves `rows` empty. */
+  rowCount: number;
   rows: RevenueRow[];
   subtotal: string;
   subtotalPaid: string | null;
@@ -34,35 +36,44 @@ export interface RevenueByResidentReport {
   rowCount: number;
 }
 
+/** A line of the report and the tenant it belongs to. */
 export interface ResidentRow {
   residentId: string;
-  residentName: string;
   row: RevenueRow;
 }
 
-export function groupByResident(rows: ResidentRow[], basis: RevenueBasis): RevenueByResidentReport['groups'] {
-  const accrual = basis === RevenueBasis.BILLED;
-  const groups = new Map<string, { residentName: string; rows: RevenueRow[] }>();
+/** What one tenant's lines add up to, worked out in Postgres. */
+export interface ResidentSubtotal {
+  residentId: string;
+  residentName: string;
+  rowCount: number;
+  amount: string;
+  /** Null on the collected basis, which has no paid or balance columns. */
+  paid: string | null;
+  balance: string | null;
+}
 
-  for (const { residentId, residentName, row } of rows) {
-    const group = groups.get(residentId) ?? { residentName, rows: [] };
-    group.rows.push(row);
-    groups.set(residentId, group);
-  }
+export interface ResidentLines {
+  rows: ResidentRow[];
+  /** One for every tenant with a line, whether or not `rows` holds the lines. */
+  subtotals: ResidentSubtotal[];
+}
 
-  return [...groups.entries()]
-    .map(([residentId, group]) => {
-      const sorted = [...group.rows].sort(compareRows);
-      return {
-        residentId,
-        residentName: group.residentName,
-        rows: sorted,
-        subtotal: sumColumn(sorted, 'amount'),
-        subtotalPaid: accrual ? sumColumn(sorted, 'paid') : null,
-        subtotalBalance: accrual ? sumColumn(sorted, 'balance') : null,
-      };
-    })
-    .sort((a, b) => a.residentName.localeCompare(b.residentName));
+export function groupByResident({ rows, subtotals }: ResidentLines): RevenueResidentGroup[] {
+  const rowsByResident = new Map<string, RevenueRow[]>(subtotals.map(({ residentId }) => [residentId, []]));
+  for (const { residentId, row } of rows) rowsByResident.get(residentId)?.push(row);
+
+  return subtotals
+    .map((subtotal) => ({
+      residentId: subtotal.residentId,
+      residentName: subtotal.residentName,
+      rowCount: subtotal.rowCount,
+      rows: (rowsByResident.get(subtotal.residentId) ?? []).sort(compareRows),
+      subtotal: subtotal.amount,
+      subtotalPaid: subtotal.paid,
+      subtotalBalance: subtotal.balance,
+    }))
+    .sort((a, b) => a.residentName.localeCompare(b.residentName) || a.residentId.localeCompare(b.residentId));
 }
 
 export function totalsOf(
@@ -79,16 +90,10 @@ export function totalsOf(
     total: sum((group) => group.subtotal),
     totalPaid: accrual ? sum((group) => group.subtotalPaid) : null,
     totalBalance: accrual ? sum((group) => group.subtotalBalance) : null,
-    rowCount: groups.reduce((count, group) => count + group.rows.length, 0),
+    rowCount: groups.reduce((count, group) => count + group.rowCount, 0),
   };
 }
 
 function compareRows(a: RevenueRow, b: RevenueRow): number {
   return a.date === b.date ? a.id.localeCompare(b.id) : a.date.localeCompare(b.date);
-}
-
-function sumColumn(rows: RevenueRow[], column: 'amount' | 'paid' | 'balance'): string {
-  return rows
-    .reduce((acc, row) => acc.plus(new Prisma.Decimal(row[column] ?? 0)), new Prisma.Decimal(0))
-    .toFixed(2);
 }

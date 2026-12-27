@@ -383,6 +383,16 @@ CREATE POLICY "tenant_isolation" ON "parking_sessions"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
 
+-- Prisma has no partial-index concept. Row level security keeps Postgres from searching an index by
+-- an enum column (enum equality is not leakproof), so these find open and voided stays by their dates.
+-- A query uses the first only when it repeats both conditions, as OPEN_STAY does.
+CREATE INDEX IF NOT EXISTS "parking_sessions_open_idx"
+  ON "parking_sessions" ("organization_id", "entry_at")
+  WHERE "exit_at" IS NULL AND "voided_at" IS NULL;
+CREATE INDEX IF NOT EXISTS "parking_sessions_voided_idx"
+  ON "parking_sessions" ("organization_id", "voided_at")
+  WHERE "voided_at" IS NOT NULL;
+
 -- An exit is paid in cash, which names no destination and no reference, or online to a
 -- destination with the last 4 characters of the payer's reference (the whole reference
 -- is optional). Check and deposit never pay a gate fee.
@@ -493,6 +503,21 @@ CREATE POLICY "tenant_isolation" ON "maintenance_request_rounds"
 ALTER TABLE "maintenance_request_rounds" DROP CONSTRAINT IF EXISTS "maintenance_request_rounds_at_most_three_photos";
 ALTER TABLE "maintenance_request_rounds" ADD CONSTRAINT "maintenance_request_rounds_at_most_three_photos" CHECK (
   cardinality("resolution_photo_keys") <= 3 AND cardinality("reopen_photo_keys") <= 3
+);
+
+ALTER TABLE "maintenance_request_comments" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "maintenance_request_comments" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "maintenance_request_comments";
+CREATE POLICY "tenant_isolation" ON "maintenance_request_comments"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+-- A resident cannot write a note that is hidden from them. A row that claims both was
+-- built wrong, and the side it was meant for cannot be told.
+ALTER TABLE "maintenance_request_comments" DROP CONSTRAINT IF EXISTS "maintenance_request_comments_internal_is_by_staff";
+ALTER TABLE "maintenance_request_comments" ADD CONSTRAINT "maintenance_request_comments_internal_is_by_staff" CHECK (
+  NOT ("is_internal" AND "by_resident")
 );
 
 ALTER TABLE "audit_events" ENABLE ROW LEVEL SECURITY;
@@ -800,5 +825,30 @@ ALTER TABLE "morning_brief_reads" FORCE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "tenant_isolation" ON "morning_brief_reads";
 CREATE POLICY "tenant_isolation" ON "morning_brief_reads"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+-- Building notices (src/modules/announcements).
+
+ALTER TABLE "announcements" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "announcements" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "announcements";
+CREATE POLICY "tenant_isolation" ON "announcements"
+  USING ("organization_id" = current_setting('app.current_org_id', true))
+  WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));
+
+-- Only an organization-wide notice names no property. A property or units notice without one
+-- would reach nobody it was meant for, and an organization-wide one with a property reads both ways.
+ALTER TABLE "announcements" DROP CONSTRAINT IF EXISTS "announcements_audience_names_its_property";
+ALTER TABLE "announcements" ADD CONSTRAINT "announcements_audience_names_its_property" CHECK (
+  ("audience" = 'ORGANIZATION') = ("property_id" IS NULL)
+);
+
+ALTER TABLE "announcement_units" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "announcement_units" FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "tenant_isolation" ON "announcement_units";
+CREATE POLICY "tenant_isolation" ON "announcement_units"
   USING ("organization_id" = current_setting('app.current_org_id', true))
   WITH CHECK ("organization_id" = current_setting('app.current_org_id', true));

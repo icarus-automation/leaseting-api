@@ -1,6 +1,7 @@
 import { ParkingSessionStatus, Prisma } from '@prisma/client';
 import { z } from 'zod';
 
+import { OPEN_STAY } from '../../../parking-operations/open-stay.const';
 import { paidExitsWhere, voidedStaysWhere } from '../../../parking-overview/parking-collections.util';
 import { paymentMethodWithDestination } from '../../../reports/report-format.util';
 import { toNumber } from '../dataset-format.util';
@@ -148,7 +149,7 @@ function staysWhere(
   const window = resolveParkingWindow(filters);
   const property = parkingPropertyFilter(filters.propertyId);
   const plate = filters.plate ? { plateNumber: { contains: filters.plate, mode: 'insensitive' as const } } : {};
-  const inPark = scope.parkingSessionWhere({ status: ParkingSessionStatus.OPEN, ...property });
+  const inPark = scope.parkingSessionWhere({ ...OPEN_STAY, ...property });
 
   const byStatus: Record<StayStatus, Prisma.ParkingSessionWhereInput> = {
     paid: paidExitsWhere(scope, window.range, property),

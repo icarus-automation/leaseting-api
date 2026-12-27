@@ -1,0 +1,55 @@
+enum AnnouncementAudience {
+  ORGANIZATION
+  PROPERTY
+  UNITS
+}
+
+// A building notice: staff write it and residents read it in Residence Care.
+// The code says "announcement" because a notice is already the privacy notice.
+//
+// Its state is read from the dates, never stored: a draft has no publishedAt,
+// and an expired one has an expiresOn before today in Manila. Whether an
+// audience takes a property is a CHECK in prisma/rls/tenant-policies.sql.
+model Announcement {
+  id          String               @id @default(uuid())
+  title       String
+  body        String
+  audience    AnnouncementAudience
+  publishedAt DateTime?            @map("published_at")
+  // The last day residents see it. Null keeps it up until staff remove it.
+  expiresOn   DateTime?            @map("expires_on") @db.Date
+  // When the title or message last changed after residents could read it.
+  editedAt    DateTime?            @map("edited_at")
+  // Removed, not deleted: residents stop seeing it and staff keep the record.
+  removedAt   DateTime?            @map("removed_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // The property it is for, or the one its units are in. Null reaches every property.
+  propertyId     String?      @map("property_id")
+  property       Property?    @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+
+  units AnnouncementUnit[]
+
+  @@index([organizationId, publishedAt])
+  @@index([propertyId])
+  @@map("announcements")
+}
+
+// A unit an UNITS announcement is for.
+model AnnouncementUnit {
+  organizationId String       @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  announcementId String       @map("announcement_id")
+  announcement   Announcement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+  unitId         String       @map("unit_id")
+  unit           Unit         @relation(fields: [unitId], references: [id], onDelete: Restrict)
+
+  @@id([announcementId, unitId])
+  @@index([organizationId])
+  @@index([unitId])
+  @@map("announcement_units")
+}

@@ -1,7 +1,3 @@
-import { dirname, resolve, sep } from 'node:path';
-
-import pdfMake from 'pdfmake';
-import robotoFonts from 'pdfmake/fonts/Roboto.js';
 import type {
   Content,
   ContentTable,
@@ -11,6 +7,7 @@ import type {
 } from 'pdfmake/interfaces';
 
 import { COMPANY_ADDRESS, COMPANY_CONTACT } from '../../../common/constants/letterhead.const';
+import { renderPdfDefinition } from '../../../common/pdf/pdf-engine';
 import type { DocumentBlock, DocumentSpec } from './document-spec';
 import { type RenderTable, fromTableBlock } from './render-table';
 import {
@@ -34,12 +31,6 @@ const MIN_TEXT_COLUMN_WIDTH = 44;
 const MAX_TEXT_WEIGHT = 45;
 const SIGNATURE_GUTTER = 24;
 const SUBHEAD_LEVEL = 3;
-
-const FONT_DIR = resolve(dirname(require.resolve('pdfmake/fonts/Roboto.js')), 'Roboto') + sep;
-
-pdfMake.setFonts(robotoFonts as never);
-pdfMake.setUrlAccessPolicy(() => false);
-pdfMake.setLocalAccessPolicy((path) => resolve(path).startsWith(FONT_DIR));
 
 const STYLES: Record<string, Style> = {
   letterhead: { fontSize: 15, bold: true, color: PRIMARY, characterSpacing: 0.3 },
@@ -83,8 +74,7 @@ export interface PdfRenderInput {
 }
 
 export async function renderPdf(input: PdfRenderInput): Promise<Buffer> {
-  const created = pdfMake.createPdf(buildDefinition(input));
-  return created.getBuffer();
+  return renderPdfDefinition(buildDefinition(input));
 }
 
 function buildDefinition(input: PdfRenderInput): TDocumentDefinitions {

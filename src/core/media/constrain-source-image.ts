@@ -7,12 +7,14 @@ export const SOURCE_MAX_EDGE = 2400;
 export const SOURCE_MAX_PIXELS = 40_000_000;
 const ALLOWED_FORMATS = new Set(['jpeg', 'png', 'webp']);
 
-export async function constrainSourceImage(file: Express.Multer.File): Promise<Express.Multer.File> {
+/** Runs `convert` on an uploaded image once it is known to be one the app accepts. Anything unreadable is a 400. */
+export async function convertSourceImage<Result>(
+  buffer: Buffer,
+  convert: (image: sharp.Sharp) => Promise<Result>,
+): Promise<Result> {
   try {
-    const metadata = await sharp(file.buffer, {
-      limitInputPixels: SOURCE_MAX_PIXELS,
-      failOn: 'error',
-    }).metadata();
+    const image = sharp(buffer, { limitInputPixels: SOURCE_MAX_PIXELS, failOn: 'error' });
+    const metadata = await image.metadata();
 
     if (!metadata.format || !ALLOWED_FORMATS.has(metadata.format)) {
       throw new BadRequestException('Image must be a JPEG, PNG, or WebP file');
@@ -23,11 +25,16 @@ export async function constrainSourceImage(file: Express.Multer.File): Promise<E
     if (!metadata.width || !metadata.height) {
       throw new BadRequestException('Invalid image file');
     }
+    return await convert(image);
+  } catch (error) {
+    if (error instanceof BadRequestException) throw error;
+    throw new BadRequestException('Invalid image file');
+  }
+}
 
-    const output = await sharp(file.buffer, {
-      limitInputPixels: SOURCE_MAX_PIXELS,
-      failOn: 'error',
-    })
+export async function constrainSourceImage(file: Express.Multer.File): Promise<Express.Multer.File> {
+  return convertSourceImage(file.buffer, async (image) => {
+    const output = await image
       .rotate()
       .resize({
         width: SOURCE_MAX_EDGE,
@@ -42,8 +49,5 @@ export async function constrainSourceImage(file: Express.Multer.File): Promise<E
     }
 
     return { ...file, buffer: output, size: output.length };
-  } catch (error) {
-    if (error instanceof BadRequestException) throw error;
-    throw new BadRequestException('Invalid image file');
-  }
+  });
 }

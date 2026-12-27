@@ -1,7 +1,6 @@
 import { Prisma, SmsLogOrigin, SmsLogStatus } from '@prisma/client';
 
 import { daysBetweenUtc } from '../../common/utils/date.util';
-import { billBalance } from '../bills/bill-balance';
 import { toDateOnly } from './report-format.util';
 
 const CHRONIC_LATE_THRESHOLD = 3;
@@ -13,22 +12,38 @@ export const REMINDER_ATTRIBUTION_DAYS = 7;
 
 export type DelinquencyTier = 'watch' | 'chronic' | 'critical';
 
-export interface DelinquencyBill {
-  billId: string;
+/** How one tenant paid the bills in the window, added up in Postgres by `fetchResidentStandings`. */
+export interface ResidentStanding {
   residentId: string;
   residentName: string;
   contactNo: string;
-  unitLabel: string;
-  billLabel: string;
-  dueDate: Date;
-  amount: Prisma.Decimal;
-  payments: { amount: Prisma.Decimal; paidOn: Date }[];
+  /** The units their bills were for, in any order. */
+  units: string[];
+  /** Bills whose last payment came by the due date. */
+  onTimeCount: number;
+  /** Bills paid in full, but after the due date. */
+  settledLateCount: number;
+  /** The days late of those bills added up, and the most for one bill. */
+  settledLateDays: number;
+  maxDaysLate: number;
+  /** Bills still owed after their due date. */
+  openOverdueCount: number;
+  openOverdueAmount: Prisma.Decimal;
+  oldestDaysOverdue: number;
+  /** The oldest bill still owed. */
+  chaseBillId: string | null;
+}
+
+/** A bill a reminder went out for, and the day of each payment made on it. */
+export interface RemindedBill {
+  billId: string;
+  paidOn: Date[];
 }
 
 export interface ReminderLog {
   id: string;
-  billId: string | null;
-  residentId: string | null;
+  billId: string;
+  residentId: string;
   stage: string;
   status: SmsLogStatus;
   origin: SmsLogOrigin;
@@ -65,6 +80,8 @@ export interface DelinquencyResident {
   oldestDaysOverdue: number;
   chaseBillId: string | null;
 
+  /** Every reminder in the window, failed ones too. A summary counts them here and leaves `reminders` empty. */
+  reminderCount: number;
   reminders: ReminderEntry[];
   remindersSent: number;
   lastReminderAt: string | null;
@@ -111,96 +128,41 @@ export function stageRank(stage: string): number {
   return week ? 1 + Number(week) : Number.MAX_SAFE_INTEGER;
 }
 
-export function buildProfiles(
-  bills: DelinquencyBill[],
-  logs: ReminderLog[],
-  asOf: Date,
-): DelinquencyResident[] {
+export function buildProfiles(standings: ResidentStanding[], logs: ReminderLog[]): DelinquencyResident[] {
   const remindersByResident = groupRemindersByResident(logs);
-  const byResident = new Map<string, DelinquencyBill[]>();
-  for (const bill of bills) {
-    byResident.set(bill.residentId, [...(byResident.get(bill.residentId) ?? []), bill]);
-  }
-
-  const profiles: DelinquencyResident[] = [];
-  for (const [residentId, residentBills] of byResident) {
-    const profile = profileOf(residentId, residentBills, remindersByResident.get(residentId) ?? [], asOf);
-    if (profile) profiles.push(profile);
-  }
-
-  return profiles.sort(compareProfiles);
+  return standings
+    .filter(isDelinquent)
+    .map((standing) => profileOf(standing, remindersByResident.get(standing.residentId) ?? []))
+    .sort(compareProfiles);
 }
 
-function profileOf(
-  residentId: string,
-  bills: DelinquencyBill[],
-  reminders: ReminderEntry[],
-  asOf: Date,
-): DelinquencyResident | null {
-  const identity = bills[0];
-  let onTimeCount = 0;
-  let lateCount = 0;
-  let openOverdueCount = 0;
-  let openOverdue = new Prisma.Decimal(0);
-  let oldestDaysOverdue = 0;
-  let maxDaysLate = 0;
-  let chaseBillId: string | null = null;
-  const settledLateDays: number[] = [];
-  const units = new Set<string>();
+const lateCountOf = (standing: ResidentStanding): number => standing.settledLateCount + standing.openOverdueCount;
 
-  for (const bill of bills) {
-    units.add(bill.unitLabel);
-    const { balance } = billBalance(bill);
+function isDelinquent(standing: ResidentStanding): boolean {
+  return standing.openOverdueCount > 0 || lateCountOf(standing) >= MIN_LATE_TO_LIST;
+}
 
-    if (balance.greaterThan(0)) {
-      const daysOverdue = daysBetweenUtc(bill.dueDate, asOf);
-      if (daysOverdue <= 0) continue;
-      lateCount += 1;
-      openOverdueCount += 1;
-      openOverdue = openOverdue.plus(balance);
-      if (daysOverdue > oldestDaysOverdue) {
-        oldestDaysOverdue = daysOverdue;
-        chaseBillId = bill.billId;
-      }
-      continue;
-    }
-
-    const settledOn = bill.payments.reduce<Date | null>(
-      (latest, payment) => (latest === null || payment.paidOn > latest ? payment.paidOn : latest),
-      null,
-    );
-    if (!settledOn) continue;
-
-    const daysLate = daysBetweenUtc(bill.dueDate, settledOn);
-    if (daysLate > 0) {
-      lateCount += 1;
-      settledLateDays.push(daysLate);
-      maxDaysLate = Math.max(maxDaysLate, daysLate);
-    } else {
-      onTimeCount += 1;
-    }
-  }
-
-  if (!identity) return null;
-  if (openOverdueCount === 0 && lateCount < MIN_LATE_TO_LIST) return null;
-
+function profileOf(standing: ResidentStanding, reminders: ReminderEntry[]): DelinquencyResident {
+  const { onTimeCount, settledLateCount, openOverdueCount, oldestDaysOverdue } = standing;
+  const lateCount = lateCountOf(standing);
   const last = reminders.at(-1) ?? null;
 
   return {
-    residentId,
-    residentName: identity.residentName,
-    contactNo: identity.contactNo,
-    units: [...units].sort((a, b) => a.localeCompare(b)),
+    residentId: standing.residentId,
+    residentName: standing.residentName,
+    contactNo: standing.contactNo,
+    units: [...new Set(standing.units)].sort((a, b) => a.localeCompare(b)),
     tier: tierOf(lateCount, oldestDaysOverdue, openOverdueCount),
     billsConsidered: onTimeCount + lateCount,
     lateCount,
     onTimeCount,
-    avgDaysLate: settledLateDays.length === 0 ? null : round1(mean(settledLateDays)),
-    maxDaysLate,
+    avgDaysLate: settledLateCount === 0 ? null : round1(standing.settledLateDays / settledLateCount),
+    maxDaysLate: standing.maxDaysLate,
     openOverdueCount,
-    openOverdueAmount: openOverdue.toFixed(2),
+    openOverdueAmount: standing.openOverdueAmount.toFixed(2),
     oldestDaysOverdue,
-    chaseBillId,
+    chaseBillId: standing.chaseBillId,
+    reminderCount: reminders.length,
     reminders,
     remindersSent: reminders.filter((entry) => entry.status === SmsLogStatus.SENT).length,
     lastReminderAt: last?.sentAt ?? null,
@@ -229,7 +191,6 @@ function compareProfiles(a: DelinquencyResident, b: DelinquencyResident): number
 function groupRemindersByResident(logs: ReminderLog[]): Map<string, ReminderEntry[]> {
   const byResident = new Map<string, ReminderEntry[]>();
   for (const log of logs) {
-    if (!log.residentId) continue;
     const entry: ReminderEntry = {
       id: log.id,
       sentAt: toDateOnly(log.sentAt),
@@ -240,7 +201,9 @@ function groupRemindersByResident(logs: ReminderLog[]): Map<string, ReminderEntr
       billId: log.billId,
       billLabel: log.billLabel,
     };
-    byResident.set(log.residentId, [...(byResident.get(log.residentId) ?? []), entry]);
+    const entries = byResident.get(log.residentId);
+    if (entries) entries.push(entry);
+    else byResident.set(log.residentId, [entry]);
   }
 
   for (const entries of byResident.values()) {
@@ -249,21 +212,21 @@ function groupRemindersByResident(logs: ReminderLog[]): Map<string, ReminderEntr
   return byResident;
 }
 
-export function buildEffectiveness(bills: DelinquencyBill[], logs: ReminderLog[]): ReminderStageStat[] {
+export function buildEffectiveness(bills: RemindedBill[], logs: ReminderLog[]): ReminderStageStat[] {
   const sentByBill = new Map<string, ReminderLog[]>();
   for (const log of logs) {
-    if (!log.billId || log.status !== SmsLogStatus.SENT) continue;
+    if (log.status !== SmsLogStatus.SENT) continue;
     sentByBill.set(log.billId, [...(sentByBill.get(log.billId) ?? []), log]);
   }
 
   const credited = new Set<string>();
   for (const bill of bills) {
-    const sent = (sentByBill.get(bill.billId) ?? []).sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime());
+    const sent = (sentByBill.get(bill.billId) ?? []).sort(compareSent);
     if (sent.length === 0) continue;
 
-    const payments = [...bill.payments].sort((a, b) => a.paidOn.getTime() - b.paidOn.getTime());
-    for (const payment of payments) {
-      const answered = lastReminderBefore(sent, payment.paidOn, credited);
+    const payments = [...bill.paidOn].sort((a, b) => a.getTime() - b.getTime());
+    for (const paidOn of payments) {
+      const answered = lastReminderBefore(sent, paidOn, credited);
       if (answered) credited.add(answered.id);
     }
   }
@@ -285,7 +248,14 @@ export function buildEffectiveness(bills: DelinquencyBill[], logs: ReminderLog[]
       converted: stat.converted,
       rate: stat.sent === 0 ? 0 : round1((stat.converted / stat.sent) * 100),
     }))
-    .sort((a, b) => stageRank(a.stage) - stageRank(b.stage));
+    .sort((a, b) => stageRank(a.stage) - stageRank(b.stage) || a.stage.localeCompare(b.stage));
+}
+
+/** Oldest first. Of two sent at the same instant, the one further up the ladder is the later. */
+function compareSent(a: ReminderLog, b: ReminderLog): number {
+  return (
+    a.sentAt.getTime() - b.sentAt.getTime() || stageRank(a.stage) - stageRank(b.stage) || a.id.localeCompare(b.id)
+  );
 }
 
 function lastReminderBefore(
@@ -306,10 +276,6 @@ function lastReminderBefore(
 
 function dateOnly(timestamp: Date): Date {
   return new Date(toDateOnly(timestamp));
-}
-
-function mean(values: number[]): number {
-  return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
 function round1(value: number): number {

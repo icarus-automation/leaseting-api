@@ -11,6 +11,7 @@ import {
 
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { OPEN_STAY } from './open-stay.const';
 import { AuditEventsService } from '../audit-events/audit-events.service';
 import { ParkingRulesService } from '../parking-rules/parking-rules.service';
 import { PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
@@ -21,6 +22,7 @@ import { propertyScopeServiceFor } from '../../core/auth/property-scope.fixture'
 
 describe('ParkingSessionsService', () => {
   const client = {
+    parkingRules: { findUnique: jest.fn() },
     vehicleType: { findFirst: jest.fn() },
     ratePlan: { findFirst: jest.fn(), findMany: jest.fn() },
     parkingPass: { findFirst: jest.fn() },
@@ -31,9 +33,15 @@ describe('ParkingSessionsService', () => {
       findMany: jest.fn(),
       updateMany: jest.fn(),
     },
+    $executeRaw: jest.fn(() => Promise.resolve(1)),
+    $queryRaw: jest.fn(),
+    $transaction: jest.fn((queries: Promise<unknown>[]) => Promise.all(queries)),
   };
   const prisma = {
-    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({ ...client, $executeRaw: jest.fn() })),
+    ...client,
+    $transaction: jest.fn(async (work: Promise<unknown>[] | ((tx: unknown) => Promise<unknown>)) =>
+      Array.isArray(work) ? Promise.all(work) : work({ ...client, $executeRaw: jest.fn() }),
+    ),
   };
   const parkingRules = { getParkingRules: jest.fn() };
   const shifts = { requireOpenShift: jest.fn() };
@@ -127,7 +135,7 @@ describe('ParkingSessionsService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     shifts.requireOpenShift.mockResolvedValue({ id: 'shift-1', terminalId: 'term-1', propertyId: 'prop-1' });
-    parkingRules.getParkingRules.mockResolvedValue(rules);
+    client.parkingRules.findUnique.mockResolvedValue(rules);
     client.ratePlan.findMany.mockResolvedValue([hourlyPlan]);
     destinations.resolvePaymentMethod.mockResolvedValue({ method: PaymentMethod.ONLINE, destination: GCASH });
   });
@@ -264,25 +272,42 @@ describe('ParkingSessionsService', () => {
       await service.getSessions({});
 
       expect(client.parkingSession.findMany).toHaveBeenCalledWith({
-        where: { status: ParkingSessionStatus.OPEN },
+        where: OPEN_STAY,
         include: expect.any(Object) as unknown,
         orderBy: { entryAt: 'asc' },
       });
     });
 
-    it('searches by partial plate for a lost stub', async () => {
-      client.parkingSession.findMany.mockResolvedValue([]);
+    // test/db/parking-plate-search.db-spec.ts covers which plates the SQL finds.
+    it('searches by plate for a lost stub, with the same plate first', async () => {
+      client.$queryRaw.mockResolvedValue([{ id: 'sess-1' }, { id: 'sess-2' }]);
+      client.parkingSession.findMany.mockResolvedValue([
+        { ...openSession, id: 'sess-2', plateNumber: 'ABC 12345' },
+        openSession,
+      ]);
 
-      await service.getSessions({ plate: '1234', terminalId: 'term-1' });
+      const found = await service.getSessions({ plate: 'abc-1234', terminalId: 'term-1' });
 
       expect(client.parkingSession.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: {
-            status: ParkingSessionStatus.OPEN,
+            ...OPEN_STAY,
             terminalId: 'term-1',
-            plateNumber: { contains: '1234', mode: 'insensitive' },
+            id: { in: ['sess-1', 'sess-2'] },
           },
         }),
+      );
+      expect(found.map((stay) => stay.plateNumber)).toEqual(['ABC 1234', 'ABC 12345']);
+    });
+
+    it.each(['', '   ', ' - '])('lists every open stay when the plate is "%s"', async (plate) => {
+      client.parkingSession.findMany.mockResolvedValue([openSession]);
+
+      await service.getSessions({ plate });
+
+      expect(client.$queryRaw).not.toHaveBeenCalled();
+      expect(client.parkingSession.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: OPEN_STAY }),
       );
     });
 
@@ -356,12 +381,22 @@ describe('ParkingSessionsService', () => {
       jest.useRealTimers();
     });
 
-    it('prices without a default plan set', async () => {
+    it('reads the stay and the rates in one transaction', async () => {
+      client.parkingSession.findFirst.mockResolvedValue(openSession);
+
+      await service.previewFee('sess-1', {});
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(parkingRules.getParkingRules).not.toHaveBeenCalled();
+    });
+
+    it('creates the default rules for an organization that has none yet', async () => {
       jest.useFakeTimers().setSystemTime(new Date('2026-09-07T04:30:00Z'));
       client.parkingSession.findFirst.mockResolvedValue(openSession);
-      parkingRules.getParkingRules.mockResolvedValue({ ...rules, defaultTransientRatePlanId: null });
+      client.parkingRules.findUnique.mockResolvedValue(null);
+      parkingRules.getParkingRules.mockResolvedValue({ ...rules, graceMinutes: 0, defaultTransientRatePlanId: null });
 
-      await expect(service.previewFee('sess-1', {})).resolves.toMatchObject({ feeAmount: '150.00' });
+      await expect(service.previewFee('sess-1', {})).resolves.toMatchObject({ graceMinutes: 0, feeAmount: '150.00' });
       jest.useRealTimers();
     });
 
@@ -542,7 +577,7 @@ describe('ParkingSessionsService', () => {
     });
 
     it('needs no rate plan or price, and ignores a chosen plan', async () => {
-      parkingRules.getParkingRules.mockResolvedValue({ ...rules, defaultTransientRatePlanId: null });
+      client.ratePlan.findMany.mockResolvedValue([]);
 
       await expect(service.previewFee('sess-1', { ratePlanId: 'plan-2' })).resolves.toMatchObject({
         feeAmount: '0.00',
@@ -550,7 +585,6 @@ describe('ParkingSessionsService', () => {
         quotes: [],
         ratePlanOverridden: false,
       });
-      expect(client.ratePlan.findMany).not.toHaveBeenCalled();
     });
 
     it('closes a covered stay as paid with a zero fee and no cash', async () => {

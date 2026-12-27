@@ -33,6 +33,8 @@ const OWNER_AND_ADMIN_ONLY: Permission[] = [
   'payments:void',
   'payment_submissions:review',
   'payment_destinations:manage',
+  'announcements:view',
+  'announcements:manage',
   'parking:void',
   'parking_shifts:verify',
   'parking_passes:sell',

@@ -4,14 +4,14 @@ import type { TenantClient } from '../../../core/database/tenant-context';
 import { billBalance } from '../../bills/bill-balance';
 import { SYSTEM_CANCELLER } from '../../bills/bill-cancellation';
 import { billLabel } from '../../bills/bill-type-labels.const';
-import { billSourceUnit, billSourceUnitSelect, billSourceUnitWhere } from '../../bills/bill-source';
+import { billSourceUnitWhere } from '../../bills/bill-source';
 import { addDaysUtc, diffDaysUtc } from '../../bills/billing-period.util';
-import { CONFIRMED_PAYMENT_AMOUNT_SELECT } from '../../bills/confirmed-payment.const';
+import { CONFIRMED_PAYMENT_WHERE } from '../../bills/confirmed-payment.const';
 import { activeLeaseFilter } from '../../leases/lease-filters.util';
 import { resolveUnitDisplay } from '../../properties/unit-status.util';
-import { fullName } from '../../reports/report-format.util';
 import { DEFAULT_BRIEF_SETTINGS, localClock, localDay } from '../schedule/brief-schedule';
 import { buildPropertyAttention } from './attention-items';
+import { loadBillUnits, loadResidentNames, loadUnits } from './attention-lookups';
 import type { AttentionItem, PropertyAttention } from './attention.types';
 
 /** Bills due within this many days, today included, are "due soon". */
@@ -97,20 +97,25 @@ async function loadBillItems(client: TenantClient, propertyIds: string[], today:
       chargeName: true,
       amount: true,
       dueDate: true,
-      resident: { select: { firstName: true, lastName: true } },
-      payments: CONFIRMED_PAYMENT_AMOUNT_SELECT,
-      ...billSourceUnitSelect({ unitNo: true, propertyId: true }),
+      residentId: true,
+      leaseId: true,
+      ownershipId: true,
     },
   });
+  const [paymentsOf, unitOf, residentNameOf] = await Promise.all([
+    loadConfirmedPayments(client, bills),
+    loadBillUnits(client, bills),
+    loadResidentNames(client, bills),
+  ]);
 
   return bills.flatMap((bill) => {
-    const { balance } = billBalance(bill);
+    const { balance } = billBalance({ amount: bill.amount, payments: paymentsOf(bill) });
     if (balance.isZero()) return [];
-    const unit = billSourceUnit(bill);
+    const unit = unitOf(bill);
     const common = {
       billLabel: billLabel(bill),
       unitNo: unit.unitNo,
-      residentName: fullName(bill.resident),
+      residentName: residentNameOf(bill),
       balance: balance.toFixed(2),
       dueDate: isoDate(bill.dueDate),
     };
@@ -131,6 +136,25 @@ async function loadBillItems(client: TenantClient, propertyIds: string[], today:
   });
 }
 
+/** Every confirmed payment on the bills, by bill. */
+async function loadConfirmedPayments(
+  client: TenantClient,
+  bills: readonly { id: string }[],
+): Promise<(bill: { id: string }) => { amount: Prisma.Decimal }[]> {
+  if (bills.length === 0) return () => [];
+  const payments = await client.payment.findMany({
+    where: { ...CONFIRMED_PAYMENT_WHERE, billId: { in: bills.map((bill) => bill.id) } },
+    select: { billId: true, amount: true },
+  });
+  const byBill = new Map<string, typeof payments>();
+  for (const payment of payments) {
+    const known = byBill.get(payment.billId);
+    if (known) known.push(payment);
+    else byBill.set(payment.billId, [payment]);
+  }
+  return ({ id }) => byBill.get(id) ?? [];
+}
+
 /** Proofs of payment tenants sent that no one has approved or rejected yet. */
 async function loadPaymentReviewItems(
   client: TenantClient,
@@ -147,16 +171,27 @@ async function loadPaymentReviewItems(
       amount: true,
       paidOn: true,
       createdAt: true,
-      resident: { select: { firstName: true, lastName: true } },
-      bill: {
-        select: { type: true, chargeName: true, ...billSourceUnitSelect({ unitNo: true, propertyId: true }) },
-      },
+      residentId: true,
+      billId: true,
     },
   });
+  if (submissions.length === 0) return [];
 
-  return submissions.map((submission) => {
-    const unit = billSourceUnit(submission.bill);
-    const residentName = fullName(submission.resident);
+  const bills = await client.bill.findMany({
+    where: { id: { in: submissions.map((submission) => submission.billId) } },
+    select: { id: true, type: true, chargeName: true, leaseId: true, ownershipId: true },
+  });
+  const billById = new Map(bills.map((bill) => [bill.id, bill]));
+  const [unitOf, residentNameOf] = await Promise.all([
+    loadBillUnits(client, bills),
+    loadResidentNames(client, submissions),
+  ]);
+
+  return submissions.flatMap((submission) => {
+    const bill = billById.get(submission.billId);
+    if (!bill) return [];
+    const unit = unitOf(bill);
+    const residentName = residentNameOf(submission);
     return {
       key: `payment_submission:${submission.id}`,
       kind: 'payment_review',
@@ -166,14 +201,14 @@ async function loadPaymentReviewItems(
       link: { type: 'payment_submission', id: submission.id },
       facts: {
         kind: 'payment_review',
-        billLabel: billLabel(submission.bill),
+        billLabel: billLabel(bill),
         unitNo: unit.unitNo,
         residentName,
         amount: submission.amount.toFixed(2),
         paidOn: isoDate(submission.paidOn),
         daysWaiting: wholeDaysSince(submission.createdAt, clock.now),
       },
-    };
+    } satisfies AttentionItem;
   });
 }
 
@@ -206,12 +241,17 @@ async function loadWorkOrderItems(client: TenantClient, propertyIds: string[], n
       startedAt: true,
       reopenedAt: true,
       reopenedByResident: true,
-      resident: { select: { firstName: true, lastName: true } },
-      unit: { select: { unitNo: true, propertyId: true } },
+      residentId: true,
+      unitId: true,
     },
   });
+  const [unitOf, residentNameOf] = await Promise.all([
+    loadUnits(client, requests),
+    loadResidentNames(client, requests),
+  ]);
 
   return requests.map((request) => {
+    const unit = unitOf(request);
     const reason =
       request.reopenedByResident && request.reopenedAt
         ? 'reopened'
@@ -224,15 +264,15 @@ async function loadWorkOrderItems(client: TenantClient, propertyIds: string[], n
     return {
       key: `work_order:${request.id}`,
       kind: 'work_order',
-      propertyId: request.unit.propertyId,
+      propertyId: unit.propertyId,
       priority: 0,
-      title: `${request.title} · Unit ${request.unit.unitNo}`,
+      title: `${request.title} · Unit ${unit.unitNo}`,
       link: { type: 'work_order', id: request.id },
       facts: {
         kind: 'work_order',
         requestTitle: request.title,
-        unitNo: request.unit.unitNo,
-        residentName: fullName(request.resident),
+        unitNo: unit.unitNo,
+        residentName: residentNameOf(request),
         reason,
         days: since ? wholeDaysSince(since, now) : 0,
       },
@@ -251,23 +291,25 @@ async function loadLeaseItems(client: TenantClient, propertyIds: string[], today
     select: {
       id: true,
       endDate: true,
-      resident: { select: { firstName: true, lastName: true } },
-      unit: { select: { unitNo: true, propertyId: true } },
+      residentId: true,
+      unitId: true,
     },
   });
+  const [unitOf, residentNameOf] = await Promise.all([loadUnits(client, leases), loadResidentNames(client, leases)]);
 
   return leases.map((lease) => {
-    const residentName = fullName(lease.resident);
+    const unit = unitOf(lease);
+    const residentName = residentNameOf(lease);
     return {
       key: `lease:${lease.id}`,
       kind: 'lease_ending',
-      propertyId: lease.unit.propertyId,
+      propertyId: unit.propertyId,
       priority: 0,
-      title: `Lease · Unit ${lease.unit.unitNo} · ${residentName}`,
+      title: `Lease · Unit ${unit.unitNo} · ${residentName}`,
       link: { type: 'lease', id: lease.id },
       facts: {
         kind: 'lease_ending',
-        unitNo: lease.unit.unitNo,
+        unitNo: unit.unitNo,
         residentName,
         endDate: isoDate(lease.endDate),
         daysLeft: diffDaysUtc(today, lease.endDate),
@@ -284,28 +326,12 @@ async function loadLeaseItems(client: TenantClient, propertyIds: string[], today
 async function loadShiftItems(client: TenantClient, propertyIds: string[]): Promise<AttentionItem[]> {
   const terminals = await client.parkingTerminal.findMany({
     where: { propertyId: { in: propertyIds } },
-    select: {
-      name: true,
-      isActive: true,
-      propertyId: true,
-      shifts: {
-        where: { status: { not: ParkingShiftStatus.OPEN } },
-        orderBy: { openedAt: 'desc' },
-        take: 1,
-        select: {
-          id: true,
-          status: true,
-          expectedCash: true,
-          declaredCash: true,
-          receivedCash: true,
-          attendant: { select: { name: true } },
-        },
-      },
-    },
+    select: { id: true, name: true, isActive: true, propertyId: true },
   });
+  const lastShifts = await loadLastEndedShifts(client, terminals);
 
   return terminals.flatMap((terminal) => {
-    const shift = terminal.shifts[0];
+    const shift = lastShifts.get(terminal.id);
     if (!shift) return [];
     const verified = shift.status === ParkingShiftStatus.CONFIRMED;
     const variance = shift.declaredCash ? shift.declaredCash.minus(shift.expectedCash ?? ZERO) : null;
@@ -332,6 +358,42 @@ async function loadShiftItems(client: TenantClient, propertyIds: string[]): Prom
       } satisfies AttentionItem,
     ];
   });
+}
+
+/**
+ * Each terminal's last ended shift, by terminal. A nested `take: 1` would load every shift the
+ * terminals ever had, because Prisma applies it after reading them.
+ */
+async function loadLastEndedShifts(client: TenantClient, terminals: readonly { id: string }[]) {
+  const ended = { status: { not: ParkingShiftStatus.OPEN } };
+  const latest =
+    terminals.length === 0
+      ? []
+      : await client.parkingShift.groupBy({
+          by: ['terminalId'],
+          where: { ...ended, terminalId: { in: terminals.map((terminal) => terminal.id) } },
+          _max: { openedAt: true },
+        });
+  const shifts =
+    latest.length === 0
+      ? []
+      : await client.parkingShift.findMany({
+          where: {
+            ...ended,
+            OR: latest.flatMap(({ terminalId, _max }) => (_max.openedAt ? { terminalId, openedAt: _max.openedAt } : [])),
+          },
+          orderBy: { id: 'asc' },
+          select: {
+            id: true,
+            terminalId: true,
+            status: true,
+            expectedCash: true,
+            declaredCash: true,
+            receivedCash: true,
+            attendant: { select: { name: true } },
+          },
+        });
+  return new Map(shifts.map((shift) => [shift.terminalId, shift]));
 }
 
 /**
@@ -363,18 +425,20 @@ async function loadCancelledBillItems(
       cancelledAt: true,
       cancellationReason: true,
       cancelledByName: true,
-      resident: { select: { firstName: true, lastName: true } },
-      ...billSourceUnitSelect({ unitNo: true, propertyId: true }),
+      residentId: true,
+      leaseId: true,
+      ownershipId: true,
     },
   });
+  const [unitOf, residentNameOf] = await Promise.all([loadBillUnits(client, bills), loadResidentNames(client, bills)]);
 
   return bills.flatMap((bill) => {
     if (!bill.cancelledAt) return [];
     const cancelledOn = localDay(localClock(bill.cancelledAt, timeZone));
     if (cancelledOn < firstDay || cancelledOn > clock.today) return [];
-    const unit = billSourceUnit(bill);
+    const unit = unitOf(bill);
     const label = billLabel(bill);
-    const residentName = fullName(bill.resident);
+    const residentName = residentNameOf(bill);
     return [
       {
         key: `bill_cancelled:${bill.id}`,
@@ -406,23 +470,19 @@ async function loadVacancy(
   properties: readonly AttentionProperty[],
   today: Date,
 ): Promise<Map<string, VacancyCount>> {
-  const units = await client.unit.findMany({
-    where: { propertyId: { in: properties.map((property) => property.id) }, isArchived: false },
-    select: {
-      propertyId: true,
-      leases: { where: activeLeaseFilter(today), take: 1, select: { id: true } },
-      ownerships: { where: { endDate: null }, take: 1, select: { id: true } },
-    },
-  });
+  const listed = { propertyId: { in: properties.map((property) => property.id) }, isArchived: false };
+  const [units, leases, ownerships] = await Promise.all([
+    client.unit.findMany({ where: listed, select: { id: true, propertyId: true } }),
+    client.lease.findMany({ where: { ...activeLeaseFilter(today), unit: listed }, select: { unitId: true } }),
+    client.unitOwnership.findMany({ where: { endDate: null, unit: listed }, select: { unitId: true } }),
+  ]);
+  const leased = new Set(leases.map((lease) => lease.unitId));
+  const owned = new Set(ownerships.map((ownership) => ownership.unitId));
   const modes = new Map(properties.map((property) => [property.id, property.mode]));
   const counts = new Map<string, VacancyCount>();
   for (const unit of units) {
     const mode = modes.get(unit.propertyId) ?? PropertyMode.RENTAL;
-    const state = resolveUnitDisplay(
-      mode,
-      unit.leases.map(() => ({ bills: [] })),
-      unit.ownerships[0] ?? null,
-    );
+    const state = resolveUnitDisplay(mode, leased.has(unit.id) ? [{ bills: [] }] : [], owned.has(unit.id) ? {} : null);
     const count = counts.get(unit.propertyId) ?? { vacant: 0, total: 0 };
     count.total += 1;
     if (state.status === 'VACANT' || state.status === 'AVAILABLE') count.vacant += 1;

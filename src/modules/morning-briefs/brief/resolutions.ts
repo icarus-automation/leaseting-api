@@ -32,19 +32,27 @@ export async function describeResolutions(
   client: TenantClient,
   departed: readonly Omit<ResolvedItem, 'outcome'>[],
 ): Promise<ResolvedItem[]> {
-  const idsOf = (type: AttentionLinkType) => departed.filter((item) => item.link.type === type).map((item) => item.link.id);
+  /** Reads the departed records of one type, or nothing when none of that type left the list. */
+  const readDeparted = async <Row>(type: AttentionLinkType, read: (ids: string[]) => Promise<Row[]>): Promise<Row[]> => {
+    const ids = departed.filter((item) => item.link.type === type).map((item) => item.link.id);
+    return ids.length === 0 ? [] : read(ids);
+  };
   const [bills, submissions, workOrders, shifts, leases] = await Promise.all([
-    client.bill.findMany({ where: { id: { in: idsOf('bill') } }, select: { id: true, status: true } }),
-    client.paymentSubmission.findMany({
-      where: { id: { in: idsOf('payment_submission') } },
-      select: { id: true, status: true },
-    }),
-    client.maintenanceRequest.findMany({
-      where: { id: { in: idsOf('work_order') } },
-      select: { id: true, status: true },
-    }),
-    client.parkingShift.findMany({ where: { id: { in: idsOf('parking_shift') } }, select: { id: true, status: true } }),
-    client.lease.findMany({ where: { id: { in: idsOf('lease') } }, select: { id: true, terminatedAt: true } }),
+    readDeparted('bill', (ids) =>
+      client.bill.findMany({ where: { id: { in: ids } }, select: { id: true, status: true } }),
+    ),
+    readDeparted('payment_submission', (ids) =>
+      client.paymentSubmission.findMany({ where: { id: { in: ids } }, select: { id: true, status: true } }),
+    ),
+    readDeparted('work_order', (ids) =>
+      client.maintenanceRequest.findMany({ where: { id: { in: ids } }, select: { id: true, status: true } }),
+    ),
+    readDeparted('parking_shift', (ids) =>
+      client.parkingShift.findMany({ where: { id: { in: ids } }, select: { id: true, status: true } }),
+    ),
+    readDeparted('lease', (ids) =>
+      client.lease.findMany({ where: { id: { in: ids } }, select: { id: true, terminatedAt: true } }),
+    ),
   ]);
 
   const outcomes = new Map<string, string | undefined>([

@@ -7,6 +7,7 @@ import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
+import { optimizeQrImage } from '../../core/media/optimize-qr-image';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { CreatePaymentDestinationDTO } from './dto/create-payment-destination.dto';
 import { ReorderPaymentDestinationsDTO } from './dto/reorder-payment-destinations.dto';
@@ -246,7 +247,7 @@ export class PaymentDestinationsService {
     const providerName = requiredText(body.providerName, PROVIDER_REQUIRED);
     const account = destinationFieldsFor(body);
     if (body.propertyId) await this.requireProperty(body.propertyId);
-    const qrImageKey = await this.storage.uploadObject(qrImage, 'payment-destination-qr');
+    const qrImageKey = await this.uploadQrImage(qrImage);
     try {
       const destination = await runInTenantTransaction(this.prisma, this.tenantPrisma.organizationId, async (tx) => {
         const created = await tx.paymentDestination.create({
@@ -302,7 +303,7 @@ export class PaymentDestinationsService {
 
     let qrImageKey: string | undefined;
     if (qrImage) {
-      qrImageKey = await this.storage.uploadObject(qrImage, 'payment-destination-qr');
+      qrImageKey = await this.uploadQrImage(qrImage);
     }
 
     try {
@@ -398,6 +399,11 @@ export class PaymentDestinationsService {
   private async assertCanPlaceAt(propertyId: string | null): Promise<void> {
     if (propertyId) await this.propertyScope.assertProperty(propertyId);
     else await this.propertyScope.assertAllProperties();
+  }
+
+  /** Residents load this image each time they pay, so it is stored small. */
+  private async uploadQrImage(file: Express.Multer.File): Promise<string> {
+    return this.storage.uploadObject(await optimizeQrImage(file), 'payment-destination-qr');
   }
 
   private async requireProperty(propertyId: string): Promise<void> {

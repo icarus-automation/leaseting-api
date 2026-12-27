@@ -2,6 +2,7 @@ import { PricingBasis, PropertyMode } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
+  IsEmail,
   IsEnum,
   IsIn,
   IsInt,
@@ -9,6 +10,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   Max,
   MaxLength,
   Min,
@@ -16,6 +18,15 @@ import {
 } from 'class-validator';
 
 import { MAX_PESO_AMOUNT, MAX_PESO_MESSAGE } from '../../../common/constants/peso.const';
+import {
+  blankEmailToNull,
+  blankToNull,
+  CONTACT_NAME_MAX,
+  CONTACT_PHONE_MAX,
+  CONTACT_PHONE_MESSAGE,
+  CONTACT_PHONE_PATTERN,
+  OFFICE_HOURS_MAX,
+} from '../../../common/dto/contact-fields';
 import { toBoolean } from '../../../common/dto/query-transforms';
 
 export const LATE_FEE_KINDS = ['FIXED', 'PERCENT'] as const;
@@ -122,4 +133,29 @@ export class CreatePropertyDTO {
   @Min(0.01)
   @Max(100)
   lateFeePercent?: number;
+
+  /** Who this property's tenants contact, shown in Residence Care. A blank value clears the field. */
+  @IsOptional()
+  @Transform(blankToNull)
+  @IsString()
+  @MaxLength(CONTACT_NAME_MAX)
+  contactName?: string | null;
+
+  @IsOptional()
+  @Transform(blankToNull)
+  @MaxLength(CONTACT_PHONE_MAX)
+  @Matches(CONTACT_PHONE_PATTERN, { message: CONTACT_PHONE_MESSAGE })
+  contactPhone?: string | null;
+
+  @IsOptional()
+  @Transform(blankEmailToNull)
+  @IsEmail()
+  @MaxLength(254)
+  contactEmail?: string | null;
+
+  @IsOptional()
+  @Transform(blankToNull)
+  @IsString()
+  @MaxLength(OFFICE_HOURS_MAX)
+  officeHours?: string | null;
 }

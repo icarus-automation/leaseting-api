@@ -1,7 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
-import { ParkingSessionStatus, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 
-import { manilaDateOnly } from '../../common/utils/date.util';
 import { ParkingRevenueGranularity } from './dto/filter-parking-revenue-trends.dto';
 
 const ZERO = new Prisma.Decimal(0);
@@ -21,9 +20,11 @@ const MAX_BUCKETS: Record<ParkingRevenueGranularity, number> = {
   [ParkingRevenueGranularity.MONTHLY]: 36,
 };
 
-export interface ParkingRevenueTrendEvent {
-  at: Date;
-  /** Positive for money taken, negative for a pass refund. */
+/** One Manila day's money from one source, added up in Postgres. A day can have several. */
+export interface ParkingRevenueDay {
+  /** `YYYY-MM-DD` on the Manila calendar. */
+  day: string;
+  /** Positive for money taken, negative for pass refunds. */
   amount: Prisma.Decimal;
   source: 'session' | 'pass';
 }
@@ -83,18 +84,6 @@ export function resolveParkingRevenueTrendWindow(
 }
 
 /**
- * Fee of a stay that was collected. Open stays are not paid yet, and a void
- * never took the money, so both stay out of the chart even if a query returns them.
- */
-export function collectedSessionFee(session: {
-  status: ParkingSessionStatus;
-  feeAmount: Prisma.Decimal | null;
-}): Prisma.Decimal | null {
-  if (session.status !== ParkingSessionStatus.PAID) return null;
-  return session.feeAmount ?? ZERO;
-}
-
-/**
  * One point per bucket in the window, including days, weeks, and months with
  * no money. A pass-covered exit adds only its gate fee (often zero): the sale
  * itself is a pass event on the day it was recorded, so it is not counted twice.
@@ -102,19 +91,18 @@ export function collectedSessionFee(session: {
  * parking revenue report dates the same money.
  */
 export function buildParkingRevenueTrends(
-  events: readonly ParkingRevenueTrendEvent[],
+  days: readonly ParkingRevenueDay[],
   window: ParkingRevenueTrendWindow,
 ): ParkingRevenueTrends {
   const buckets = bucketsFor(window);
   const byKey = new Map(buckets.map((bucket) => [bucket.key, bucket]));
 
-  for (const event of events) {
-    const day = manilaDateOnly(event.at);
+  for (const { day, amount, source } of days) {
     if (day < window.from || day > window.to) continue;
     const bucket = byKey.get(bucketKey(window.granularity, day));
     if (!bucket) continue;
-    if (event.source === 'session') bucket.session = bucket.session.plus(event.amount);
-    else bucket.pass = bucket.pass.plus(event.amount);
+    if (source === 'session') bucket.session = bucket.session.plus(amount);
+    else bucket.pass = bucket.pass.plus(amount);
   }
 
   let sessionTotal = ZERO;

@@ -4,6 +4,7 @@ import type { UserSession } from '@thallesp/nestjs-better-auth';
 
 import { AllowAudience } from '../../core/auth/allow-audience.decorator';
 import type { PaymentDestinationSummary } from '../payment-destinations/payment-destinations.service';
+import { ChangesBriefRecords } from '../morning-briefs/schedule/changes-brief-records.decorator';
 import { DeclareParkingShiftDTO } from './dto/declare-parking-shift.dto';
 import { OpenParkingShiftDTO } from './dto/open-parking-shift.dto';
 import {
@@ -13,6 +14,7 @@ import {
 } from './parking-shifts.service';
 
 @Controller('parking')
+@ChangesBriefRecords()
 @AllowAudience('parking')
 export class ParkingShiftsController {
   constructor(private readonly shifts: ParkingShiftsService) {}

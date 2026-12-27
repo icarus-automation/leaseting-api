@@ -224,14 +224,25 @@ export function buildParkingPassPaymentsReport(
 export function passMoneyTotals(entries: PassMoneyEntry[]): PassMoneyTotals {
   const payments = entries.filter((entry) => entry.kind === 'payment');
   const refunds = entries.filter((entry) => entry.kind === 'refund');
-  const collected = sumAmounts(payments);
-  const refunded = sumAmounts(refunds);
+  return passMoneyNet(
+    { count: payments.length, amount: sumAmounts(payments) },
+    { count: refunds.length, amount: sumAmounts(refunds) },
+  );
+}
+
+interface PassMoneySum {
+  count: number;
+  amount: Prisma.Decimal;
+}
+
+/** Payments beside refunds, and what is left of them. */
+export function passMoneyNet(payments: PassMoneySum, refunds: PassMoneySum): PassMoneyTotals {
   return {
-    payments: payments.length,
-    collected: collected.toFixed(2),
-    refunds: refunds.length,
-    refunded: refunded.toFixed(2),
-    net: collected.minus(refunded).toFixed(2),
+    payments: payments.count,
+    collected: payments.amount.toFixed(2),
+    refunds: refunds.count,
+    refunded: refunds.amount.toFixed(2),
+    net: payments.amount.minus(refunds.amount).toFixed(2),
   };
 }
 

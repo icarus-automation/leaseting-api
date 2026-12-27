@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { ParkingSessionStatus, ParkingShiftStatus, PaymentMethod, Prisma } from '@prisma/client';
+import { ParkingSessionStatus, ParkingShiftStatus, Prisma } from '@prisma/client';
 
 import { manilaDayRange } from '../../common/utils/date.util';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
@@ -7,11 +7,9 @@ import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { shiftNonCashWhere } from '../parking-operations/shift-cash.util';
 import { ParkingReportQueryDTO } from './dto/parking-report-query.dto';
 import { ParkingPassReportsService } from './parking-pass-reports.service';
-import { passMoneyTotals } from './parking-pass-reports.util';
 import { resolveParkingReportWindow as resolveWindow } from './parking-report-window';
 import {
   DeclaredShift,
-  PaidExit,
   ParkingRevenueReport,
   ParkingVoidReport,
   ShiftCashVarianceReport,
@@ -20,6 +18,7 @@ import {
   buildParkingVoidReport,
   buildShiftCashVarianceReport,
 } from './parking-reports.util';
+import { fetchPaidExitTallies } from './parking-revenue.query';
 
 const ZERO = new Prisma.Decimal(0);
 
@@ -36,33 +35,18 @@ export class ParkingReportsService {
     const { start, end } = manilaDayRange(window.from, window.to);
     const scope = await this.propertyScope.assertParkingFilter(query);
 
-    const [sessions, passMoney] = await Promise.all([this.tenantPrisma.client.parkingSession.findMany({
-      where: scope.parkingSessionWhere({
-        status: ParkingSessionStatus.PAID,
-        exitAt: { gte: start, lt: end },
-        ...terminalScope(query),
+    const [tallies, passMoney] = await Promise.all([
+      fetchPaidExitTallies(this.tenantPrisma, {
+        start,
+        end,
+        terminalId: query.terminalId,
+        propertyId: query.propertyId,
+        scopePropertyIds: scope.propertyIds,
       }),
-      select: {
-        id: true,
-        exitAt: true,
-        billedMinutes: true,
-        feeAmount: true,
-        ratePlanName: true,
-        ratePlanOverridden: true,
-        paymentMethod: true,
-        passId: true,
-        exitShiftId: true,
-        exitShift: { select: { openedAt: true } },
-        exitAttendant: { select: { id: true, name: true } },
-        vehicleType: { select: { id: true, name: true } },
-        terminal: {
-          select: { id: true, name: true, propertyId: true, property: { select: { name: true } } },
-        },
-      },
-      orderBy: { exitAt: 'asc' },
-    }), this.passReports.getPassMoney(scope, query, start, end)]);
+      this.passReports.getPassMoneyTotals(scope, query, start, end),
+    ]);
 
-    return buildParkingRevenueReport(sessions.map(toPaidExit), window, passMoneyTotals(passMoney));
+    return buildParkingRevenueReport(tallies, window, passMoney);
   }
 
   async getShiftCashVariance(query: ParkingReportQueryDTO): Promise<ShiftCashVarianceReport> {
@@ -161,44 +145,6 @@ function terminalScope(query: ParkingReportQueryDTO): {
 
 interface SessionRelations {
   terminal: { id: string; name: string; propertyId: string; property: { name: string } };
-}
-
-function toPaidExit(
-  session: SessionRelations & {
-    id: string;
-    exitAt: Date | null;
-    billedMinutes: number | null;
-    feeAmount: Prisma.Decimal | null;
-    ratePlanName: string | null;
-    ratePlanOverridden: boolean;
-    paymentMethod: PaymentMethod;
-    passId: string | null;
-    exitShiftId: string | null;
-    exitShift: { openedAt: Date } | null;
-    exitAttendant: { id: string; name: string } | null;
-    vehicleType: { id: string; name: string };
-  },
-): PaidExit {
-  return {
-    id: session.id,
-    exitAt: session.exitAt ?? new Date(0),
-    billedMinutes: session.billedMinutes ?? 0,
-    feeAmount: session.feeAmount ?? ZERO,
-    propertyId: session.terminal.propertyId,
-    propertyName: session.terminal.property.name,
-    terminalId: session.terminal.id,
-    terminalName: session.terminal.name,
-    vehicleTypeId: session.vehicleType.id,
-    vehicleTypeName: session.vehicleType.name,
-    attendantId: session.exitAttendant?.id ?? null,
-    attendantName: session.exitAttendant?.name ?? null,
-    shiftId: session.exitShiftId,
-    shiftOpenedAt: session.exitShift?.openedAt ?? null,
-    ratePlanName: session.ratePlanName,
-    ratePlanOverridden: session.ratePlanOverridden,
-    paymentMethod: session.paymentMethod,
-    passId: session.passId,
-  };
 }
 
 function toDeclaredShift(

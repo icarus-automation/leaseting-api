@@ -15,6 +15,7 @@ import { auth } from './core/auth/auth';
 import { PrismaModule } from './core/database/prisma.module';
 import { MediaModule } from './core/media/media.module';
 import { StorageModule } from './core/storage/storage.module';
+import { AnnouncementsModule } from './modules/announcements/announcements.module';
 import { AuditEventsModule } from './modules/audit-events/audit-events.module';
 import { BillsModule } from './modules/bills/bills.module';
 import { DepositsModule } from './modules/deposits/deposits.module';
@@ -94,6 +95,7 @@ import { VehicleTypesModule } from './modules/vehicle-types/vehicle-types.module
     PaymentDestinationsModule,
     PaymentSubmissionsModule,
     MaintenanceRequestsModule,
+    AnnouncementsModule,
     PrivacyModule,
     PortalModule,
     ReportsModule,

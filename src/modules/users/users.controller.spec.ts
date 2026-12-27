@@ -21,7 +21,7 @@ describe('UsersController', () => {
 
   const controllerFor = (membership: { role: string; propertyIds?: string[] } | null) => {
     const prisma = {
-      member: { findFirst: jest.fn().mockResolvedValue(membership && { propertyIds: [], ...membership }) },
+      member: { findFirst: jest.fn().mockResolvedValue(membership && { status: 'ACTIVE', propertyIds: [], ...membership }) },
     };
     return new UsersController(
       usersService as unknown as UsersService,

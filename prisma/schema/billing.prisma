@@ -201,6 +201,8 @@ model Bill {
   @@index([organizationId])
   @@index([organizationId, type, status, dueDate])
   @@index([organizationId, cancelledAt])
+  // The bills list, latest due date first.
+  @@index([organizationId, dueDate])
   @@index([leaseId, status])
   @@index([residentId, status])
   @@map("bills")

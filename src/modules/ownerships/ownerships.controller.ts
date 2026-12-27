@@ -1,12 +1,14 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
+import { ChangesBriefRecords } from '../morning-briefs/schedule/changes-brief-records.decorator';
 import { ResellUnitDTO } from './dto/resell-unit.dto';
 import { SellUnitDTO } from './dto/sell-unit.dto';
 import { UpdateOwnershipDTO } from './dto/update-ownership.dto';
 import { OwnershipResponse, OwnershipsService, ResaleResult } from './ownerships.service';
 
 @Controller()
+@ChangesBriefRecords()
 export class OwnershipsController {
   constructor(private readonly ownershipsService: OwnershipsService) {}
 

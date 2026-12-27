@@ -3,7 +3,9 @@ import { AuditAction, AuditTargetType, ParkingSessionStatus, PaymentMethod, Pris
 
 import { claimExclusiveUpdate } from '../../common/utils/claim-exclusive-update.util';
 import { dateOnlyToday, manilaDateOnly } from '../../common/utils/date.util';
+import { OPEN_STAY } from './open-stay.const';
 import { changeFor, resolveExitPayment } from './parking-exit-payment.util';
+import { plateTypoPatterns, rankByPlate } from './parking-plate-search.util';
 import { PlanQuote, QuotablePlan, chooseRate, quoteEveryPlan } from './parking-rate-quotes.util';
 import {
   generateTicketCode,
@@ -11,11 +13,11 @@ import {
 } from './parking-ticket-code.util';
 import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { PrismaService } from '../../core/database/prisma.service';
-import { runInTenantTransaction } from '../../core/database/tenant-context';
+import { readTogether, runInTenantTransaction } from '../../core/database/tenant-context';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { AuditActor, AuditEventsService } from '../audit-events/audit-events.service';
 import { passCovers, plateMatchKey } from '../parking-passes/parking-pass.util';
-import { ParkingRulesService } from '../parking-rules/parking-rules.service';
+import { ParkingRulesResponse, ParkingRulesService } from '../parking-rules/parking-rules.service';
 import { PaymentDestinationsService } from '../payment-destinations/payment-destinations.service';
 import { sortRatePlans } from '../rate-plans/rate-plan-order.util';
 import { CreateParkingSessionDTO } from './dto/create-parking-session.dto';
@@ -117,6 +119,21 @@ const sessionInclude = {
 
 type SessionWithContext = Prisma.ParkingSessionGetPayload<{ include: typeof sessionInclude }>;
 
+/** What pricing a stay reads. */
+const pricedStaySelect = {
+  id: true,
+  ticketCode: true,
+  plateNumber: true,
+  status: true,
+  entryAt: true,
+  vehicleTypeId: true,
+  passId: true,
+  terminal: { select: { propertyId: true } },
+  vehicleType: { select: { id: true, name: true } },
+} satisfies Prisma.ParkingSessionSelect;
+
+type PricedSession = Prisma.ParkingSessionGetPayload<{ select: typeof pricedStaySelect }>;
+
 const ratePlanInclude = {
   amounts: { select: { vehicleTypeId: true, amount: true } },
   durationTiers: {
@@ -128,6 +145,12 @@ const ratePlanInclude = {
   },
   overtimeAmounts: { select: { vehicleTypeId: true, amount: true } },
 } as const;
+
+/** The live rate plans and the rules they are applied with. */
+interface GateRates {
+  rules: Pick<ParkingRulesResponse, 'graceMinutes' | 'roundingMode'>;
+  plans: Prisma.RatePlanGetPayload<{ include: typeof ratePlanInclude }>[];
+}
 
 const passCoverSelect = {
   propertyId: true,
@@ -148,6 +171,9 @@ const PASS_ENTRY_MESSAGES = {
 } as const;
 
 const TICKET_CODE_ATTEMPTS = 5;
+
+/** The most stays one plate search reads. Prisma binds every id as its own parameter, and Postgres takes 32,766. */
+const MAX_PLATE_MATCHES = 5_000;
 
 const MINUTE_MS = 60_000;
 
@@ -208,13 +234,18 @@ export class ParkingSessionsService {
     throw new ConflictException('Could not assign a stub code. Try again.');
   }
 
+  /**
+   * Stays oldest first. A plate is searched without its spaces and hyphens: the same plate
+   * comes first, then plates that contain it. Only when there are none, plates a typo away.
+   */
   async getSessions(query: FilterParkingSessionsDTO): Promise<ParkingSessionResponse[]> {
-    const plate = query.plate?.trim();
+    const plateKey = plateMatchKey(query.plate ?? '');
+    const status = query.status ?? ParkingSessionStatus.OPEN;
     const scope = await this.propertyScope.assertParkingFilter(query);
     const where: Prisma.ParkingSessionWhereInput = {
-      status: query.status ?? ParkingSessionStatus.OPEN,
+      ...(status === ParkingSessionStatus.OPEN ? OPEN_STAY : { status }),
       ...(query.terminalId && { terminalId: query.terminalId }),
-      ...(plate && { plateNumber: { contains: plate, mode: 'insensitive' } }),
+      ...(plateKey && { id: { in: await this.findIdsByPlate(plateKey, status) } }),
     };
 
     const sessions = await this.tenantPrisma.client.parkingSession.findMany({
@@ -222,7 +253,9 @@ export class ParkingSessionsService {
       include: sessionInclude,
       orderBy: { entryAt: 'asc' },
     });
-    return sessions.map((session) => this.toSessionResponse(session));
+    // Ranked after the property limits, so a stay the caller cannot see never hides a close match.
+    const found = plateKey ? rankByPlate(plateKey, sessions) : sessions;
+    return found.map((session) => this.toSessionResponse(session));
   }
 
   async getSessionByTicketCode(rawCode: string): Promise<ParkingSessionResponse> {
@@ -239,8 +272,8 @@ export class ParkingSessionsService {
   }
 
   async previewFee(id: string, query: PreviewParkingFeeDTO): Promise<ParkingFeeQuote> {
-    const session = await this.requireOpenSession(id);
-    const priced = await this.priceStay(session, new Date(), query.ratePlanId);
+    const { session, rates } = await this.requireOpenStay(id);
+    const priced = await this.priceStay(session, rates, new Date(), query.ratePlanId);
 
     return {
       sessionId: session.id,
@@ -274,7 +307,7 @@ export class ParkingSessionsService {
     attendant: AuditActor,
   ): Promise<ParkingSessionResponse> {
     const shift = await this.shifts.requireOpenShift(body.shiftId, attendant.id);
-    const session = await this.requireOpenSession(id);
+    const { session, rates } = await this.requireOpenStay(id);
     const payment = resolveExitPayment(body);
     const destination = payment.destinationId
       ? (
@@ -286,7 +319,7 @@ export class ParkingSessionsService {
       : null;
 
     const exitAt = new Date();
-    const priced = await this.priceStay(session, exitAt, body.ratePlanId);
+    const priced = await this.priceStay(session, rates, exitAt, body.ratePlanId);
     const tendered = new Prisma.Decimal(body.amountTendered);
     const changeGiven = changeFor(payment.method, priced.feeAmount, tendered);
 
@@ -345,7 +378,8 @@ export class ParkingSessionsService {
    * the attendant picked another of those plans.
    */
   private async priceStay(
-    session: SessionWithContext,
+    session: PricedSession,
+    { rules, plans }: GateRates,
     exitAt: Date,
     pickedPlanId?: string,
   ): Promise<PricedStay> {
@@ -368,15 +402,11 @@ export class ParkingSessionsService {
       };
     }
 
-    const [rules, livePlans] = await Promise.all([
-      this.parkingRules.getParkingRules(),
-      this.tenantPrisma.client.ratePlan.findMany({ where: { isArchived: false }, include: ratePlanInclude }),
-    ]);
     const quotes = quoteEveryPlan({
       entryAt: session.entryAt,
       exitAt,
       vehicleTypeId: session.vehicleTypeId,
-      plans: sortRatePlans(livePlans).map(toQuotablePlan),
+      plans: sortRatePlans(plans).map(toQuotablePlan),
       rules: { graceMinutes: rules.graceMinutes, roundingMode: rules.roundingMode },
     });
     const choice = chooseRate(quotes, pickedPlanId);
@@ -398,7 +428,7 @@ export class ParkingSessionsService {
 
   /** Why the stay has no fee to charge: no live plan prices it, or the picked plan cannot. */
   private async unpricedStayError(
-    session: SessionWithContext,
+    session: PricedSession,
     quoteCount: number,
     pickedPlanId: string | undefined,
   ): Promise<BadRequestException> {
@@ -433,11 +463,43 @@ export class ParkingSessionsService {
     return this.tenantPrisma.client.parkingPass.findFirst({ where: { id: passId }, select: passCoverSelect });
   }
 
-  private async requireOpenSession(id: string): Promise<SessionWithContext> {
-    const session = await this.tenantPrisma.client.parkingSession.findFirst({
-      where: { id },
-      include: sessionInclude,
-    });
+  /**
+   * The organization's stays whose plate contains `plateKey` or a typo of it, for
+   * {@link rankByPlate} to choose from. One batch, so `set_config` and the read share a
+   * connection and row level security applies.
+   */
+  private async findIdsByPlate(plateKey: string, status: ParkingSessionStatus): Promise<string[]> {
+    const { client, organizationId } = this.tenantPrisma;
+    const storedKey = Prisma.sql`translate(upper("plate_number"), ' -', '')`;
+    // The same dates as OPEN_STAY, for the same index.
+    const stillParked =
+      status === ParkingSessionStatus.OPEN ? Prisma.sql`AND "exit_at" IS NULL AND "voided_at" IS NULL` : Prisma.empty;
+    const [, stays] = await client.$transaction([
+      client.$executeRaw`SELECT set_config('app.current_org_id', ${organizationId}, true)`,
+      client.$queryRaw<{ id: string }[]>`
+        SELECT "id"
+        FROM "parking_sessions"
+        WHERE "organization_id" = ${organizationId}
+          AND "status" = ${status}::"ParkingSessionStatus"
+          ${stillParked}
+          AND (
+            strpos(${storedKey}, ${plateKey}) > 0
+            OR ${storedKey} LIKE ANY (${plateTypoPatterns(plateKey)}::text[])
+          )
+        ORDER BY strpos(${storedKey}, ${plateKey}) = 0, "entry_at"
+        LIMIT ${MAX_PLATE_MATCHES}`,
+    ]);
+    return stays.map((stay) => stay.id);
+  }
+
+  /** An open stay and what pricing it needs, read in one transaction: the driver is waiting at the gate. */
+  private async requireOpenStay(id: string): Promise<{ session: PricedSession; rates: GateRates }> {
+    const { organizationId } = this.tenantPrisma;
+    const [session, rules, plans] = await readTogether(this.prisma, organizationId, (db) => [
+      db.parkingSession.findFirst({ where: { id }, select: pricedStaySelect }),
+      db.parkingRules.findUnique({ where: { organizationId }, select: { graceMinutes: true, roundingMode: true } }),
+      db.ratePlan.findMany({ where: { isArchived: false }, include: ratePlanInclude }),
+    ]);
     if (!session) throw new NotFoundException('Parking session not found');
     await this.propertyScope.assertProperty(session.terminal.propertyId);
     if (session.status !== ParkingSessionStatus.OPEN) {
@@ -447,7 +509,8 @@ export class ParkingSessionsService {
           : 'This stub was voided',
       );
     }
-    return session;
+    // An organization that never opened its parking settings has no rules yet: this creates the defaults.
+    return { session, rates: { rules: rules ?? (await this.parkingRules.getParkingRules()), plans } };
   }
 
   private toSessionResponse(session: SessionWithContext): ParkingSessionResponse {

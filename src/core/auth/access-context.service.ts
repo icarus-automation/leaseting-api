@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { MemberStatus } from '@prisma/client';
+import { MemberStatus, Prisma } from '@prisma/client';
 import type { UserSession } from '@thallesp/nestjs-better-auth';
 import type { Request } from 'express';
 
@@ -35,14 +35,25 @@ export interface AccessContext {
   propertyScope: PropertyScope;
 }
 
+const callerMembershipSelect = {
+  role: true,
+  status: true,
+  organizationId: true,
+  propertyIds: true,
+  grantedPermissions: true,
+} satisfies Prisma.MemberSelect;
+
+export type CallerMembership = Prisma.MemberGetPayload<{ select: typeof callerMembershipSelect }>;
+
 /**
  * Resolves who the caller is in their organization once per request, for the
- * permission guard, the property limits services apply, and handlers that
- * report access back to the client.
+ * audience and permission guards, the property limits services apply, and
+ * handlers that report access back to the client.
  */
 @Injectable()
 export class AccessContextService {
   private readonly resolved = new WeakMap<RequestWithSession, Promise<AccessContext>>();
+  private readonly memberships = new WeakMap<RequestWithSession, Promise<CallerMembership | null>>();
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -50,12 +61,39 @@ export class AccessContextService {
     const cached = this.resolved.get(request);
     if (cached) return cached;
 
-    const access = this.loadAccess(request.session);
+    const access = this.loadAccess(request);
     this.resolved.set(request, access);
     return access;
   }
 
-  private async loadAccess(session: UserSession | null | undefined): Promise<AccessContext> {
+  /**
+   * The caller's membership in the active organization, or any one of theirs without one,
+   * read once per request. It can be deactivated: check `status` before granting anything.
+   */
+  membershipOf(request: RequestWithSession): Promise<CallerMembership | null> {
+    const cached = this.memberships.get(request);
+    if (cached) return cached;
+
+    const membership = this.loadMembership(request.session);
+    this.memberships.set(request, membership);
+    return membership;
+  }
+
+  private async loadMembership(session: UserSession | null | undefined): Promise<CallerMembership | null> {
+    const userId = session?.user?.id;
+    if (!userId) return null;
+
+    const organizationId = session?.session?.activeOrganizationId;
+    return this.prisma.member.findFirst({
+      where: { userId, ...(organizationId && { organizationId }) },
+      // An active membership comes before a deactivated one: MemberStatus lists ACTIVE first.
+      ...(!organizationId && { orderBy: { status: 'asc' } }),
+      select: callerMembershipSelect,
+    });
+  }
+
+  private async loadAccess(request: RequestWithSession): Promise<AccessContext> {
+    const { session } = request;
     const organizationId = session?.session?.activeOrganizationId ?? null;
     const userId = session?.user?.id;
     if (!userId) {
@@ -71,12 +109,8 @@ export class AccessContextService {
 
     // A deactivated membership counts as none: no role, no permissions, in
     // that organization only.
-    const membership = await this.prisma.member.findFirst({
-      where: organizationId
-        ? { userId, organizationId, status: MemberStatus.ACTIVE }
-        : { userId, status: MemberStatus.ACTIVE },
-      select: { role: true, organizationId: true, propertyIds: true, grantedPermissions: true },
-    });
+    const stored = await this.membershipOf(request);
+    const membership = stored?.status === MemberStatus.ACTIVE ? stored : null;
     const role = membership?.role ?? null;
     // A custom role is read from the membership's own organization, so a
     // role id can never resolve against another organization's roles.

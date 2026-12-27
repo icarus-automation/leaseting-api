@@ -8,6 +8,7 @@ import { toAuditActor } from '../members/member-records';
 import { AccessContextService } from '../../core/auth/access-context.service';
 import type { RequestWithSession } from '../../core/auth/access-context.service';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
+import { ChangesBriefRecords } from '../morning-briefs/schedule/changes-brief-records.decorator';
 import { CreateLeaseDTO } from './dto/create-lease.dto';
 import { FilterLeasesDTO } from './dto/filter-leases.dto';
 import { UpdateLeaseLateFeesDTO } from './dto/update-lease-late-fees.dto';
@@ -23,6 +24,7 @@ import {
 } from './leases.service';
 
 @Controller('leases')
+@ChangesBriefRecords()
 export class LeasesController {
   constructor(
     @Inject(REQUEST) private readonly request: RequestWithSession,

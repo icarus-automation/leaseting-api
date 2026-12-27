@@ -38,6 +38,11 @@ export interface PropertyResponse {
   /** This property's late-fee policy for its leases, or null to use Settings › Late fees. */
   lateFeePolicy: { graceDays: number; fee: LateFeeAmount } | null;
   mode: PropertyMode;
+  /** Who this property's tenants contact, shown in Residence Care. */
+  contactName: string | null;
+  contactPhone: string | null;
+  contactEmail: string | null;
+  officeHours: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -101,6 +106,10 @@ export class PropertiesService {
             billsElectricityByDefault: body.billsElectricityByDefault,
             billsWaterByDefault: body.billsWaterByDefault,
             ...propertyLateFeeColumns(body, body.mode),
+            contactName: body.contactName,
+            contactPhone: body.contactPhone,
+            contactEmail: body.contactEmail,
+            officeHours: body.officeHours,
           },
           include: propertyTypeInclude,
         });
@@ -224,6 +233,10 @@ export class PropertiesService {
             billsElectricityByDefault: body.billsElectricityByDefault,
             billsWaterByDefault: body.billsWaterByDefault,
             ...propertyLateFeeColumns(body, existing.mode),
+            contactName: body.contactName,
+            contactPhone: body.contactPhone,
+            contactEmail: body.contactEmail,
+            officeHours: body.officeHours,
           },
           include: propertyTypeInclude,
         });
@@ -232,6 +245,10 @@ export class PropertiesService {
           name: [existing.name, updated.name],
           address: [existing.addressLine, updated.addressLine],
           city: [existing.city, updated.city],
+          contactName: [existing.contactName, updated.contactName],
+          contactPhone: [existing.contactPhone, updated.contactPhone],
+          contactEmail: [existing.contactEmail, updated.contactEmail],
+          officeHours: [existing.officeHours, updated.officeHours],
           lateFees: [lateFeePolicyWords(propertyLateFeePolicy(existing)), lateFeePolicyWords(propertyLateFeePolicy(updated))],
           ...(existing.imageKey === nextImage
             ? {}
@@ -360,6 +377,10 @@ export class PropertiesService {
       billsWaterByDefault: property.billsWaterByDefault,
       lateFeePolicy: toPropertyLateFeePolicy(property),
       mode: property.mode,
+      contactName: property.contactName,
+      contactPhone: property.contactPhone,
+      contactEmail: property.contactEmail,
+      officeHours: property.officeHours,
       createdAt: property.createdAt,
       updatedAt: property.updatedAt,
     };

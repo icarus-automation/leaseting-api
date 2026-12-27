@@ -91,6 +91,7 @@ describe('MaintenanceRequestsService', () => {
     cancelledBy: null as { id: string; name: string } | null,
     reopenedBy: null as { id: string; name: string } | null,
     rounds: [] as Record<string, unknown>[],
+    comments: [] as Record<string, unknown>[],
   };
 
   const startedAt = new Date('2026-09-15T02:00:00Z');

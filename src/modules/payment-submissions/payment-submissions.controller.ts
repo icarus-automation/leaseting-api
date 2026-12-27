@@ -8,6 +8,7 @@ import { streamPrivateObject } from '../../common/utils/private-object.util';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { toAuditActor } from '../members/member-records';
+import { ChangesBriefRecords } from '../morning-briefs/schedule/changes-brief-records.decorator';
 import { FilterPaymentSubmissionsDTO } from './dto/filter-payment-submissions.dto';
 import { RejectPaymentSubmissionDTO } from './dto/reject-payment-submission.dto';
 import {
@@ -16,6 +17,7 @@ import {
 } from './payment-submissions.service';
 
 @Controller('payment-submissions')
+@ChangesBriefRecords()
 export class PaymentSubmissionsController {
   constructor(
     private readonly submissions: PaymentSubmissionsService,

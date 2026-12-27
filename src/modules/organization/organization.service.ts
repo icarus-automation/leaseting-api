@@ -78,6 +78,14 @@ function organizationDiff(
     before.contactEmail = current.contactEmail;
     after.contactEmail = updated.contactEmail;
   }
+  if (data.contactPhone !== undefined) {
+    before.contactPhone = current.contactPhone;
+    after.contactPhone = updated.contactPhone;
+  }
+  if (data.officeHours !== undefined) {
+    before.officeHours = current.officeHours;
+    after.officeHours = updated.officeHours;
+  }
   if (data.logo !== undefined) {
     before.logo = current.logo ? 'Set' : 'None';
     after.logo = updated.logo ? (current.logo ? 'Replaced' : 'Set') : 'None';

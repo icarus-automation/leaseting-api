@@ -55,7 +55,8 @@ model MaintenanceRequest {
   reopenedByUserId  String?        @map("reopened_by_user_id")
   reopenedBy        User?          @relation("MaintenanceRequestReopenedBy", fields: [reopenedByUserId], references: [id], onDelete: SetNull)
 
-  rounds MaintenanceRequestRound[]
+  rounds   MaintenanceRequestRound[]
+  comments MaintenanceRequestComment[]
 
   @@unique([residentId, idempotencyKey])
   @@index([organizationId, status, createdAt])
@@ -100,4 +101,31 @@ model MaintenanceRequestRound {
   @@index([resolvedByUserId])
   @@index([reopenedByUserId])
   @@map("maintenance_request_rounds")
+}
+
+// A message on a request's thread: a reply the resident and staff both read, or
+// a note only staff read. Written once: there is no edit and no delete.
+model MaintenanceRequestComment {
+  id             String  @id @default(uuid())
+  body           String
+  // True hides it from the resident. No default, so every write says which it is.
+  isInternal     Boolean @map("is_internal")
+  // Stored, not derived: the user behind it can be deleted later.
+  byResident     Boolean @map("by_resident")
+  idempotencyKey String? @map("idempotency_key")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organizationId String             @map("organization_id")
+  organization   Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  requestId      String             @map("request_id")
+  request        MaintenanceRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  authorUserId   String?            @map("author_user_id")
+  author         User?              @relation(fields: [authorUserId], references: [id], onDelete: SetNull)
+
+  @@unique([requestId, authorUserId, idempotencyKey])
+  @@index([organizationId])
+  @@index([requestId, createdAt])
+  @@index([authorUserId])
+  @@map("maintenance_request_comments")
 }

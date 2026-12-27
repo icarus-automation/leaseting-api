@@ -1,44 +1,18 @@
 import { BadRequestException } from '@nestjs/common';
-import { ParkingSessionStatus, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 
 import { ParkingRevenueGranularity } from './dto/filter-parking-revenue-trends.dto';
 import {
-  ParkingRevenueTrendEvent,
+  ParkingRevenueDay,
   buildParkingRevenueTrends,
-  collectedSessionFee,
   resolveParkingRevenueTrendWindow,
 } from './parking-revenue-trends.util';
 
 const pesos = (amount: string): Prisma.Decimal => new Prisma.Decimal(amount);
 
-/** A UTC instant whose Manila clock reads `day` at `hour`:`minute`. */
-const manila = (day: string, hour = 9, minute = 0): Date => {
-  const [year, month, date] = day.split('-').map(Number);
-  return new Date(Date.UTC(year, month - 1, date, hour - 8, minute));
-};
+const session = (day: string, amount: string): ParkingRevenueDay => ({ day, amount: pesos(amount), source: 'session' });
 
-const session = (at: Date, amount: string): ParkingRevenueTrendEvent => ({
-  at,
-  amount: pesos(amount),
-  source: 'session',
-});
-
-const pass = (at: Date, amount: string): ParkingRevenueTrendEvent => ({
-  at,
-  amount: pesos(amount),
-  source: 'pass',
-});
-
-describe('collectedSessionFee', () => {
-  it('keeps a paid exit and drops a stay that was never collected', () => {
-    expect(collectedSessionFee({ status: ParkingSessionStatus.PAID, feeAmount: pesos('40.00') })?.toFixed(2)).toBe(
-      '40.00',
-    );
-    expect(collectedSessionFee({ status: ParkingSessionStatus.PAID, feeAmount: null })?.toFixed(2)).toBe('0.00');
-    expect(collectedSessionFee({ status: ParkingSessionStatus.OPEN, feeAmount: pesos('40.00') })).toBeNull();
-    expect(collectedSessionFee({ status: ParkingSessionStatus.VOID, feeAmount: pesos('999.00') })).toBeNull();
-  });
-});
+const pass = (day: string, amount: string): ParkingRevenueDay => ({ day, amount: pesos(amount), source: 'pass' });
 
 describe('resolveParkingRevenueTrendWindow', () => {
   const today = '2026-12-03';
@@ -97,25 +71,19 @@ describe('buildParkingRevenueTrends', () => {
     to: '2026-12-03',
   };
 
-  it('sums paid exits and pass sales by Manila day, and keeps the empty days', () => {
-    const paid = [
-      { status: ParkingSessionStatus.OPEN, exitAt: manila('2026-12-02'), feeAmount: pesos('500.00') },
-      { status: ParkingSessionStatus.VOID, exitAt: manila('2026-12-02'), feeAmount: pesos('999.00') },
-      { status: ParkingSessionStatus.PAID, exitAt: manila('2026-12-02', 10), feeAmount: pesos('120.50') },
-      // 16:30 UTC is 00:30 the next Manila morning, so this fee belongs to Dec 3.
-      { status: ParkingSessionStatus.PAID, exitAt: manila('2026-12-03', 0, 30), feeAmount: pesos('80.00') },
-    ];
-    const events = [
-      ...paid.flatMap((stay) => {
-        const amount = collectedSessionFee(stay);
-        if (amount === null || stay.exitAt === null) return [];
-        return [session(stay.exitAt, amount.toFixed(2))];
-      }),
-      pass(manila('2026-12-02', 11), '1500.00'),
-      pass(manila('2026-12-03', 9), '-200.00'),
-    ];
-
-    const trends = buildParkingRevenueTrends(events, window);
+  it('puts session and pass money on its day, adds a day that has several rows, and keeps the empty days', () => {
+    const trends = buildParkingRevenueTrends(
+      [
+        session('2026-12-02', '120.50'),
+        session('2026-12-03', '80.00'),
+        pass('2026-12-02', '1500.00'),
+        pass('2026-12-03', '50.00'),
+        pass('2026-12-03', '-250.00'),
+        // Outside the window: never counted, even if a query returns it.
+        session('2026-12-04', '999.00'),
+      ],
+      window,
+    );
 
     expect(trends.points).toEqual([
       {
@@ -149,10 +117,10 @@ describe('buildParkingRevenueTrends', () => {
   it('groups a week from Monday and clips the point to the requested days', () => {
     const trends = buildParkingRevenueTrends(
       [
-        session(manila('2026-11-30', 8), '10.00'),
-        pass(manila('2026-12-02', 8), '1500.00'),
-        session(manila('2026-12-06', 23, 30), '5.00'),
-        pass(manila('2026-12-07', 0, 30), '70.00'),
+        session('2026-11-30', '10.00'),
+        pass('2026-12-02', '1500.00'),
+        session('2026-12-06', '5.00'),
+        pass('2026-12-07', '70.00'),
       ],
       { granularity: ParkingRevenueGranularity.WEEKLY, from: '2026-12-02', to: '2026-12-07' },
     );
@@ -180,7 +148,7 @@ describe('buildParkingRevenueTrends', () => {
 
   it('keeps an empty week between two weeks that took money', () => {
     const trends = buildParkingRevenueTrends(
-      [session(manila('2026-11-16', 9), '40.00'), pass(manila('2026-11-30', 9), '1500.00')],
+      [session('2026-11-16', '40.00'), pass('2026-11-30', '1500.00')],
       { granularity: ParkingRevenueGranularity.WEEKLY, from: '2026-11-16', to: '2026-12-06' },
     );
 
@@ -193,7 +161,7 @@ describe('buildParkingRevenueTrends', () => {
 
   it('puts a year-boundary week on the Monday it starts, and the next week after Sunday', () => {
     const trends = buildParkingRevenueTrends(
-      [pass(manila('2026-01-01', 12), '1500.00'), session(manila('2026-01-05', 9), '25.00')],
+      [pass('2026-01-01', '1500.00'), session('2026-01-05', '25.00')],
       { granularity: ParkingRevenueGranularity.WEEKLY, from: '2025-12-29', to: '2026-01-05' },
     );
 
@@ -220,10 +188,10 @@ describe('buildParkingRevenueTrends', () => {
   it('groups by Manila month and clips the last month to the window', () => {
     const trends = buildParkingRevenueTrends(
       [
-        pass(manila('2026-11-20', 15), '800.00'),
-        session(manila('2026-11-30', 23, 30), '15.00'),
-        session(manila('2026-12-01', 0, 30), '40.00'),
-        pass(manila('2026-12-03', 9), '-200.00'),
+        pass('2026-11-20', '800.00'),
+        session('2026-11-30', '15.00'),
+        session('2026-12-01', '40.00'),
+        pass('2026-12-03', '-200.00'),
       ],
       { granularity: ParkingRevenueGranularity.MONTHLY, from: '2026-11-15', to: '2026-12-07' },
     );

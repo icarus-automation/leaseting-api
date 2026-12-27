@@ -5,6 +5,7 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   Res,
@@ -22,6 +23,7 @@ import { RequirePermission } from '../../core/auth/require-permission.decorator'
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { toAuditActor } from '../members/member-records';
 import { OpenResidentDocumentQueryDTO } from './dto/open-resident-document.query';
+import { ShareResidentDocumentDTO } from './dto/share-resident-document.dto';
 import { UploadResidentDocumentDTO } from './dto/upload-resident-document.dto';
 import {
   documentContentDisposition,
@@ -65,6 +67,17 @@ export class ResidentDocumentsController {
     await streamPrivateObject(this.storage, opened.fileKey, res, {
       'Content-Disposition': documentContentDisposition(opened.fileName, download),
     });
+  }
+
+  /** Whether the document's own tenant can open it in Residence Care. Every upload starts unshared. */
+  @Patch('resident-documents/:id/sharing')
+  @RequirePermission('residents:manage')
+  async setResidentDocumentShared(
+    @Session() session: UserSession,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: ShareResidentDocumentDTO,
+  ): Promise<ResidentDocumentResponse> {
+    return this.residentDocumentsService.setResidentDocumentShared(id, body.shared, toAuditActor(session));
   }
 
   @Delete('resident-documents/:id')

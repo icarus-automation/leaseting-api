@@ -21,11 +21,13 @@ import { streamPrivateObject } from '../../common/utils/private-object.util';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { toAuditActor } from '../members/member-records';
+import { ChangesBriefRecords } from '../morning-briefs/schedule/changes-brief-records.decorator';
 import { CreatePaymentDTO } from './dto/create-payment.dto';
 import { VoidPaymentDTO } from './dto/void-payment.dto';
 import { PaymentResponse, PaymentsService } from './payments.service';
 
 @Controller()
+@ChangesBriefRecords()
 export class PaymentsController {
   constructor(
     private readonly paymentsService: PaymentsService,

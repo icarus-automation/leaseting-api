@@ -6,6 +6,7 @@ import type { Request } from 'express';
 import { AccessContextService, type RequestWithSession } from '../../../core/auth/access-context.service';
 import { RequirePermission } from '../../../core/auth/require-permission.decorator';
 import { toAuditActor } from '../../members/member-records';
+import { ChangesBriefRecords } from '../../morning-briefs/schedule/changes-brief-records.decorator';
 import type { KitActionProposalResponse } from './kit-action-proposal';
 import { KitActionProposalsService, type KitProposalActor } from './kit-action-proposals.service';
 
@@ -23,6 +24,7 @@ export class KitActionProposalsController {
 
   /** Runs the proposed action as the signed-in user. Confirming again returns the same proposal. */
   @Post('kit/action-proposals/:id/confirm')
+  @ChangesBriefRecords()
   @RequirePermission('kit:use')
   @HttpCode(200)
   async confirmActionProposal(

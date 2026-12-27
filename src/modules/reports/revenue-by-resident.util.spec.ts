@@ -1,5 +1,5 @@
 import { RevenueBasis } from './dto/revenue-by-resident-query.dto';
-import { RevenueRow, ResidentRow, groupByResident, totalsOf } from './revenue-by-resident.util';
+import { ResidentLines, ResidentRow, ResidentSubtotal, RevenueRow, groupByResident, totalsOf } from './revenue-by-resident.util';
 
 const row = (overrides: Partial<RevenueRow> = {}): RevenueRow => ({
   id: 'bill-1',
@@ -14,23 +14,26 @@ const row = (overrides: Partial<RevenueRow> = {}): RevenueRow => ({
   ...overrides,
 });
 
-const residentRow = (residentId: string, residentName: string, overrides: Partial<RevenueRow> = {}): ResidentRow => ({
+const residentRow = (residentId: string, overrides: Partial<RevenueRow> = {}): ResidentRow => ({
   residentId,
-  residentName,
   row: row(overrides),
 });
+
+const subtotal = (
+  residentId: string,
+  residentName: string,
+  overrides: Partial<ResidentSubtotal> = {},
+): ResidentSubtotal => ({ residentId, residentName, rowCount: 1, amount: '10000.00', paid: '10000.00', balance: '0.00', ...overrides });
+
+const ANA = subtotal('t1', 'Ana Reyes');
 
 describe('revenue-by-resident.util', () => {
   describe('groupByResident', () => {
     it('collects every row of a tenant under one group', () => {
-      const groups = groupByResident(
-        [
-          residentRow('t1', 'Ana Reyes', { id: 'b1' }),
-          residentRow('t2', 'Ben Cruz', { id: 'b2' }),
-          residentRow('t1', 'Ana Reyes', { id: 'b3' }),
-        ],
-        RevenueBasis.BILLED,
-      );
+      const groups = groupByResident({
+        rows: [residentRow('t1', { id: 'b1' }), residentRow('t2', { id: 'b2' }), residentRow('t1', { id: 'b3' })],
+        subtotals: [ANA, subtotal('t2', 'Ben Cruz')],
+      });
 
       expect(groups).toHaveLength(2);
       expect(groups[0].residentName).toBe('Ana Reyes');
@@ -38,66 +41,60 @@ describe('revenue-by-resident.util', () => {
     });
 
     it('orders groups by tenant name and rows by date', () => {
-      const groups = groupByResident(
-        [
-          residentRow('t2', 'Zoe Santos', { id: 'b1' }),
-          residentRow('t1', 'Ana Reyes', { id: 'b2', date: '2026-11-20' }),
-          residentRow('t1', 'Ana Reyes', { id: 'b3', date: '2026-11-02' }),
+      const groups = groupByResident({
+        rows: [
+          residentRow('t2', { id: 'b1' }),
+          residentRow('t1', { id: 'b2', date: '2026-11-20' }),
+          residentRow('t1', { id: 'b3', date: '2026-11-02' }),
         ],
-        RevenueBasis.BILLED,
-      );
+        subtotals: [subtotal('t2', 'Zoe Santos'), ANA],
+      });
 
       expect(groups.map((g) => g.residentName)).toEqual(['Ana Reyes', 'Zoe Santos']);
       expect(groups[0].rows.map((r) => r.date)).toEqual(['2026-11-02', '2026-11-20']);
     });
 
     it('breaks same-day ties on id so two identical runs match', () => {
-      const groups = groupByResident(
-        [
-          residentRow('t1', 'Ana Reyes', { id: 'b9', date: '2026-11-05' }),
-          residentRow('t1', 'Ana Reyes', { id: 'b1', date: '2026-11-05' }),
-        ],
-        RevenueBasis.BILLED,
-      );
+      const groups = groupByResident({
+        rows: [residentRow('t1', { id: 'b9' }), residentRow('t1', { id: 'b1' })],
+        subtotals: [ANA],
+      });
 
       expect(groups[0].rows.map((r) => r.id)).toEqual(['b1', 'b9']);
     });
 
-    it('subtotals amount, paid, and balance on the billed basis', () => {
-      const groups = groupByResident(
-        [
-          residentRow('t1', 'Ana Reyes', { id: 'b1', amount: '10000.00', paid: '4000.00', balance: '6000.00' }),
-          residentRow('t1', 'Ana Reyes', { id: 'b2', amount: '2500.50', paid: '2500.50', balance: '0.00' }),
-        ],
-        RevenueBasis.BILLED,
-      );
+    it('keeps two tenants with the same name apart, always in the same order', () => {
+      const lines: ResidentLines = {
+        rows: [residentRow('t2', { id: 'b2' }), residentRow('t1', { id: 'b1' })],
+        subtotals: [subtotal('t2', 'Ana Reyes'), ANA],
+      };
 
-      expect(groups[0].subtotal).toBe('12500.50');
-      expect(groups[0].subtotalPaid).toBe('6500.50');
-      expect(groups[0].subtotalBalance).toBe('6000.00');
+      expect(groupByResident(lines).map((g) => [g.residentId, g.rows.length])).toEqual([
+        ['t1', 1],
+        ['t2', 1],
+      ]);
     });
 
-    it('leaves the paid and balance subtotals off the collected basis', () => {
-      const groups = groupByResident(
-        [residentRow('t1', 'Ana Reyes', { paid: null, balance: null, amount: '900.00' })],
-        RevenueBasis.COLLECTED,
-      );
+    it('passes the subtotals on, with paid and balance null on the collected basis', () => {
+      const [billed, collected] = groupByResident({
+        rows: [],
+        subtotals: [
+          subtotal('t1', 'Ana Reyes', { amount: '12500.50', paid: '6500.50', balance: '6000.00' }),
+          subtotal('t2', 'Ben Cruz', { amount: '900.00', paid: null, balance: null }),
+        ],
+      });
 
-      expect(groups[0].subtotal).toBe('900.00');
-      expect(groups[0].subtotalPaid).toBeNull();
-      expect(groups[0].subtotalBalance).toBeNull();
+      expect(billed).toMatchObject({ subtotal: '12500.50', subtotalPaid: '6500.50', subtotalBalance: '6000.00' });
+      expect(collected).toMatchObject({ subtotal: '900.00', subtotalPaid: null, subtotalBalance: null });
     });
   });
 
   describe('totalsOf', () => {
     it('adds up every group and counts the rows', () => {
-      const groups = groupByResident(
-        [
-          residentRow('t1', 'Ana Reyes', { id: 'b1', amount: '10000.00', paid: '10000.00', balance: '0.00' }),
-          residentRow('t2', 'Ben Cruz', { id: 'b2', amount: '5000.25', paid: '0.00', balance: '5000.25' }),
-        ],
-        RevenueBasis.BILLED,
-      );
+      const groups = groupByResident({
+        rows: [residentRow('t1', { id: 'b1' }), residentRow('t2', { id: 'b2' })],
+        subtotals: [ANA, subtotal('t2', 'Ben Cruz', { amount: '5000.25', paid: '0.00', balance: '5000.25' })],
+      });
 
       expect(totalsOf(groups, RevenueBasis.BILLED)).toEqual({
         total: '15000.25',

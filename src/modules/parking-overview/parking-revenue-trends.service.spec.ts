@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException, ValidationPipe } from '@nestjs/common';
-import { ParkingSessionStatus, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 
 import { manilaDayRange } from '../../common/utils/date.util';
 import { limitedTo, propertyScopeServiceFor } from '../../core/auth/property-scope.fixture';
@@ -10,12 +10,13 @@ import { FilterParkingRevenueTrendsDTO, ParkingRevenueGranularity } from './dto/
 import { ParkingOverviewService } from './parking-overview.service';
 
 describe('ParkingOverviewService revenue trends', () => {
+  /** The two halves of the batch, handed back as given, so a test can read the SQL that was sent. */
   const client = {
-    parkingSession: { findMany: jest.fn() },
-    parkingPassPayment: { findMany: jest.fn() },
-    parkingPassRefund: { findMany: jest.fn() },
+    $executeRaw: jest.fn((_text: TemplateStringsArray, ...values: unknown[]) => ({ values })),
+    $queryRaw: jest.fn((query: Prisma.Sql) => query),
+    $transaction: jest.fn(),
   };
-  // Trends only read: nothing here opens a transaction or writes an audit event.
+  // Trends only read: nothing here writes, so there is no audit event either.
   const unusedPrisma = {} as PrismaService;
   const unusedAudit = {} as AuditEventsService;
   const service = new ParkingOverviewService(
@@ -26,53 +27,25 @@ describe('ParkingOverviewService revenue trends', () => {
   );
 
   const pesos = (amount: string) => new Prisma.Decimal(amount);
-  /** A UTC instant whose Manila clock reads `day` at `hour`:`minute`. */
-  const manila = (day: string, hour = 9, minute = 0): Date => {
-    const [year, month, date] = day.split('-').map(Number);
-    return new Date(Date.UTC(year, month - 1, date, hour - 8, minute));
+  /** The query text on one line, and its bound values. */
+  const sentQuery = () => {
+    const [[batch]] = client.$transaction.mock.calls as [[[{ values: unknown[] }, Prisma.Sql]]];
+    return { organization: batch[0].values, sql: batch[1].sql.replace(/\s+/g, ' '), values: batch[1].values };
   };
   const range = { from: '2026-11-01', to: '2026-12-07' };
 
   beforeEach(() => {
     jest.useRealTimers();
-    client.parkingSession.findMany.mockReset();
-    client.parkingPassPayment.findMany.mockReset();
-    client.parkingPassRefund.findMany.mockReset();
-    client.parkingSession.findMany.mockResolvedValue([
-      {
-        status: ParkingSessionStatus.OPEN,
-        exitAt: manila('2026-12-02'),
-        feeAmount: pesos('500.00'),
-      },
-      {
-        status: ParkingSessionStatus.VOID,
-        exitAt: manila('2026-12-02'),
-        feeAmount: pesos('999.00'),
-      },
-      {
-        status: ParkingSessionStatus.PAID,
-        exitAt: manila('2026-12-02', 10),
-        feeAmount: pesos('100.00'),
-      },
-      // 16:30 UTC on Dec 2 is 00:30 Manila on Dec 3.
-      {
-        status: ParkingSessionStatus.PAID,
-        exitAt: manila('2026-12-03', 0, 30),
-        feeAmount: pesos('40.00'),
-      },
-      {
-        status: ParkingSessionStatus.PAID,
-        exitAt: null,
-        feeAmount: pesos('15.00'),
-      },
-    ]);
-    client.parkingPassPayment.findMany.mockResolvedValue([
-      // Entered on Dec 5 for a payment taken on Nov 20: its revenue belongs to November.
-      { paidAt: new Date('2026-11-20'), createdAt: manila('2026-12-05', 15), amount: pesos('800.00') },
-      { paidAt: manila('2026-12-02', 11), createdAt: manila('2026-12-02', 11), amount: pesos('1500.00') },
-    ]);
-    client.parkingPassRefund.findMany.mockResolvedValue([
-      { createdAt: manila('2026-12-03', 9), amount: pesos('200.00') },
+    jest.clearAllMocks();
+    client.$transaction.mockResolvedValue([
+      1,
+      [
+        { source: 'session', day: '2026-12-02', amount: pesos('100.00') },
+        { source: 'session', day: '2026-12-03', amount: pesos('40.00') },
+        { source: 'pass', day: '2026-11-20', amount: pesos('800.00') },
+        { source: 'pass', day: '2026-12-02', amount: pesos('1500.00') },
+        { source: 'pass', day: '2026-12-03', amount: pesos('-200.00') },
+      ],
     ]);
   });
 
@@ -80,23 +53,8 @@ describe('ParkingOverviewService revenue trends', () => {
     jest.useRealTimers();
   });
 
-  it('adds paid exits and pass sales, and leaves open, void, and unpaid money out', async () => {
+  it('adds the days up into days, weeks, and months', async () => {
     const daily = await service.getRevenueTrends({ ...range, granularity: ParkingRevenueGranularity.DAILY });
-    const { start, end } = manilaDayRange(range.from, range.to);
-
-    expect(client.parkingSession.findMany).toHaveBeenCalledWith({
-      where: { status: ParkingSessionStatus.PAID, exitAt: { gte: start, lt: end } },
-      select: { status: true, exitAt: true, feeAmount: true },
-    });
-    expect(client.parkingPassPayment.findMany).toHaveBeenCalledWith({
-      where: { AND: [{ pass: {} }, { paidAt: { gte: start, lt: end } }] },
-      select: { paidAt: true, amount: true },
-    });
-    expect(client.parkingPassRefund.findMany).toHaveBeenCalledWith({
-      where: { createdAt: { gte: start, lt: end }, payment: { pass: {} } },
-      select: { createdAt: true, amount: true },
-    });
-
     const point = (bucket: string) => daily.points.find((row) => row.bucket === bucket);
     expect(daily.points).toHaveLength(37);
     expect(point('2026-11-01')).toMatchObject({ sessionRevenue: '0.00', passRevenue: '0.00', revenue: '0.00' });
@@ -164,38 +122,34 @@ describe('ParkingOverviewService revenue trends', () => {
     await expect(service.getRevenueTrends({ from: '2026-12-04', to: '2026-12-01' })).rejects.toBeInstanceOf(
       BadRequestException,
     );
-    expect(client.parkingSession.findMany).not.toHaveBeenCalled();
+    expect(client.$transaction).not.toHaveBeenCalled();
   });
 
-  it('keeps a property and a terminal on the exit and the pass sale', async () => {
-    await service.getRevenueTrends({
-      ...range,
-      propertyId: 'prop-1',
-      terminalId: 'term-1',
-    });
+  it('reads one organization, paid exits only, over the Manila days of the range', async () => {
+    await service.getRevenueTrends(range);
     const { start, end } = manilaDayRange(range.from, range.to);
-    const passAtTerminal = { pass: { propertyId: 'prop-1' }, shift: { terminalId: 'term-1' } };
+    const { organization, sql, values } = sentQuery();
 
-    expect(client.parkingSession.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          status: ParkingSessionStatus.PAID,
-          exitAt: { gte: start, lt: end },
-          terminalId: 'term-1',
-          terminal: { propertyId: 'prop-1' },
-        },
-      }),
-    );
-    expect(client.parkingPassPayment.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { AND: [passAtTerminal, { paidAt: { gte: start, lt: end } }] },
-      }),
-    );
-    expect(client.parkingPassRefund.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { createdAt: { gte: start, lt: end }, payment: passAtTerminal },
-      }),
-    );
+    expect(client.$transaction).toHaveBeenCalledTimes(1);
+    expect(organization).toEqual(['org-1']);
+    expect(sql).toContain("s.status = 'PAID'");
+    expect(sql).toContain('s.organization_id = ?');
+    expect(sql.match(/p\.organization_id = \?/g)).toHaveLength(2);
+    expect(sql).not.toContain('property_id');
+    expect(sql).not.toContain('terminal_id');
+    expect(values).toEqual(expect.arrayContaining(['org-1', start.toISOString(), end.toISOString()]));
+  });
+
+  it('keeps a property and a terminal on the exit, the pass sale, and the refund', async () => {
+    await service.getRevenueTrends({ ...range, propertyId: 'prop-1', terminalId: 'term-1' });
+    const { sql, values } = sentQuery();
+
+    expect(sql.match(/s\.terminal_id = \?/g)).toHaveLength(1);
+    expect(sql.match(/FROM parking_terminals WHERE property_id IN \(\?\)/g)).toHaveLength(1);
+    expect(sql.match(/FROM parking_passes WHERE property_id IN \(\?\)/g)).toHaveLength(2);
+    expect(sql.match(/FROM parking_shifts WHERE terminal_id = \?/g)).toHaveLength(2);
+    expect(values.filter((value) => value === 'prop-1')).toHaveLength(3);
+    expect(values.filter((value) => value === 'term-1')).toHaveLength(3);
   });
 
   it('refuses a property outside the caller limits', async () => {
@@ -209,7 +163,7 @@ describe('ParkingOverviewService revenue trends', () => {
     await expect(
       limited.getRevenueTrends({ propertyId: 'prop-2', from: '2026-12-01', to: '2026-12-03' }),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(client.parkingSession.findMany).not.toHaveBeenCalled();
+    expect(client.$transaction).not.toHaveBeenCalled();
   });
 
   it('narrows a limited caller to their properties when they name none', async () => {
@@ -222,26 +176,9 @@ describe('ParkingOverviewService revenue trends', () => {
 
     await limited.getRevenueTrends({ from: '2026-12-01', to: '2026-12-03' });
 
-    expect(client.parkingSession.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          AND: [
-            expect.objectContaining({ status: ParkingSessionStatus.PAID }) as object,
-            { terminal: { propertyId: { in: ['prop-1'] } } },
-          ],
-        },
-      }),
-    );
-    expect(client.parkingPassPayment.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          AND: [
-            { pass: { AND: [{}, { propertyId: { in: ['prop-1'] } }] } },
-            expect.objectContaining({ paidAt: expect.any(Object) as object }) as object,
-          ],
-        },
-      }),
-    );
+    const { sql, values } = sentQuery();
+    expect(sql.match(/property_id IN \(\?\)/g)).toHaveLength(3);
+    expect(values.filter((value) => value === 'prop-1')).toHaveLength(3);
   });
 });
 

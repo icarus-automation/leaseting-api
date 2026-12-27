@@ -50,6 +50,10 @@ model ResidentDocument {
   mimeType  String  @map("mime_type")
   sizeBytes Int     @map("size_bytes")
   label     String?
+  // When staff shared this file with the tenant in Residence Care. Null means
+  // not shared: every upload starts that way, and the portal never lists or
+  // serves it.
+  sharedAt  DateTime? @map("shared_at")
 
   createdAt DateTime @default(now()) @map("created_at")
 

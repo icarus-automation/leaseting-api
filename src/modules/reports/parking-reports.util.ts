@@ -1,6 +1,5 @@
-import { ParkingShiftStatus, PaymentMethod, Prisma } from '@prisma/client';
+import { ParkingShiftStatus, Prisma } from '@prisma/client';
 
-import { manilaDateOnly } from '../../common/utils/date.util';
 import { ParkingRevenueLine, PassMoneyTotals, parkingRevenueLines } from './parking-pass-reports.util';
 import { manilaTimestampLabel } from './report-format.util';
 
@@ -11,27 +10,44 @@ const UNASSIGNED = 'unassigned';
 const MONTHLY_PASS = 'monthly-pass';
 
 
-export interface PaidExit {
-  id: string;
-  exitAt: Date;
+/** What a group of paid exits adds up to. */
+interface ExitSums {
+  exits: number;
+  collected: Prisma.Decimal;
+  /** The part of `collected` taken through a payment destination rather than in cash. */
+  nonCashCollected: Prisma.Decimal;
   billedMinutes: number;
-  feeAmount: Prisma.Decimal;
-  propertyId: string;
-  propertyName: string;
+  /** Exits the attendant charged a plan that cost more than the best rate. */
+  overridden: number;
+}
+
+interface TalliedTerminal {
   terminalId: string;
   terminalName: string;
-  vehicleTypeId: string;
-  vehicleTypeName: string;
+  propertyId: string;
+  propertyName: string;
+}
+
+interface TalliedAttendant {
   attendantId: string | null;
   attendantName: string | null;
-  shiftId: string | null;
-  shiftOpenedAt: Date | null;
-  ratePlanName: string | null;
-  /** The attendant charged a plan that cost more than the best rate. */
-  ratePlanOverridden: boolean;
-  paymentMethod: PaymentMethod;
-  passId: string | null;
 }
+
+type TalliedGroup =
+  | { breakdown: 'day'; day: string }
+  | ({ breakdown: 'terminal' } & TalliedTerminal)
+  | ({ breakdown: 'attendant' } & TalliedAttendant)
+  | { breakdown: 'vehicle-type'; vehicleTypeId: string; vehicleTypeName: string }
+  | { breakdown: 'rate-plan'; ratePlanName: string | null; onPass: boolean }
+  | ({ breakdown: 'shift'; shiftId: string | null; shiftOpenedAt: Date | null } & TalliedTerminal & TalliedAttendant);
+
+/**
+ * Paid exits added up in Postgres by `fetchPaidExitTallies`. Every exit is counted once in
+ * each breakdown, so the tallies of any one breakdown add up to the report's totals.
+ */
+export type PaidExitTally = ExitSums & TalliedGroup;
+
+type TallyOf<B extends PaidExitTally['breakdown']> = Extract<PaidExitTally, { breakdown: B }>;
 
 export type ParkingRevenueGrouping =
   | 'day'
@@ -82,35 +98,49 @@ export interface ParkingRevenueReport {
 const NO_PASS_MONEY: PassMoneyTotals = { payments: 0, collected: '0.00', refunds: 0, refunded: '0.00', net: '0.00' };
 
 export function buildParkingRevenueReport(
-  exits: PaidExit[],
+  tallies: PaidExitTally[],
   window: { from: string; to: string },
   passMoney: PassMoneyTotals = NO_PASS_MONEY,
 ): ParkingRevenueReport {
-  const collected = sumFees(exits);
-  const billedMinutes = exits.reduce((sum, exit) => sum + exit.billedMinutes, 0);
+  const by = <B extends PaidExitTally['breakdown']>(breakdown: B): TallyOf<B>[] =>
+    tallies.filter((tally): tally is TallyOf<B> => tally.breakdown === breakdown);
+  const totals = by('day').reduce<ExitSums>(addSums, NO_EXITS);
+  const { exits, collected, billedMinutes } = totals;
 
   return {
-    ...parkingRevenueLines({ exits: exits.length, collected }, passMoney),
+    ...parkingRevenueLines({ exits, collected }, passMoney),
     from: window.from,
     to: window.to,
     totals: {
-      exits: exits.length,
+      exits,
       collected: collected.toFixed(2),
-      nonCashCollected: sumFees(exits.filter((exit) => exit.paymentMethod !== PaymentMethod.CASH)).toFixed(2),
+      nonCashCollected: totals.nonCashCollected.toFixed(2),
       billedMinutes,
-      averageFee: average(collected, exits.length).toFixed(2),
-      averageStayMinutes: exits.length === 0 ? 0 : Math.round(billedMinutes / exits.length),
-      overridden: countOverridden(exits),
+      averageFee: average(collected, exits).toFixed(2),
+      averageStayMinutes: exits === 0 ? 0 : Math.round(billedMinutes / exits),
+      overridden: totals.overridden,
     },
     breakdowns: {
-      day: group(exits, collected, dayKey, 'key'),
-      property: group(exits, collected, propertyKey, 'collected'),
-      terminal: group(exits, collected, terminalKey, 'collected'),
-      attendant: group(exits, collected, attendantKey, 'collected'),
-      'vehicle-type': group(exits, collected, vehicleTypeKey, 'collected'),
-      'rate-plan': group(exits, collected, ratePlanKey, 'collected'),
-      shift: group(exits, collected, shiftKey, 'collected'),
+      day: group(by('day'), collected, dayKey, 'key'),
+      property: group(by('terminal'), collected, propertyKey, 'collected'),
+      terminal: group(by('terminal'), collected, terminalKey, 'collected'),
+      attendant: group(by('attendant'), collected, attendantKey, 'collected'),
+      'vehicle-type': group(by('vehicle-type'), collected, vehicleTypeKey, 'collected'),
+      'rate-plan': group(by('rate-plan'), collected, ratePlanKey, 'collected'),
+      shift: group(by('shift'), collected, shiftKey, 'collected'),
     },
+  };
+}
+
+const NO_EXITS: ExitSums = { exits: 0, collected: ZERO, nonCashCollected: ZERO, billedMinutes: 0, overridden: 0 };
+
+function addSums(sums: ExitSums, more: ExitSums): ExitSums {
+  return {
+    exits: sums.exits + more.exits,
+    collected: sums.collected.plus(more.collected),
+    nonCashCollected: sums.nonCashCollected.plus(more.nonCashCollected),
+    billedMinutes: sums.billedMinutes + more.billedMinutes,
+    overridden: sums.overridden + more.overridden,
   };
 }
 
@@ -120,99 +150,78 @@ interface GroupKey {
   sublabel: string | null;
 }
 
-const dayKey = (exit: PaidExit): GroupKey => {
-  const day = manilaDateOnly(exit.exitAt);
-  return { key: day, label: day, sublabel: null };
-};
+const dayKey = ({ day }: TallyOf<'day'>): GroupKey => ({ key: day, label: day, sublabel: null });
 
-const propertyKey = (exit: PaidExit): GroupKey => ({
-  key: exit.propertyId,
-  label: exit.propertyName,
+const propertyKey = (tally: TallyOf<'terminal'>): GroupKey => ({
+  key: tally.propertyId,
+  label: tally.propertyName,
   sublabel: null,
 });
 
-const terminalKey = (exit: PaidExit): GroupKey => ({
-  key: exit.terminalId,
-  label: exit.terminalName,
-  sublabel: exit.propertyName,
+const terminalKey = (tally: TallyOf<'terminal'>): GroupKey => ({
+  key: tally.terminalId,
+  label: tally.terminalName,
+  sublabel: tally.propertyName,
 });
 
-const attendantKey = (exit: PaidExit): GroupKey => ({
-  key: exit.attendantId ?? UNASSIGNED,
-  label: exit.attendantName ?? 'Attendant no longer on file',
+const attendantKey = (tally: TallyOf<'attendant'>): GroupKey => ({
+  key: tally.attendantId ?? UNASSIGNED,
+  label: tally.attendantName ?? 'Attendant no longer on file',
   sublabel: null,
 });
 
-const vehicleTypeKey = (exit: PaidExit): GroupKey => ({
-  key: exit.vehicleTypeId,
-  label: exit.vehicleTypeName,
+const vehicleTypeKey = (tally: TallyOf<'vehicle-type'>): GroupKey => ({
+  key: tally.vehicleTypeId,
+  label: tally.vehicleTypeName,
   sublabel: null,
 });
 
 /** An exit its pass covered was priced by no rate plan. */
-const ratePlanKey = (exit: PaidExit): GroupKey => {
-  if (!exit.ratePlanName && exit.passId) return { key: MONTHLY_PASS, label: 'Monthly pass', sublabel: null };
+const ratePlanKey = ({ ratePlanName, onPass }: TallyOf<'rate-plan'>): GroupKey => {
+  if (!ratePlanName && onPass) return { key: MONTHLY_PASS, label: 'Monthly pass', sublabel: null };
   return {
-    key: exit.ratePlanName ?? UNASSIGNED,
-    label: exit.ratePlanName ?? 'Rate plan not recorded',
+    key: ratePlanName ?? UNASSIGNED,
+    label: ratePlanName ?? 'Rate plan not recorded',
     sublabel: null,
   };
 };
 
-const shiftKey = (exit: PaidExit): GroupKey =>
-  exit.shiftId && exit.shiftOpenedAt
+const shiftKey = (tally: TallyOf<'shift'>): GroupKey =>
+  tally.shiftId && tally.shiftOpenedAt
     ? {
-        key: exit.shiftId,
-        label: exit.terminalName + ' · ' + manilaTimestampLabel(exit.shiftOpenedAt),
-        sublabel: exit.attendantName,
+        key: tally.shiftId,
+        label: tally.terminalName + ' · ' + manilaTimestampLabel(tally.shiftOpenedAt),
+        sublabel: tally.attendantName,
       }
     : { key: UNASSIGNED, label: 'Shift not recorded', sublabel: null };
 
-interface Bucket {
-  label: string;
-  sublabel: string | null;
-  exits: number;
-  collected: Prisma.Decimal;
-  billedMinutes: number;
-  overridden: number;
-}
-
-function group(
-  exits: PaidExit[],
+/** Adds up the tallies that share a key. The first one names the row. */
+function group<T extends ExitSums>(
+  tallies: T[],
   total: Prisma.Decimal,
-  keyOf: (exit: PaidExit) => GroupKey,
+  keyOf: (tally: T) => GroupKey,
   order: 'key' | 'collected',
 ): ParkingRevenueGroupRow[] {
-  const buckets = new Map<string, Bucket>();
+  const buckets = new Map<string, GroupKey & { sums: ExitSums }>();
 
-  for (const exit of exits) {
-    const { key, label, sublabel } = keyOf(exit);
-    const bucket = buckets.get(key) ?? {
-      label,
-      sublabel,
-      exits: 0,
-      collected: ZERO,
-      billedMinutes: 0,
-      overridden: 0,
-    };
-    bucket.exits += 1;
-    bucket.collected = bucket.collected.plus(exit.feeAmount);
-    bucket.billedMinutes += exit.billedMinutes;
-    if (exit.ratePlanOverridden) bucket.overridden += 1;
-    buckets.set(key, bucket);
+  for (const tally of tallies) {
+    const named = keyOf(tally);
+    const bucket = buckets.get(named.key);
+    if (bucket) bucket.sums = addSums(bucket.sums, tally);
+    else buckets.set(named.key, { ...named, sums: tally });
   }
 
-  return [...buckets.entries()]
-    .map(([key, bucket]) => ({
+  return [...buckets.values()]
+    .map(({ key, label, sublabel, sums }) => ({
       key,
-      label: bucket.label,
-      sublabel: bucket.sublabel,
-      exits: bucket.exits,
-      collected: bucket.collected.toFixed(2),
-      billedMinutes: bucket.billedMinutes,
-      averageFee: average(bucket.collected, bucket.exits).toFixed(2),
-      share: percentOf(bucket.collected, total),
-      overridden: bucket.overridden,
+      label,
+      sublabel,
+      exits: sums.exits,
+      collected: sums.collected.toFixed(2),
+      billedMinutes: sums.billedMinutes,
+      averageFee: average(sums.collected, sums.exits).toFixed(2),
+      share: percentOf(sums.collected, total),
+      overridden: sums.overridden,
     }))
     .sort((a, b) =>
       order === 'key'
@@ -498,14 +507,6 @@ function groupVoidsByActor(rows: ParkingVoidRow[]): ParkingVoidActorRow[] {
     .sort((a, b) => b.voids - a.voids || a.actorName.localeCompare(b.actorName));
 }
 
-
-function sumFees(exits: PaidExit[]): Prisma.Decimal {
-  return exits.reduce((sum, exit) => sum.plus(exit.feeAmount), ZERO);
-}
-
-function countOverridden(exits: PaidExit[]): number {
-  return exits.filter((exit) => exit.ratePlanOverridden).length;
-}
 
 function average(total: Prisma.Decimal, count: number): Prisma.Decimal {
   return count === 0 ? ZERO : total.dividedBy(count);

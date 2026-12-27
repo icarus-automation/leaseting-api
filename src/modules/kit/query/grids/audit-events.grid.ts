@@ -30,6 +30,7 @@ export const AUDIT_AREA_LABELS: Record<AuditArea, string> = {
   properties: 'Properties',
   units: 'Units',
   maintenance: 'Work orders',
+  announcements: 'Building notices',
   settings: 'Settings',
 };
 

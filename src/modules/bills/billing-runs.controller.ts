@@ -4,6 +4,7 @@ import { PropertyScopeService } from '../../core/auth/property-scope.service';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { LateFeePostingService, LateFeeRunResult } from '../late-fees/late-fee-posting.service';
+import { ChangesBriefRecords } from '../morning-briefs/schedule/changes-brief-records.decorator';
 import { CreateUtilityRunDTO, PreviewUtilityRunDTO } from './dto/utility-run.dto';
 import {
   AssociationDuesBillingService,
@@ -14,6 +15,7 @@ import { RentBillingService, RentRunPreview, RentRunResult } from './rent-billin
 import { UtilityRunPreviewRow, UtilityRunResult, UtilityRunsService } from './utility-runs.service';
 
 @Controller()
+@ChangesBriefRecords()
 export class BillingRunsController {
   constructor(
     private readonly rentBilling: RentBillingService,

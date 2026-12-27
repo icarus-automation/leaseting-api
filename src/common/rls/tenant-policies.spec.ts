@@ -48,6 +48,9 @@ describe('tenant RLS policies', () => {
     'late_fee_rules',
     'maintenance_requests',
     'maintenance_request_rounds',
+    'maintenance_request_comments',
+    'announcements',
+    'announcement_units',
     'unit_ownerships',
     'audit_events',
     'privacy_notice_versions',
@@ -120,6 +123,16 @@ describe('tenant RLS policies', () => {
     expect(applying).toHaveLength(1);
     expect(applying[0]).toContain('CREATE TABLE "parking_passes"');
     expect(applying[0]).toContain('WHERE "ended_at" IS NULL');
+  });
+
+  it('ships the open-stay and voided-stay indexes in a migration, as written here', () => {
+    const indexes = (text: string) =>
+      block(text, 'CREATE INDEX IF NOT EXISTS "parking_sessions_open_idx"', '  WHERE "voided_at" IS NOT NULL;');
+    const applying = migrationsSql().filter((migration) => migration.includes('"parking_sessions_open_idx"'));
+
+    expect(applying).toHaveLength(1);
+    expect(indexes(applying[0])).toBe(indexes(sql));
+    expect(indexes(sql)).toContain('WHERE "exit_at" IS NULL AND "voided_at" IS NULL');
   });
 
   it('enforces one pending submission per bill at the database', () => {
@@ -266,6 +279,32 @@ describe('tenant RLS policies', () => {
 
       expect(migrations.some((sql) => sql.includes('CREATE UNIQUE INDEX "bills_source_rent_bill_id_key"'))).toBe(true);
       expect(migrations.some((sql) => /DROP INDEX[^;]*"bills_source_rent_bill_id_key"/.test(sql))).toBe(false);
+    });
+  });
+
+  describe('building notices and request comments', () => {
+    const TABLES = ['maintenance_request_comments', 'announcements', 'announcement_units'];
+    const createdIn = (table: string) =>
+      migrationsSql().filter((migration) => migration.includes(`CREATE TABLE "${table}"`));
+
+    it.each(TABLES)('ships the policy on %s in the migration that creates it, as written here', (table) => {
+      const policy = (text: string) =>
+        block(text, `ALTER TABLE "${table}" ENABLE ROW LEVEL SECURITY`, '  WITH CHECK');
+      const [migration, ...others] = createdIn(table);
+
+      expect(others).toEqual([]);
+      expect(policy(migration)).toBe(policy(sql));
+      expect(policy(sql)).toContain(`USING ("organization_id" = current_setting('app.current_org_id', true))`);
+    });
+
+    it.each([
+      ['announcements', 'announcements_audience_names_its_property', `("audience" = 'ORGANIZATION') = ("property_id" IS NULL)`],
+      ['maintenance_request_comments', 'maintenance_request_comments_internal_is_by_staff', 'NOT ("is_internal" AND "by_resident")'],
+    ])('keeps the %s check %s', (table, name, condition) => {
+      const check = (text: string) => block(text, `ALTER TABLE "${table}" ADD CONSTRAINT "${name}"`, ');');
+
+      expect(check(sql)).toContain(condition);
+      expect(check(createdIn(table)[0])).toBe(check(sql));
     });
   });
 

@@ -21,6 +21,7 @@ import { streamPrivateObject } from '../../common/utils/private-object.util';
 import { RequirePermission } from '../../core/auth/require-permission.decorator';
 import { R2StorageService } from '../../core/storage/r2-storage.service';
 import { toAuditActor } from '../members/member-records';
+import { ChangesBriefRecords } from '../morning-briefs/schedule/changes-brief-records.decorator';
 import { CancelMaintenanceRequestDTO } from './dto/cancel-maintenance-request.dto';
 import { FilterMaintenanceRequestsDTO } from './dto/filter-maintenance-requests.dto';
 import { ReopenMaintenanceRequestDTO } from './dto/reopen-maintenance-request.dto';
@@ -31,6 +32,7 @@ import type { StaffMaintenanceRequestResponse } from './maintenance-request.resp
 import { MaintenanceRequestsService } from './maintenance-requests.service';
 
 @Controller('maintenance-requests')
+@ChangesBriefRecords()
 export class MaintenanceRequestsController {
   constructor(
     private readonly maintenanceRequestsService: MaintenanceRequestsService,

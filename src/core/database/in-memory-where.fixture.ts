@@ -19,6 +19,9 @@ function matchesScalar(value: unknown, filter: Row): boolean {
   if ('notIn' in filter && (filter.notIn as unknown[]).includes(value)) return false;
   if ('equals' in filter && left !== comparable(filter.equals)) return false;
   if ('not' in filter && left === comparable(filter.not)) return false;
+  // Postgres compares nothing with NULL, where JavaScript would read it as 0.
+  const isRange = ['lt', 'lte', 'gt', 'gte'].some((operator) => operator in filter);
+  if (isRange && (value === null || value === undefined)) return false;
   if ('lt' in filter && !((left as number) < (comparable(filter.lt) as number))) return false;
   if ('lte' in filter && !((left as number) <= (comparable(filter.lte) as number))) return false;
   if ('gt' in filter && !((left as number) > (comparable(filter.gt) as number))) return false;

@@ -8,6 +8,9 @@ model Organization {
   addressLine  String? @map("address_line")
   city         String?
   contactEmail String? @map("contact_email")
+  // Shown to tenants in Residence Care, with the address and email above.
+  contactPhone String? @map("contact_phone")
+  officeHours  String? @map("office_hours")
 
   createdAt DateTime @default(now()) @map("created_at")
 
@@ -58,6 +61,9 @@ model Organization {
   paymentSubmissions          PaymentSubmission[]
   maintenanceRequests         MaintenanceRequest[]
   maintenanceRequestRounds    MaintenanceRequestRound[]
+  maintenanceRequestComments  MaintenanceRequestComment[]
+  announcements               Announcement[]
+  announcementUnits           AnnouncementUnit[]
   privacyNoticeVersions       PrivacyNoticeVersion[]
   privacyConsents             PrivacyConsent[]
   depositLedgers              DepositLedger[]
@@ -235,6 +241,12 @@ enum AuditAction {
   PARKING_RATE_OVERRIDDEN
   PARKING_SHIFT_VERIFIED
   BILL_CANCELLED
+  RESIDENT_DOCUMENT_SHARED
+  RESIDENT_DOCUMENT_UNSHARED
+  ANNOUNCEMENT_CREATED
+  ANNOUNCEMENT_EDITED
+  ANNOUNCEMENT_PUBLISHED
+  ANNOUNCEMENT_REMOVED
 }
 
 enum AuditTargetType {
@@ -263,6 +275,7 @@ enum AuditTargetType {
   MAINTENANCE_REQUEST
   PARKING_SESSION
   PARKING_SHIFT
+  ANNOUNCEMENT
 }
 
 // Append-only: a trigger (prisma/rls/tenant-policies.sql) rejects UPDATE and

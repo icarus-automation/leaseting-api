@@ -27,6 +27,28 @@ export interface StaffMaintenanceTimelineEntry extends MaintenanceTimelineEntry 
   by: RequestActor | null;
 }
 
+/** The latest message the resident and staff both read. It shows whose turn it is to answer. */
+export interface LatestReply {
+  at: Date;
+  byResident: boolean;
+}
+
+/** A reply on a request's thread, as the resident reads it. */
+export interface MaintenanceCommentResponse {
+  id: string;
+  body: string;
+  createdAt: Date;
+  /** The resident wrote it; otherwise the building's staff did. */
+  byResident: boolean;
+}
+
+export interface StaffMaintenanceCommentResponse extends MaintenanceCommentResponse {
+  /** A note only staff see. The resident never gets it, or any sign of it. */
+  isInternal: boolean;
+  /** Null when that login no longer exists. */
+  by: RequestActor | null;
+}
+
 export interface MaintenanceRequestResponse {
   id: string;
   title: string;
@@ -57,6 +79,14 @@ export interface MaintenanceRequestResponse {
   unit: { id: string; unitNo: string; property: { id: string; name: string } };
   /** Everything that happened, oldest first. */
   timeline: MaintenanceTimelineEntry[];
+  /** Null while nobody has replied. Never an internal note. */
+  latestReply: LatestReply | null;
+}
+
+/** One request, opened: the list leaves the thread out. */
+export interface MaintenanceRequestDetailResponse extends MaintenanceRequestResponse {
+  /** Replies, oldest first. */
+  comments: MaintenanceCommentResponse[];
 }
 
 export interface StaffMaintenanceRequestResponse extends MaintenanceRequestResponse {
@@ -65,6 +95,11 @@ export interface StaffMaintenanceRequestResponse extends MaintenanceRequestRespo
   cancelledBy: RequestActor | null;
   reopenedBy: RequestActor | null;
   timeline: StaffMaintenanceTimelineEntry[];
+}
+
+export interface StaffMaintenanceRequestDetailResponse extends StaffMaintenanceRequestResponse {
+  /** Replies and internal notes, oldest first. */
+  comments: StaffMaintenanceCommentResponse[];
 }
 
 const actorSelect = { select: { id: true, name: true } } as const;
@@ -79,14 +114,43 @@ const residenceInclude = {
   unit: { select: { id: true, unitNo: true, property: { select: { id: true, name: true } } } },
 } as const satisfies Prisma.MaintenanceRequestInclude;
 
+/** The only comments a resident may read. Every portal query of the thread goes through it. */
+const RESIDENT_VISIBLE = { isInternal: false } satisfies Prisma.MaintenanceRequestCommentWhereInput;
+
+const OLDEST_COMMENT_FIRST: Prisma.MaintenanceRequestCommentOrderByWithRelationInput[] = [
+  { createdAt: 'asc' },
+  { id: 'asc' },
+];
+
+const latestReplyInclude = {
+  comments: {
+    where: RESIDENT_VISIBLE,
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: 1,
+    select: { createdAt: true, byResident: true },
+  },
+} satisfies Prisma.MaintenanceRequestInclude;
+
 /** What the resident's own views need: nothing that names staff. */
 export const portalRequestInclude = {
   ...residenceInclude,
+  ...latestReplyInclude,
   rounds: { orderBy: OLDEST_ROUND_FIRST },
+} satisfies Prisma.MaintenanceRequestInclude;
+
+/** With the replies. Internal notes are left behind in the database, not filtered out afterwards. */
+export const portalRequestDetailInclude = {
+  ...portalRequestInclude,
+  comments: {
+    where: RESIDENT_VISIBLE,
+    orderBy: OLDEST_COMMENT_FIRST,
+    select: { id: true, body: true, createdAt: true, byResident: true },
+  },
 } satisfies Prisma.MaintenanceRequestInclude;
 
 export const staffRequestInclude = {
   ...residenceInclude,
+  ...latestReplyInclude,
   startedBy: actorSelect,
   resolvedBy: actorSelect,
   cancelledBy: actorSelect,
@@ -97,8 +161,18 @@ export const staffRequestInclude = {
   },
 } satisfies Prisma.MaintenanceRequestInclude;
 
+export const staffRequestDetailInclude = {
+  ...staffRequestInclude,
+  comments: {
+    orderBy: OLDEST_COMMENT_FIRST,
+    select: { id: true, body: true, createdAt: true, byResident: true, isInternal: true, author: actorSelect },
+  },
+} satisfies Prisma.MaintenanceRequestInclude;
+
 export type PortalRequestRow = Prisma.MaintenanceRequestGetPayload<{ include: typeof portalRequestInclude }>;
 export type StaffRequestRow = Prisma.MaintenanceRequestGetPayload<{ include: typeof staffRequestInclude }>;
+type PortalRequestDetailRow = Prisma.MaintenanceRequestGetPayload<{ include: typeof portalRequestDetailInclude }>;
+type StaffRequestDetailRow = Prisma.MaintenanceRequestGetPayload<{ include: typeof staffRequestDetailInclude }>;
 
 const PORTAL_ROUTE = 'portal/maintenance-requests';
 const STAFF_ROUTE = 'maintenance-requests';
@@ -227,7 +301,14 @@ function toResponse(row: RequestRow, route: string): Omit<MaintenanceRequestResp
     ownershipId: row.ownershipId,
     resident: row.resident,
     unit: row.unit,
+    latestReply: latestReplyOf(row.comments),
   };
+}
+
+/** The last reply of an oldest-first thread, or the only one a list row loads. */
+function latestReplyOf(replies: PortalRequestRow['comments']): LatestReply | null {
+  const latest = replies.at(-1);
+  return latest ? { at: latest.createdAt, byResident: latest.byResident } : null;
 }
 
 export function toPortalResponse(row: PortalRequestRow): MaintenanceRequestResponse {
@@ -254,5 +335,20 @@ export function toStaffResponse(row: StaffRequestRow): StaffMaintenanceRequestRe
       ...entry,
       photoUrls: attachmentUrls(STAFF_ROUTE, row.id, photoKeys),
     })),
+  };
+}
+
+export function toPortalDetailResponse(row: PortalRequestDetailRow): MaintenanceRequestDetailResponse {
+  return {
+    ...toPortalResponse(row),
+    comments: row.comments.map(({ id, body, createdAt, byResident }) => ({ id, body, createdAt, byResident })),
+  };
+}
+
+export function toStaffDetailResponse(row: StaffRequestDetailRow): StaffMaintenanceRequestDetailResponse {
+  const replies = row.comments.filter((comment) => !comment.isInternal);
+  return {
+    ...toStaffResponse({ ...row, comments: replies }),
+    comments: row.comments.map(({ author, ...comment }) => ({ ...comment, by: author })),
   };
 }

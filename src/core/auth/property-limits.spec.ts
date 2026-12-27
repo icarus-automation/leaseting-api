@@ -1,6 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
-import { BillStatus, PricingBasis, Prisma, PropertyMode } from '@prisma/client';
+import { AnnouncementAudience, BillStatus, PricingBasis, Prisma, PropertyMode } from '@prisma/client';
 
+import { AnnouncementsService } from '../../modules/announcements/announcements.service';
 import { BillsService } from '../../modules/bills/bills.service';
 import { LeasesService } from '../../modules/leases/leases.service';
 import { MaintenanceRequestsService } from '../../modules/maintenance-requests/maintenance-requests.service';
@@ -149,6 +150,7 @@ function portfolio() {
     isActive: true,
     propertyId: propertyRow.id,
     property: propertyRow,
+    _count: { shifts: 0, sessions: 0 },
     createdAt: today,
     updatedAt: today,
   }));
@@ -175,6 +177,7 @@ function portfolio() {
     reopenedAt: null,
     cancelledAt: null,
     rounds: [],
+    comments: [],
     createdAt: today,
     updatedAt: today,
   }));
@@ -197,6 +200,28 @@ function portfolio() {
   });
   const destinations = [destination('every-property', null), destination('brickstone-gcash', A), destination('sunrise-gcash', B)];
 
+  const announcement = (id: string, propertyRow: Row | null) => ({
+    id,
+    title: id,
+    body: 'Water is off from 9 AM to noon.',
+    audience: propertyRow ? 'PROPERTY' : 'ORGANIZATION',
+    propertyId: propertyRow?.id ?? null,
+    property: propertyRow,
+    units: [],
+    publishedAt: today,
+    expiresOn: null,
+    editedAt: null,
+    removedAt: null,
+    organizationId: ORG,
+    createdAt: today,
+    updatedAt: today,
+  });
+  const announcements = [
+    announcement('every-property', null),
+    announcement('brickstone-notice', properties[0]),
+    announcement('sunrise-notice', properties[1]),
+  ];
+
   const client = {
     property: delegate(() => properties),
     unit: delegate(() => units),
@@ -206,6 +231,7 @@ function portfolio() {
     parkingTerminal: delegate(() => terminals),
     maintenanceRequest: delegate(() => requests),
     paymentDestination: delegate(() => destinations),
+    announcement: delegate(() => announcements),
     lateFeeRule: delegate(() => []),
   };
   return { client, tenantPrisma: { client, organizationId: ORG } as never };
@@ -220,6 +246,8 @@ const storage = {
 /** The real services, over the in-memory portfolio, for one caller's scope. */
 function servicesFor(scope: PropertyScope) {
   const { client, tenantPrisma } = portfolio();
+  const tx = { ...client, $executeRaw: jest.fn() };
+  const prisma = { $transaction: (run: (client: typeof tx) => Promise<unknown>) => run(tx) };
   const propertyScope = propertyScopeServiceFor(scope, tenantPrisma);
   return {
     client,
@@ -232,6 +260,7 @@ function servicesFor(scope: PropertyScope) {
     maintenance: new MaintenanceRequestsService({} as never, tenantPrisma, storage as never, propertyScope, {} as never),
     reports: new ReportsService(tenantPrisma, propertyScope),
     destinations: new PaymentDestinationsService({} as never, tenantPrisma, storage as never, propertyScope, {} as never),
+    announcements: new AnnouncementsService(prisma as never, tenantPrisma, propertyScope, {} as never),
   };
 }
 
@@ -270,6 +299,26 @@ describe('property limits', () => {
 
     it('keeps the organization-wide payment destinations next to that property', async () => {
       expect(ids(await limited().destinations.getAllDestinations())).toEqual(['brickstone-gcash', 'every-property']);
+    });
+
+    it('lists the notices for that property and the organization-wide ones, and changes only the first', async () => {
+      const { announcements } = limited();
+      const actor = { id: 'staff-1', name: 'Sam Staff', email: 'sam@example.com' };
+      const { accessDenied, allPropertiesRequired } = PROPERTY_SCOPE_ERROR_CODES;
+      const everywhere = { title: 'Holiday hours', body: 'The office is closed.', audience: AnnouncementAudience.ORGANIZATION };
+      const atB = { ...everywhere, audience: AnnouncementAudience.PROPERTY, propertyId: B };
+
+      expect(ids((await announcements.getAnnouncements(page)).data)).toEqual(['brickstone-notice', 'every-property']);
+      await expect(refusalCode(announcements.getAnnouncements({ ...page, propertyId: B }))).resolves.toBe(accessDenied);
+      await expect(refusalCode(announcements.createAnnouncement(everywhere, actor))).resolves.toBe(allPropertiesRequired);
+      await expect(refusalCode(announcements.createAnnouncement(atB, actor))).resolves.toBe(accessDenied);
+      await expect(refusalCode(announcements.removeAnnouncement('every-property', actor))).resolves.toBe(allPropertiesRequired);
+      await expect(refusalCode(announcements.removeAnnouncement('sunrise-notice', actor))).resolves.toBe(accessDenied);
+      // Widening a notice they may manage to homes they may not.
+      await expect(refusalCode(announcements.updateAnnouncement('brickstone-notice', atB, actor))).resolves.toBe(accessDenied);
+      await expect(refusalCode(announcements.updateAnnouncement('brickstone-notice', everywhere, actor))).resolves.toBe(
+        allPropertiesRequired,
+      );
     });
 
     it('gets 403 on records at the other property', async () => {
@@ -355,6 +404,7 @@ describe('property limits', () => {
       expect(ids((await services.bills.getAllBills(page)).data)).toEqual(['bill-a', 'bill-b']);
       expect(ids((await services.residents.getAllResidents(page)).data)).toEqual(['resident-a', 'resident-b', 'resident-new']);
       expect(ids(await services.destinations.getAllDestinations())).toHaveLength(3);
+      expect((await services.announcements.getAnnouncements(page)).data).toHaveLength(3);
     });
 
     it('opens records at any property', async () => {

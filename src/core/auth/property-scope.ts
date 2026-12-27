@@ -166,6 +166,12 @@ export class PropertyScope {
     return { AND: [where, { OR: [{ propertyId: null }, { propertyId: this.inScope() }] }] };
   }
 
+  /** A notice without a property is organization-wide: every property's residents read it. */
+  announcementWhere(where: Prisma.AnnouncementWhereInput = {}): Prisma.AnnouncementWhereInput {
+    if (this.ids === null) return where;
+    return { AND: [where, { OR: [{ propertyId: null }, { propertyId: this.inScope() }] }] };
+  }
+
   parkingTerminalWhere(where: Prisma.ParkingTerminalWhereInput = {}): Prisma.ParkingTerminalWhereInput {
     return this.ids === null ? where : { AND: [where, { propertyId: this.inScope() }] };
   }

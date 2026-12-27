@@ -1,9 +1,10 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { ParkingSessionStatus, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 
 import { mapPrismaWriteError } from '../../common/utils/prisma-error.util';
 import { TenantPrismaService } from '../../core/database/tenant-prisma.service';
 import { sortLookupRows } from '../../common/utils/lookup-order.util';
+import { OPEN_STAY } from '../parking-operations/open-stay.const';
 import { CreateVehicleTypeDTO } from './dto/create-vehicle-type.dto';
 import { UpdateVehicleTypeDTO } from './dto/update-vehicle-type.dto';
 
@@ -18,14 +19,13 @@ export interface VehicleTypeResponse {
   updatedAt: Date;
 }
 
-/** Every record that keeps a vehicle type: deleting one any of these name is refused. */
+/** With stays, every record that keeps a vehicle type: deleting one any of these name is refused. */
 const usageInclude = {
   _count: {
     select: {
       ratePlanAmounts: true,
       ratePlanDurationTierAmounts: true,
       ratePlanOvertimeAmounts: true,
-      parkingSessions: true,
       parkingPasses: true,
       parkingPassPrices: true,
     },
@@ -34,8 +34,8 @@ const usageInclude = {
 
 type VehicleTypeWithUsage = Prisma.VehicleTypeGetPayload<{ include: typeof usageInclude }>;
 
-const isUsed = (vehicleType: VehicleTypeWithUsage): boolean =>
-  Object.values(vehicleType._count).some((count) => count > 0);
+const isUsed = (vehicleType: VehicleTypeWithUsage, hasStays: boolean): boolean =>
+  hasStays || Object.values(vehicleType._count).some((count) => count > 0);
 
 const usedMessage = (name: string) =>
   `${name} has been used by parking stays, passes, or prices, so it can only be archived.`;
@@ -53,17 +53,20 @@ export class VehicleTypesService {
         },
         include: usageInclude,
       });
-      return this.toVehicleTypeResponse(vehicleType);
+      return this.toVehicleTypeResponse(vehicleType, false);
     } catch (error) {
       throw mapPrismaWriteError(error, 'Vehicle type name already in use');
     }
   }
 
   async getAllVehicleTypes(): Promise<VehicleTypeResponse[]> {
-    const vehicleTypes = await this.tenantPrisma.client.vehicleType.findMany({
-      include: usageInclude,
-    });
-    return sortLookupRows(vehicleTypes).map((vehicleType) => this.toVehicleTypeResponse(vehicleType));
+    const [vehicleTypes, withStays] = await Promise.all([
+      this.tenantPrisma.client.vehicleType.findMany({ include: usageInclude }),
+      this.findIdsWithStays(),
+    ]);
+    return sortLookupRows(vehicleTypes).map((vehicleType) =>
+      this.toVehicleTypeResponse(vehicleType, withStays.has(vehicleType.id)),
+    );
   }
 
   async updateVehicleType(id: string, body: UpdateVehicleTypeDTO): Promise<VehicleTypeResponse> {
@@ -75,7 +78,7 @@ export class VehicleTypesService {
         data: { name: body.name?.trim() },
         include: usageInclude,
       });
-      return this.toVehicleTypeResponse(vehicleType);
+      return this.toVehicleTypeResponse(vehicleType, await this.hasStays(id));
     } catch (error) {
       throw mapPrismaWriteError(error, 'Vehicle type name already in use');
     }
@@ -88,7 +91,7 @@ export class VehicleTypesService {
   async archiveVehicleType(id: string): Promise<VehicleTypeResponse> {
     const vehicleType = await this.requireVehicleType(id);
     const parked = await this.tenantPrisma.client.parkingSession.count({
-      where: { vehicleTypeId: id, status: ParkingSessionStatus.OPEN },
+      where: { vehicleTypeId: id, ...OPEN_STAY },
     });
     if (parked > 0) {
       const vehicles = parked === 1 ? '1 vehicle is' : `${parked} vehicles are`;
@@ -107,7 +110,7 @@ export class VehicleTypesService {
   /** Deletes a type for good, only when nothing has ever used it. Anything else is archived instead. */
   async deleteVehicleType(id: string): Promise<{ id: string }> {
     const vehicleType = await this.requireVehicleType(id);
-    if (isUsed(vehicleType)) throw new ConflictException(usedMessage(vehicleType.name));
+    if (isUsed(vehicleType, await this.hasStays(id))) throw new ConflictException(usedMessage(vehicleType.name));
 
     try {
       await this.tenantPrisma.client.vehicleType.delete({ where: { id } });
@@ -127,7 +130,20 @@ export class VehicleTypesService {
       data: { isArchived },
       include: usageInclude,
     });
-    return this.toVehicleTypeResponse(vehicleType);
+    return this.toVehicleTypeResponse(vehicleType, await this.hasStays(id));
+  }
+
+  private async hasStays(id: string): Promise<boolean> {
+    return (await this.findIdsWithStays(id)).has(id);
+  }
+
+  /** The types a stay names. Each type stops at its first stay: counting them would read every stay ever made. */
+  private async findIdsWithStays(id?: string): Promise<Set<string>> {
+    const used = await this.tenantPrisma.client.vehicleType.findMany({
+      where: { ...(id && { id }), parkingSessions: { some: {} } },
+      select: { id: true },
+    });
+    return new Set(used.map((vehicleType) => vehicleType.id));
   }
 
   private async requireVehicleType(id: string): Promise<VehicleTypeWithUsage> {
@@ -139,13 +155,13 @@ export class VehicleTypesService {
     return existing;
   }
 
-  private toVehicleTypeResponse(vehicleType: VehicleTypeWithUsage): VehicleTypeResponse {
+  private toVehicleTypeResponse(vehicleType: VehicleTypeWithUsage, hasStays: boolean): VehicleTypeResponse {
     return {
       id: vehicleType.id,
       name: vehicleType.name,
       isArchived: vehicleType.isArchived,
       ratePlanCount: vehicleType._count.ratePlanAmounts,
-      deletable: !isUsed(vehicleType),
+      deletable: !isUsed(vehicleType, hasStays),
       createdAt: vehicleType.createdAt,
       updatedAt: vehicleType.updatedAt,
     };
